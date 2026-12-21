@@ -13,6 +13,11 @@ let highlight = true;
 const marked = new Marked({
   gfm: true,
   breaks: false,
+  // After an inline <code>, <pre> or <kbd>, marked marks the following text as already
+  // escaped. It is model output, so escape it anyway or its tags become real elements.
+  walkTokens: (token) => {
+    if (token.type === 'text' && 'escaped' in token) token.escaped = false;
+  },
   renderer: {
     html: ({ text }) => escapeHtml(text),
     image: ({ href, text }) => `<a href="${escapeHtml(href)}">${escapeHtml(text || href)}</a>`,
@@ -32,12 +37,16 @@ const marked = new Marked({
   },
 });
 
-export function renderMarkdown(text: string, options: { highlight: boolean }): string {
+/** Markdown as HTML, before sanitizing. */
+export function markdownHtml(text: string, options: { highlight: boolean }): string {
   highlight = options.highlight;
-  const html = marked.parse(text, { async: false });
-  return DOMPurify.sanitize(html, {
+  return marked.parse(text, { async: false });
+}
+
+export function renderMarkdown(text: string, options: { highlight: boolean }): string {
+  return DOMPurify.sanitize(markdownHtml(text, options), {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['style', 'form', 'input', 'img', 'video', 'audio', 'source', 'picture'],
-    FORBID_ATTR: ['style'],
+    FORBID_ATTR: ['style', 'hidden'],
   });
 }

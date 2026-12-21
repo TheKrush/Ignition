@@ -24,7 +24,7 @@ Reports will be acknowledged and reviewed promptly.
 
 ## Security Expectations
 
-- **No credentials** are read, stored or transmitted by Ignition. The OpenCode service password is used in the extension host only and is never logged or sent to the chat view.
+- **No provider credentials** are read, stored or transmitted by Ignition. The OpenCode service password, read by the official client, is used in the extension host only and is never stored, logged or sent to the chat view.
 - **No telemetry** is sent.
 - Model output is untrusted. It is sanitized, raw HTML is shown as text, and the chat view loads no remote content.
 - Ignition runs only in trusted workspaces, and the OpenCode executable path cannot be set by a workspace.

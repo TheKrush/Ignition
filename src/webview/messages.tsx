@@ -5,6 +5,16 @@ import type { Part, ToolPart } from '../core/transcript';
 import { renderMarkdown } from './markdown';
 import { post } from './vscode';
 
+// VS Code opens clicked links itself unless the event stops here, skipping the confirmation.
+function keepFromVsCode(event: Event) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function onAuxClick(event: MouseEvent) {
+  if ((event.target as HTMLElement).closest('a')) keepFromVsCode(event);
+}
+
 function onContentClick(event: MouseEvent) {
   const target = event.target as HTMLElement;
   const button = target.closest('button[data-act]') as HTMLButtonElement | null;
@@ -15,7 +25,7 @@ function onContentClick(event: MouseEvent) {
   }
   const link = target.closest('a');
   if (!link) return;
-  event.preventDefault();
+  keepFromVsCode(event);
   const href = link.getAttribute('href') ?? '';
   if (/^https?:\/\//i.test(href)) post({ type: 'openLink', url: href });
   else if (href && !href.startsWith('#')) {
@@ -26,7 +36,9 @@ function onContentClick(event: MouseEvent) {
 export function Markdown({ text, final }: { text: string; final: boolean }) {
   // Highlighting waits for the finished text so streaming stays cheap.
   const html = useMemo(() => renderMarkdown(text, { highlight: final }), [text, final]);
-  return <div class="markdown" onClick={onContentClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  return (
+    <div class="markdown" onClick={onContentClick} onAuxClick={onAuxClick} dangerouslySetInnerHTML={{ __html: html }} />
+  );
 }
 
 const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕' } as const;

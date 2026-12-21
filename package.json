@@ -252,7 +252,7 @@
     "test:live": "node esbuild.mjs --tests && node out-test/live.js",
     "validate:manifest": "node scripts/validate-extension-manifest.cjs",
     "validate:encoding": "node scripts/check-encoding.cjs",
-    "package": "npx --yes @vscode/vsce@3 package --no-dependencies --githubBranch master"
+    "package": "npx --yes @vscode/vsce@3.9.2 package --no-dependencies --githubBranch master"
   },
   "dependencies": {
     "@opencode/client": "2.6.4",

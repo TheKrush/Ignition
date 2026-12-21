@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { markdownHtml } from '../webview/markdown';
 import { Transcript } from '../core/transcript';
 
 const model = { providerID: 'p', id: 'm' };
@@ -86,4 +87,12 @@ test('reloading the newest page keeps older messages that were already loaded', 
   assert.deepEqual(transcript.list().map((item) => item.id), ['a', 'b', 'c', 'd']);
   assert.equal(transcript.refresh([user('x')]), false);
   assert.deepEqual(transcript.list().map((item) => item.id), ['x']);
+});
+
+test('raw HTML from a model stays text, also after an inline code tag', () => {
+  const hostile = 'x <code> <div/class=code><button/data-act=insert>Insert</button/><pre/x><code/hidden>evil</code/></pre></div/>';
+  for (const text of [hostile, `<kbd> [<button/data-act=copy>a</button/>](https://example.com)`, '<pre> **<img/src=x>**']) {
+    const html = markdownHtml(text, { highlight: true });
+    assert.doesNotMatch(html, /<(button|div|img)\b/i, html);
+  }
 });

@@ -306,9 +306,13 @@ summary {
   margin-bottom: 4px;
 }
 
+/* Wrapped, so the end of a long command cannot sit out of sight beside the buttons. */
+.markdown pre.resources,
 .resources {
-  max-height: 120px;
+  max-height: 200px;
   margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 fieldset.field {

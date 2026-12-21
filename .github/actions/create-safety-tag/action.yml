@@ -22,12 +22,17 @@ runs:
   steps:
     - id: tag
       shell: bash
+      # Inputs arrive as variables, so their text is never run as shell code.
+      env:
+        INPUT_PREFIX: ${{ inputs.prefix }}
+        INPUT_LABEL: ${{ inputs.label }}
+        INPUT_REF: ${{ inputs.ref }}
       run: |
         set -euo pipefail
 
-        PREFIX="${{ inputs.prefix }}"
-        LABEL="${{ inputs.label }}"
-        REF="${{ inputs.ref }}"
+        PREFIX="$INPUT_PREFIX"
+        LABEL="$INPUT_LABEL"
+        REF="$INPUT_REF"
 
         if [[ -z "$REF" ]]; then
           REF="${GITHUB_SHA}"
