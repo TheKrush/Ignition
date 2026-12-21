@@ -87,8 +87,12 @@ test('a lost answer for a message that arrived is confirmed by reading, not by s
   const { hub, chat, client, calls, posted } = await readyHub();
   const server = service(client, calls);
   server.state.loseAnswer = true;
+  // The turn is running, and the chat's messages are read again once the message is found.
+  client.session.active = async () => ({ ses_1: {} });
   await chat.send('hello');
   assert.equal(named(calls, 'session.prompt').length, 1);
+  assert.equal(named(calls, 'message.list').length, 1, 'the chat was re-read');
+  assert.equal(chat.state().busy, true, 'the running turn can still be stopped');
   assert.equal(chat.state().blocked, undefined);
   assert.deepEqual(drafts(posted), [], 'the text does not come back to be sent twice');
   assert.ok(!errors(posted).some((text) => /not sent/.test(text)));
@@ -152,7 +156,7 @@ test('an unexpected status is unknown, not a rejection', async () => {
 });
 
 test('a declared rejection gives the text and files back', async () => {
-  for (const tag of ['InvalidRequestError', 'SessionNotFoundError', 'ConflictError', 'SkillLoadError', 'UnauthorizedError']) {
+  for (const tag of ['InvalidRequestError', 'SessionNotFoundError', 'SkillLoadError', 'UnauthorizedError']) {
     const { hub, chat, client, posted } = await readyHub();
     client.session.prompt = async () => {
       throw Object.assign(new Error('refused'), { _tag: tag });
@@ -222,25 +226,106 @@ test('a message still being sent when the chat is left comes back only if it fai
   hub.dispose();
 });
 
-test('resending is refused when the chat moved or a revert was staged meanwhile', async () => {
+/** A chat holding a message OpenCode has no record of, so that sending it again is offered. */
+async function absentMessage() {
+  const ready = await readyHub();
+  const server = service(ready.client, ready.calls);
+  server.state.loseRequest = true;
+  ready.chat.addAttachments([{ name: 'a', uri: 'file:///a' }]);
+  await ready.chat.send('hello');
+  await ready.chat.handle({ type: 'checkSubmission' });
+  assert.deepEqual(ready.chat.state().blocked?.actions, ['resend', 'discard']);
+  server.state.loseRequest = false;
+  return { ...ready, server };
+}
+
+test('sending again is refused when a revert was staged, the chat moved or the model changed', async () => {
+  for (const change of [
+    { revert: { messageID: 'msg_x' } },
+    { location: { directory: '/other' } },
+    { model: { providerID: 'opencode', id: 'mimo' } },
+    { agent: 'free' },
+  ]) {
+    const { hub, chat, client, calls } = await absentMessage();
+    const get = client.session.get;
+    client.session.get = async (input: unknown) => ({ ...(await get(input)), ...change });
+    await chat.handle({ type: 'resendSubmission' });
+    assert.equal(named(calls, 'session.prompt').length, 1, JSON.stringify(change));
+    assert.deepEqual(chat.state().blocked?.actions, ['resend', 'discard'], 'the message is still held');
+    hub.dispose();
+  }
+});
+
+test('leaving the chat while sending again is being checked gives the text and files back', async () => {
+  for (const leave of ['startNewChat', 'deleted', 'moved'] as const) {
+    const { hub, chat, client, calls, posted } = await absentMessage();
+    const get = client.session.get;
+    let first = true;
+    client.session.get = async (input: unknown) => {
+      if (!first) return { ...(await get(input)), location: { directory: '/other' } };
+      first = false;
+      if (leave === 'startNewChat') await chat.handle({ type: 'startNewChat' });
+      else if (leave === 'deleted') chat.onEvent('session.deleted', { sessionID: 'ses_1' });
+      else {
+        chat.onEvent('session.moved', { sessionID: 'ses_1' });
+        await settle();
+      }
+      return get(input);
+    };
+    await chat.handle({ type: 'resendSubmission' });
+    await settle();
+    assert.equal(named(calls, 'session.prompt').length, 1, leave);
+    assert.deepEqual(drafts(posted), ['hello'], leave);
+    assert.equal(chat.state().attachments.length, 1, leave);
+    hub.dispose();
+  }
+});
+
+test('a lost answer for the first message of a new chat still shows that it arrived', async () => {
   const { hub, chat, client, calls } = await readyHub();
   const server = service(client, calls);
-  server.state.loseRequest = true;
+  server.state.loseAnswer = true;
   await chat.send('hello');
-  await chat.handle({ type: 'checkSubmission' });
-  const get = client.session.get;
-  client.session.get = async (input: unknown) => ({ ...(await get(input)), revert: { messageID: 'msg_x' } });
-  await chat.handle({ type: 'resendSubmission' });
-  assert.equal(named(calls, 'session.prompt').length, 1);
+  assert.equal(chat.state().blocked, undefined);
+  assert.equal(chat.state().queued.length, 1);
+  hub.dispose();
+});
+
+test('proof that a message arrived counts even while its answer is still awaited', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  const server = service(client, calls);
+  server.state.down = true;
+  client.session.prompt = async (input: any) => {
+    chat.onEvent('session.inbox.enqueued', {
+      sessionID: 'ses_1',
+      inboxID: input.id,
+      item: { type: 'user', payload: { text: input.text }, delivery: 'steer' },
+    });
+    throw dropped();
+  };
+  await chat.send('hello');
+  assert.equal(chat.state().blocked, undefined);
+  hub.dispose();
+});
+
+test('a conflicting id is looked into, not reported as unsent', async () => {
+  const { hub, chat, client, posted } = await readyHub();
+  client.session.prompt = async () => {
+    throw Object.assign(new Error('conflict'), { _tag: 'ConflictError' });
+  };
+  await chat.send('hello');
+  assert.equal(chat.state().blocked?.kind, 'unconfirmed');
+  assert.deepEqual(drafts(posted), []);
   hub.dispose();
 });
 
 test('a follow-up leaves a pending pick in place', async () => {
-  const { hub, chat, client } = await readyHub({}, ['opencode/mimo']);
+  const { hub, chat, client, calls } = await readyHub({}, ['opencode/mimo']);
   await chat.open('ses_1');
   await chat.pickModel();
   chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
   await chat.send('follow up');
+  assert.equal(named(calls, 'session.prompt')[0].delivery, 'queue');
   chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
   client.session.active = async () => ({});
   await settle();

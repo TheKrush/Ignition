@@ -30,6 +30,10 @@ import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
 
 const PAGE = 100;
+/** OpenCode answers a prompt once the message is queued; a first one may wait for the folder to load. */
+const PROMPT_TIMEOUT_MS = 60_000;
+const READ_TIMEOUT_MS = 15_000;
+const within = (ms: number) => ({ signal: AbortSignal.timeout(ms) });
 const FLUSH_MS = 50;
 
 export type Post = (message: HostMessage) => void;
@@ -43,6 +47,7 @@ interface Submission {
   text: string;
   attachments: Attachment[];
   requested: string;
+  agent?: string;
   queue: boolean;
   state: 'sending' | 'unknown' | 'checking' | 'absent';
   /** The tab moved on to another chat while this was still being sent. */
@@ -164,7 +169,7 @@ export class Chat {
         }
       : {
           kind: 'unconfirmed',
-          message: `It is not known whether OpenCode received your message${quoted}. Check before sending anything else.`,
+          message: `It is not known whether OpenCode received your message${quoted}. Check before sending anything else. Putting it back does not withdraw a message that did arrive.`,
           actions: ['check', 'discard'],
         };
   }
@@ -598,6 +603,7 @@ export class Chat {
       return true;
     };
     this.sending = true;
+    let submission: Submission | undefined;
     try {
       let session = this.session;
       if (session) {
@@ -685,16 +691,18 @@ export class Chat {
       this.attachments = this.attachments.filter((entry) => !attachments.includes(entry));
       this.hub.ui.log(`send ${session.id} model=${formatRef(model)} agent=${agent ?? '-'}`);
       this.postState();
-      await this.submit(client, {
+      submission = {
         sessionID: session.id,
         messageID: newMessageID(),
         draft: text,
         text: trimmed,
         attachments,
         requested: formatRef(model),
+        agent,
         queue: queueing && wasBusy,
         state: 'sending',
-      });
+      };
+      await this.submit(client, submission);
     } catch (error) {
       // Nothing was submitted: the failure was before the message itself.
       if (!queueing) {
@@ -708,6 +716,7 @@ export class Chat {
       this.sending = false;
       this.postState();
     }
+    if (submission) await this.afterSubmit(client, submission);
   }
 
   async stop(): Promise<void> {
@@ -729,7 +738,7 @@ export class Chat {
 
   /** OpenCode shows the message, so it arrived. */
   private settleIfPresent(ids: string[]): void {
-    if (this.unconfirmed && this.unconfirmed.state !== 'sending' && ids.includes(this.unconfirmed.messageID)) {
+    if (this.unconfirmed && ids.includes(this.unconfirmed.messageID)) {
       this.unconfirmed = undefined;
     }
   }
@@ -759,11 +768,16 @@ export class Chat {
     this.postState();
     try {
       // The inbox first: an item only ever moves from the inbox to the messages, never back.
-      const inbox = (await client.session.inbox.list({ sessionID: pending.sessionID })) as { id: string }[];
+      const inbox = (await client.session.inbox.list({ sessionID: pending.sessionID }, within(READ_TIMEOUT_MS))) as {
+        id: string;
+      }[];
       let found = inbox.some((entry) => entry.id === pending.messageID);
       if (!found) {
         try {
-          await client.session.message.get({ sessionID: pending.sessionID, messageID: pending.messageID });
+          await client.session.message.get(
+            { sessionID: pending.sessionID, messageID: pending.messageID },
+            within(READ_TIMEOUT_MS),
+          );
           found = true;
         } catch (error) {
           if (!isMessageNotFound(error)) throw error;
@@ -791,31 +805,55 @@ export class Chat {
     const client = this.hub.client;
     if (!pending || pending.state !== 'absent' || this.sending) return;
     if (!client) return this.error('OpenCode is not connected.');
-    const epoch = this.epoch;
     this.sending = true;
-    pending.state = 'sending';
+    // Not yet on its way: if the tab moves on now, the text and files are given straight back.
+    pending.state = 'checking';
     this.postState();
-    try {
-      const info = await client.session.get({ sessionID: pending.sessionID });
-      if (epoch !== this.epoch || this.unconfirmed !== pending) return;
-      if (!this.hub.owns(info.location?.directory) || info.revert) {
-        pending.state = 'absent';
-        this.error('This chat changed and cannot take the message as it was. Discard it and check the chat.');
-        return;
-      }
-      if (!pending.queue && info.model && formatRef(info.model) !== pending.requested) {
-        pending.state = 'absent';
-        this.error("This chat's model changed since you sent this. Discard it, check the model and send again.");
-        return;
-      }
-      await this.submit(client, pending);
-    } catch (error) {
+    const refuse = (why: string) => {
       pending.state = 'absent';
-      this.fail('The message was not sent', error);
+      this.error(why);
+    };
+    try {
+      const info = await client.session.get({ sessionID: pending.sessionID }, within(READ_TIMEOUT_MS));
+      const active = await client.session.active(within(READ_TIMEOUT_MS));
+      if (this.unconfirmed !== pending) return;
+      if (!this.hub.owns(info.location?.directory) || info.revert) {
+        refuse('This chat changed and cannot take the message as it was. Put it back and check the chat.');
+      } else if (!pending.queue && pending.sessionID in active) {
+        refuse('A response is running in this chat. Send the message again when it has finished.');
+      } else if (
+        !pending.queue &&
+        ((info.model && formatRef(info.model) !== pending.requested) || (info.agent && info.agent !== pending.agent))
+      ) {
+        refuse("This chat's model or agent changed since you sent this. Put it back, check them and send again.");
+      } else {
+        await this.submit(client, pending);
+      }
+    } catch (error) {
+      if (this.unconfirmed !== pending) return;
+      pending.state = 'absent';
+      this.fail('Could not send the message again', error);
     } finally {
       this.sending = false;
       this.postState();
     }
+    await this.afterSubmit(client, pending);
+  }
+
+  /**
+   * Run once a send is no longer in flight. A lost answer is looked into straight away, since
+   * reading is harmless; sending again is always left to the user.
+   */
+  private async afterSubmit(client: NonNullable<Hub['client']>, pending: Submission): Promise<void> {
+    if (this.unconfirmed !== pending || pending.state !== 'unknown') return;
+    // Whether a turn is running is OpenCode's to say, not something to assume from the failure.
+    const active = await client.session.active(within(READ_TIMEOUT_MS)).catch(() => undefined);
+    if (this.unconfirmed !== pending) return;
+    if (active) this.busy = pending.sessionID in active;
+    await this.checkSubmission();
+    // It may still be on its way, so one look is not enough to offer sending it again.
+    if (this.unconfirmed === pending && (pending.state as Submission['state']) === 'absent') pending.state = 'unknown';
+    this.postState();
   }
 
   discardSubmission(): void {
@@ -829,14 +867,17 @@ export class Chat {
     this.unconfirmed = pending;
     pending.state = 'sending';
     try {
-      await client.session.prompt({
-        id: pending.messageID,
-        sessionID: pending.sessionID,
-        text: pending.text,
-        files: pending.attachments.map(({ name, uri }) => ({ name, uri })),
-        metadata: { ignition: { requested: pending.requested } },
-        ...(pending.queue ? { delivery: 'queue' as const } : {}),
-      });
+      await client.session.prompt(
+        {
+          id: pending.messageID,
+          sessionID: pending.sessionID,
+          text: pending.text,
+          files: pending.attachments.map(({ name, uri }) => ({ name, uri })),
+          metadata: { ignition: { requested: pending.requested } },
+          ...(pending.queue ? { delivery: 'queue' as const } : {}),
+        },
+        within(PROMPT_TIMEOUT_MS),
+      );
       if (this.unconfirmed === pending) this.unconfirmed = undefined;
       this.revision++;
     } catch (error) {
@@ -857,13 +898,7 @@ export class Chat {
         return;
       }
       pending.state = 'unknown';
-      if (!pending.queue) this.busy = false;
       this.hub.ui.log(`send outcome unknown: ${errorText(error)}`);
-      this.postState();
-      // Reading is harmless, so look once straight away; sending again is left to the user.
-      await this.checkSubmission();
-      // It may still be on its way, so one look is not enough to offer sending it again.
-      if (this.unconfirmed === pending && (pending.state as Submission['state']) === 'absent') pending.state = 'unknown';
     }
   }
 

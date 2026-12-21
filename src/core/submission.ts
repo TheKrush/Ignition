@@ -15,10 +15,11 @@ function tagOf(error: unknown): string {
 
 /**
  * True when OpenCode answered that it did not accept the message. Anything else (a dropped
- * connection, an unexpected status, an unreadable answer) leaves the outcome unknown.
+ * connection, an unexpected status, an unreadable answer) leaves the outcome unknown. A
+ * conflict is one of those: it says the id is already taken, so the chat has to be looked at.
  */
 export function isRejection(error: unknown): boolean {
-  return /^(InvalidRequest|Unauthorized|SessionNotFound|Conflict|SkillLoad)(Error)?$/.test(tagOf(error));
+  return /^(InvalidRequest|Unauthorized|SessionNotFound|SkillLoad)(Error)?$/.test(tagOf(error));
 }
 
 export function isMessageNotFound(error: unknown): boolean {
