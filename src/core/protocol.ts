@@ -14,6 +14,14 @@ export interface FormFieldView {
   custom?: boolean;
   options?: { value: string; label: string; description?: string }[];
   default?: string | number | boolean | string[];
+  format?: 'email' | 'uri' | 'date' | 'date-time';
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  maxItems?: number;
   when?: { key: string; op: 'eq' | 'neq'; value: string | number | boolean }[];
 }
 
@@ -78,7 +86,8 @@ export type HostMessage =
   | { type: 'draft'; text: string }
   /** Text to insert at the cursor. */
   | { type: 'typed'; text: string }
-  | { type: 'error'; text: string }
+  /** `requestID` marks a failed reply to one permission request or question. */
+  | { type: 'error'; text: string; requestID?: string }
   | { type: 'focus' };
 
 export type WebviewMessage =
@@ -92,6 +101,8 @@ export type WebviewMessage =
   | { type: 'attach' }
   | { type: 'mention' }
   | { type: 'attachData'; name: string; dataUrl: string }
+  /** A dropped or pasted file the webview did not even read because it is over the size limit. */
+  | { type: 'attachTooLarge'; name: string }
   | { type: 'removeAttachment'; id: string }
   | { type: 'removeQueued'; id: string }
   | { type: 'loadEarlier' }
@@ -102,9 +113,15 @@ export type WebviewMessage =
   | { type: 'insert'; text: string }
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
-  | { type: 'permissionReply'; sessionID: string; requestID: string; decision: 'once' | 'always' | 'reject' }
-  | { type: 'formReply'; sessionID: string; formID: string; answer: Record<string, string | number | boolean | string[]> }
-  | { type: 'formCancel'; sessionID: string; formID: string };
+  | { type: 'permissionReply'; requestID: string; decision: 'once' | 'always' | 'reject' }
+  | { type: 'formReply'; formID: string; answer: Record<string, string | number | boolean | string[]> }
+  | { type: 'formCancel'; formID: string };
 
 /** Largest pasted or dropped file, in data-URL characters (about 8 MiB of content). */
 export const MAX_DATA_URL = 11_000_000;
+/** Most files and pastes one message can carry, and the most data-URL characters they may add up to. */
+export const MAX_ATTACHMENTS = 20;
+export const MAX_ATTACHMENT_TOTAL = 24_000_000;
+/** Longest message text, and longest path, the host accepts from a webview. */
+export const MAX_TEXT = 2_000_000;
+export const MAX_PATH = 1000;

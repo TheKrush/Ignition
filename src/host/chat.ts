@@ -15,7 +15,8 @@ import {
   type Selection,
 } from '../core/models';
 import {
-  MAX_DATA_URL,
+  MAX_ATTACHMENT_TOTAL,
+  MAX_ATTACHMENTS,
   type BlockedView,
   type HostMessage,
   type ItemView,
@@ -25,6 +26,7 @@ import {
 import { Transcript, userItem, type Item } from '../core/transcript';
 import { errorText, KEY, type Hub } from './hub';
 import type { Attachment, PickItem } from './ui';
+import { parseMessage } from './validate';
 
 const PAGE = 100;
 const FLUSH_MS = 50;
@@ -68,6 +70,8 @@ export class Chat {
   private nextAttachment = 0;
   /** Bumped whenever another session is loaded, so slow loads for the old one are dropped. */
   private generation = 0;
+  /** Bumped when this tab stops being bound to its chat (new chat, blocked chat), so a send in flight stops. */
+  private epoch = 0;
   /** Bumped by every send and live event, so a slow reload cannot undo something newer. */
   private revision = 0;
   onTitle: (title: string | undefined) => void = () => {};
@@ -199,8 +203,8 @@ export class Chat {
     this.dirty.clear();
   }
 
-  private error(text: string): void {
-    this.post({ type: 'error', text });
+  private error(text: string, requestID?: string): void {
+    this.post({ type: 'error', text, ...(requestID ? { requestID } : {}) });
   }
 
   private fail(what: string, error: unknown): void {
@@ -213,6 +217,7 @@ export class Chat {
   /** Empties the tab back to a new chat. */
   reset(): void {
     this.generation++;
+    this.epoch++;
     this.session = undefined;
     this.pendingID = undefined;
     this.pickedAgent = undefined;
@@ -240,6 +245,7 @@ export class Chat {
 
   /** Keeps this tab bound to a chat it must not use, with the reason shown and a way out. */
   private blockSession(kind: 'foreign' | 'loadError', id: string, message: string): void {
+    this.epoch++;
     this.session = undefined;
     this.pendingID = undefined;
     this.failedID = id;
@@ -466,8 +472,23 @@ export class Chat {
 
   // --- sending ----------------------------------------------------------------------
 
+  /** Adds what fits within the limits and says so when something was left out. */
   addAttachments(entries: Omit<Attachment, 'id'>[]): void {
-    for (const entry of entries) this.attachments.push({ ...entry, id: `a${++this.nextAttachment}` });
+    let total = this.attachments.reduce((sum, entry) => sum + entry.uri.length, 0);
+    const skipped: string[] = [];
+    for (const entry of entries) {
+      if (this.attachments.length >= MAX_ATTACHMENTS || total + entry.uri.length > MAX_ATTACHMENT_TOTAL) {
+        skipped.push(entry.name);
+        continue;
+      }
+      total += entry.uri.length;
+      this.attachments.push({ ...entry, id: `a${++this.nextAttachment}` });
+    }
+    if (skipped.length) {
+      this.error(
+        `Not attached: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''}. A message can carry at most ${MAX_ATTACHMENTS} files and about 17 MB in total.`,
+      );
+    }
     this.postState();
   }
 
@@ -507,12 +528,21 @@ export class Chat {
       return;
     }
     const attachments = [...this.attachments];
+    const epoch = this.epoch;
+    // Nothing more is sent once this tab no longer belongs to the chat the message was written for.
+    const moved = () => {
+      if (epoch === this.epoch) return false;
+      restore();
+      this.error('The chat changed while the message was being sent. Your message was not sent.');
+      return true;
+    };
     this.sending = true;
     try {
       let session = this.session;
       if (session) {
         // The chat may have changed in another client since it was last read.
         const info = await client.session.get({ sessionID: session.id });
+        if (moved()) return;
         if (!this.hub.owns(info.location?.directory)) {
           this.blockSession(
             'foreign',
@@ -545,6 +575,7 @@ export class Chat {
       }
       if (!session) {
         const created = await client.session.create({ ...(agent ? { agent } : {}), model, ...this.hub.location() });
+        if (moved()) return;
         session = { id: created.id, title: created.title, agent: created.agent ?? agent, model: created.model ?? model };
         this.session = session;
         this.generation++;
@@ -554,10 +585,12 @@ export class Chat {
         if (agent && agent !== session.agent) {
           await client.session.switchAgent({ sessionID: session.id, agent });
           session.agent = agent;
+          if (moved()) return;
         }
         if (!sameRef(model, session.model)) {
           await client.session.switchModel({ sessionID: session.id, model });
           session.model = model;
+          if (moved()) return;
         }
       }
       // The chat now carries the choice, so it is the source of truth again.
@@ -701,9 +734,19 @@ export class Chat {
 
   // --- webview ----------------------------------------------------------------------
 
-  async handle(message: WebviewMessage): Promise<void> {
+  /** Accepts anything a webview posted; only well-formed messages get further. */
+  async handle(raw: unknown): Promise<void> {
+    const parsed = parseMessage(raw);
+    if ('error' in parsed) {
+      this.hub.ui.log(`ignored a webview message: ${parsed.error}`);
+      // An over-long message must not swallow what the user typed.
+      const typed = (raw as { type?: unknown; text?: unknown } | null);
+      if (typed?.type === 'send' && typeof typed.text === 'string') this.post({ type: 'draft', text: typed.text });
+      if (typed?.type === 'send') this.error('That message is too long to send.');
+      return;
+    }
     try {
-      await this.dispatch(message);
+      await this.dispatch(parsed.message);
     } catch (error) {
       this.fail('Something went wrong', error);
     }
@@ -735,14 +778,10 @@ export class Chat {
         if (message.type === 'mention' && !chosen.length) this.post({ type: 'typed', text: '@' });
         return;
       }
-      case 'attachData': {
-        const url = String(message.dataUrl);
-        if (!url.startsWith('data:') || url.length > MAX_DATA_URL) {
-          this.error('That file is too large to attach (8 MB limit).');
-          return;
-        }
-        return this.addAttachments([{ name: String(message.name).slice(0, 200), uri: url }]);
-      }
+      case 'attachTooLarge':
+        return this.error(`${message.name} is too large to attach (8 MB limit).`);
+      case 'attachData':
+        return this.addAttachments([{ name: message.name, uri: message.dataUrl }]);
       case 'removeAttachment':
         this.attachments = this.attachments.filter((entry) => entry.id !== message.id);
         return this.postState();
@@ -770,30 +809,41 @@ export class Chat {
       case 'openLink':
         if (/^https?:\/\//i.test(message.url)) await ui.openLink(message.url);
         return;
-      // Replies are accepted only for requests this tab is showing.
+      // Replies are accepted only for requests this tab is showing, and go to the session
+      // OpenCode listed them under, never to one named by the webview.
       case 'permissionReply': {
-        const shown = this.state().permissions.some((request) => request.id === message.requestID);
-        if (!shown || !['once', 'always', 'reject'].includes(message.decision)) return;
-        if (!client) return this.error('OpenCode is not connected.');
-        await client.permission.reply({
-          sessionID: message.sessionID,
-          requestID: message.requestID,
-          decision: message.decision,
+        const request = this.state().permissions.find((entry) => entry.id === message.requestID);
+        if (!request || !['once', 'always', 'reject'].includes(message.decision)) return;
+        return this.answer(request.id, async (live) => {
+          await live.permission.reply({ sessionID: request.sessionID, requestID: request.id, decision: message.decision });
         });
-        return this.hub.refreshRequests();
       }
       case 'formReply':
       case 'formCancel': {
-        if (!this.state().forms.some((form) => form.id === message.formID)) return;
-        if (!client) return this.error('OpenCode is not connected.');
-        const target = { sessionID: message.sessionID, formID: message.formID };
-        if (message.type === 'formReply') await client.session.form.reply({ ...target, answer: message.answer });
-        else await client.session.form.cancel(target);
-        return this.hub.refreshRequests();
+        const form = this.state().forms.find((entry) => entry.id === message.formID);
+        if (!form) return;
+        return this.answer(form.id, async (live) => {
+          const target = { sessionID: form.sessionID, formID: form.id };
+          if (message.type === 'formReply') await live.session.form.reply({ ...target, answer: message.answer });
+          else await live.session.form.cancel(target);
+        });
       }
       case 'retry':
         return;
     }
+  }
+
+  /** Sends one reply, and ties any failure to that request so only its card is re-enabled. */
+  private async answer(requestID: string, send: (client: NonNullable<Hub['client']>) => Promise<void>): Promise<void> {
+    const client = this.hub.client;
+    if (!client) return this.error('OpenCode is not connected.', requestID);
+    try {
+      await send(client);
+    } catch (error) {
+      this.hub.ui.log(`reply failed: ${errorText(error)}`);
+      return this.error(`Could not send the reply: ${errorText(error)}`, requestID);
+    }
+    return this.hub.refreshRequests();
   }
 
   async copyResponse(itemID?: string): Promise<void> {

@@ -2,11 +2,10 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import * as vscode from 'vscode';
-import type { WebviewMessage } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
-import { isInsideReal } from './host/paths';
+import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, type SessionSummary } from './host/hub';
 import type { Attachment, PickRequest, Ui } from './host/ui';
@@ -199,10 +198,11 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!root) return;
       const [file, line] = path.split(/:(\d+)$/);
       const target = resolve(root, file);
-      if (!(await isInsideReal(root, target))) {
+      const real = await resolveInside(root, target);
+      if (!real) {
         return void vscode.window.showInformationMessage('Ignition only opens files inside this workspace.');
       }
-      const document = await vscode.workspace.openTextDocument(target);
+      const document = await vscode.workspace.openTextDocument(real);
       const position = new vscode.Position(Math.max(0, Number(line ?? 1) - 1), 0);
       await vscode.window.showTextDocument(document, {
         viewColumn: lastEditor?.viewColumn ?? vscode.ViewColumn.One,
@@ -241,9 +241,9 @@ export function activate(context: vscode.ExtensionContext): void {
     };
     panels.set(panel, chat);
     lastPanel = panel;
-    webview.onDidReceiveMessage((message: WebviewMessage) => {
-      if (!message || typeof message.type !== 'string') return;
-      if (message.type === 'retry') {
+    webview.onDidReceiveMessage((message: unknown) => {
+      if (typeof message !== 'object' || message === null) return;
+      if ((message as { type?: unknown }).type === 'retry') {
         if (root) connection.retry();
         else void vscode.commands.executeCommand('vscode.openFolder');
         return;

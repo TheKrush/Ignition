@@ -1,0 +1,119 @@
+// Everything a webview posts is untrusted input. Each message is checked and copied into a
+// known shape here, so the rest of the host only ever sees well-formed messages.
+import {
+  MAX_DATA_URL,
+  MAX_PATH,
+  MAX_TEXT,
+  type WebviewMessage,
+} from '../core/protocol';
+
+export type Parsed = { message: WebviewMessage } | { error: string };
+
+const NO_FIELDS = new Set([
+  'ready',
+  'stop',
+  'retry',
+  'pickAgent',
+  'pickModel',
+  'pickVariant',
+  'attach',
+  'mention',
+  'loadEarlier',
+  'refreshChat',
+  'startNewChat',
+]);
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const text = (value: unknown, max: number): string | undefined =>
+  typeof value === 'string' && value.length <= max ? value : undefined;
+
+const id = (value: unknown): string | undefined => {
+  const found = text(value, 200);
+  return found && found.length > 0 && !/[\0-\x1f]/.test(found) ? found : undefined;
+};
+
+function answerOf(value: unknown): Record<string, string | number | boolean | string[]> | undefined {
+  if (!isObject(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length > 200) return undefined;
+  const answer: Record<string, string | number | boolean | string[]> = {};
+  for (const [key, entry] of entries) {
+    if (key.length > 200) return undefined;
+    if (typeof entry === 'string' && entry.length <= MAX_TEXT) answer[key] = entry;
+    else if (typeof entry === 'number' && Number.isFinite(entry)) answer[key] = entry;
+    else if (typeof entry === 'boolean') answer[key] = entry;
+    else if (
+      Array.isArray(entry) &&
+      entry.length <= 500 &&
+      entry.every((item) => typeof item === 'string' && item.length <= 10_000)
+    ) {
+      answer[key] = entry as string[];
+    } else return undefined;
+  }
+  return answer;
+}
+
+export function parseMessage(raw: unknown): Parsed {
+  if (!isObject(raw) || typeof raw.type !== 'string') return { error: 'malformed message' };
+  const type = raw.type;
+  if (NO_FIELDS.has(type)) return { message: { type } as WebviewMessage };
+  const bad = (what: string): Parsed => ({ error: `invalid ${type}: ${what}` });
+  switch (type) {
+    case 'send': {
+      const value = text(raw.text, MAX_TEXT);
+      return value === undefined ? bad('text is too long') : { message: { type, text: value } };
+    }
+    case 'attachData': {
+      const dataUrl = text(raw.dataUrl, MAX_DATA_URL);
+      const name = text(raw.name, 1000)?.slice(0, 200);
+      if (dataUrl === undefined || !dataUrl.startsWith('data:')) return bad('not a data URL or too large');
+      return name === undefined ? bad('name') : { message: { type, name, dataUrl } };
+    }
+    case 'attachTooLarge': {
+      const name = text(raw.name, 1000)?.slice(0, 200) ?? 'file';
+      return { message: { type, name } };
+    }
+    case 'removeAttachment':
+    case 'removeQueued': {
+      const found = id(raw.id);
+      return found ? { message: { type, id: found } } : bad('id');
+    }
+    case 'copy':
+    case 'insert': {
+      const value = text(raw.text, MAX_TEXT);
+      return value === undefined ? bad('text') : { message: { type, text: value } };
+    }
+    case 'copyResponse': {
+      const found = id(raw.itemID);
+      return found ? { message: { type, itemID: found } } : bad('itemID');
+    }
+    case 'openFile': {
+      const path = text(raw.path, MAX_PATH);
+      return path && !path.includes('\0') ? { message: { type, path } } : bad('path');
+    }
+    case 'openLink': {
+      const url = text(raw.url, 4000);
+      if (!url || !URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) return bad('url');
+      return { message: { type, url } };
+    }
+    case 'permissionReply': {
+      const requestID = id(raw.requestID);
+      const decision = raw.decision;
+      if (!requestID || (decision !== 'once' && decision !== 'always' && decision !== 'reject')) return bad('request');
+      return { message: { type, requestID, decision } };
+    }
+    case 'formReply': {
+      const formID = id(raw.formID);
+      const answer = answerOf(raw.answer);
+      return formID && answer ? { message: { type, formID, answer } } : bad('answer');
+    }
+    case 'formCancel': {
+      const formID = id(raw.formID);
+      return formID ? { message: { type, formID } } : bad('formID');
+    }
+    default:
+      return { error: `unknown message type` };
+  }
+}

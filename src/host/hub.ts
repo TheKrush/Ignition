@@ -1,5 +1,6 @@
 // State shared by every chat tab: the connection, model catalog, pending requests,
 // running sessions and the session list.
+import { safeErrorText } from '../core/errors';
 import type { Catalog, ModelRef } from '../core/models';
 import type { FormView, PermissionView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
@@ -35,11 +36,7 @@ export function sameFolder(a: string, b: string): boolean {
   return folderKey(a) === folderKey(b);
 }
 
-export function errorText(error: unknown): string {
-  const value = error as { message?: unknown; _tag?: unknown } | undefined;
-  const text = typeof value?.message === 'string' && value.message ? value.message : String(value?._tag ?? error);
-  return text.slice(0, 300);
-}
+export const errorText = safeErrorText;
 
 export class Hub {
   client?: Client;

@@ -1,0 +1,155 @@
+// The connection against a scripted service: no real process, port or registration is touched.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Connection, type Client, type ConnectionDeps, type Endpoint } from '../host/connection';
+
+const endpoint = (name: string) => ({ url: `http://127.0.0.1/${name}` }) as unknown as Endpoint;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check: () => boolean, ms = 2000) => {
+  for (let waited = 0; !check(); waited += 5) {
+    if (waited > ms) throw new Error('timed out waiting');
+    await wait(5);
+  }
+};
+
+type Script = {
+  info?: (signal: AbortSignal | undefined) => Promise<{ version: string }>;
+  subscribe?: (options: { signal: AbortSignal; onActivity?: () => void }) => AsyncIterable<unknown>;
+};
+
+function harness(scripts: Script[], options: ConstructorParameters<typeof Connection>[3] = {}) {
+  const calls: string[] = [];
+  const statuses: string[] = [];
+  let made = 0;
+  const deps: ConnectionDeps = {
+    ensure: async () => {
+      calls.push('ensure');
+      return endpoint(`e${calls.length}`);
+    },
+    make: () => {
+      const script = scripts[Math.min(made++, scripts.length - 1)];
+      const client = {
+        server: {
+          info: async (request?: { signal?: AbortSignal }) => {
+            calls.push('info');
+            return (script.info ?? (async () => ({ version: '2.6.4' })))(request?.signal);
+          },
+        },
+        event: {
+          subscribe: (request: { signal: AbortSignal; onActivity?: () => void }) =>
+            (script.subscribe ??
+              (async function* (req: { signal: AbortSignal }) {
+                await new Promise((resolve) => req.signal.addEventListener('abort', resolve));
+              }))(request),
+        },
+      };
+      return client as unknown as Client;
+    },
+  };
+  const connection = new Connection(
+    () => 'opencode',
+    {
+      onStatus: (status) => void statuses.push(status),
+      onReady: () => void calls.push('ready'),
+      onEvent: () => {},
+    },
+    deps,
+    { backoff: [5], infoTimeoutMs: 30, idleMs: 60, ...options },
+  );
+  return { connection, calls, statuses };
+}
+
+const hang = (signal: AbortSignal | undefined) =>
+  new Promise<{ version: string }>((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')));
+  });
+
+async function* oneEvent() {
+  yield { type: 'server.connected' };
+}
+
+/** An event, then a stream that stays open until it is aborted. */
+async function* staysOpen(request: { signal: AbortSignal }) {
+  yield { type: 'server.connected' };
+  await new Promise((resolve) => request.signal.addEventListener('abort', resolve));
+}
+
+test('a known service that is slow to answer is waited for and never replaced', async () => {
+  const { connection, calls } = harness([
+    { subscribe: oneEvent }, // first attach: stream ends at once, so the loop reconnects
+    { info: hang },
+    { info: hang },
+    { subscribe: staysOpen },
+  ]);
+  connection.start();
+  await until(() => calls.filter((call) => call === 'ready').length >= 2);
+  connection.dispose();
+  assert.equal(calls.filter((call) => call === 'ensure').length, 1, 'ensure ran once, for the first attach only');
+});
+
+test('a known service that is gone is looked for again', async () => {
+  const refused = async () => {
+    throw Object.assign(new Error('fetch failed'), { code: 'ECONNREFUSED' });
+  };
+  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: refused }, {}]);
+  connection.start();
+  await until(() => calls.filter((call) => call === 'ensure').length >= 2);
+  connection.dispose();
+});
+
+test('a service that never answers info is given up on after the deadline', async () => {
+  const { connection, calls, statuses } = harness([{ info: hang }]);
+  connection.start();
+  await until(() => statuses.includes('error'));
+  connection.dispose();
+  assert.ok(calls.includes('ensure'));
+});
+
+test('an unsupported OpenCode version is reported, not used', async () => {
+  const { connection, calls, statuses } = harness([{ info: async () => ({ version: '1.9.0' }) }]);
+  connection.start();
+  await until(() => statuses.includes('error'));
+  connection.dispose();
+  assert.ok(!calls.includes('ready'));
+});
+
+test('a silent event stream is dropped and reconnected', async () => {
+  let streams = 0;
+  const silent = (request: { signal: AbortSignal }) =>
+    (async function* () {
+      streams++;
+      yield { type: 'server.connected' };
+      await new Promise((resolve) => request.signal.addEventListener('abort', resolve));
+    })();
+  const { connection } = harness([{ subscribe: silent }]);
+  connection.start();
+  await until(() => streams >= 2);
+  connection.dispose();
+});
+
+test('disposing while the service is being started connects nothing', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const calls: string[] = [];
+  const connection = new Connection(
+    () => 'opencode',
+    { onStatus: () => {}, onReady: () => void calls.push('ready'), onEvent: () => {} },
+    {
+      ensure: async () => {
+        await gate;
+        return endpoint('late');
+      },
+      make: () => {
+        calls.push('make');
+        return {} as Client;
+      },
+    },
+    { backoff: [5] },
+  );
+  connection.start();
+  await wait(10);
+  connection.dispose();
+  release();
+  await wait(30);
+  assert.deepEqual(calls, []);
+});

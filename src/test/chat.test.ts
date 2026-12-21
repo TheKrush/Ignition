@@ -74,9 +74,9 @@ test('requests show only in their own chat, and unknown replies are ignored', as
   assert.deepEqual(unattended, ['ses_1']);
   await chat.open('ses_1');
   assert.equal(chat.state().permissions.length, 1);
-  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_other', decision: 'always' });
+  await chat.handle({ type: 'permissionReply', requestID: 'per_other', decision: 'always' });
   assert.equal(named(calls, 'permission.reply').length, 0);
-  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_1', decision: 'once' });
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
   assert.deepEqual(named(calls, 'permission.reply'), [{ sessionID: 'ses_1', requestID: 'per_1', decision: 'once' }]);
   hub.dispose();
 });
@@ -138,7 +138,7 @@ test('a permission answered while disconnected reports it, so the card can be re
   const { chat, posted, hub } = await readyHub({ permissions: [request] });
   await chat.send('hello');
   hub.onStatus('connecting');
-  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_1', decision: 'once' });
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
   assert.ok(posted.some((message) => message.type === 'error' && /not connected/.test(message.text)));
   hub.dispose();
 });

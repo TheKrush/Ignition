@@ -18,8 +18,8 @@ const EMPTY: ViewState = {
 
 function attachFile(file: File) {
   if (file.size * 1.4 > MAX_DATA_URL) {
-    // Let the host show the size message.
-    post({ type: 'attachData', name: file.name, dataUrl: 'data:' + 'x'.repeat(MAX_DATA_URL) });
+    // Not read at all; the host explains the limit.
+    post({ type: 'attachTooLarge', name: file.name });
     return;
   }
   const reader = new FileReader();

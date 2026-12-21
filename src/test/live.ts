@@ -195,7 +195,7 @@ async function main(): Promise<void> {
       await chat.send('Use the shell tool to run exactly: echo ignition-permission. Then say done.');
       await until('a permission request', () => chat.state().permissions.length > 0);
       const request = chat.state().permissions[0];
-      await chat.handle({ type: 'permissionReply', sessionID: request.sessionID, requestID: request.id, decision });
+      await chat.handle({ type: 'permissionReply', requestID: request.id, decision });
       await until('the turn to end', () => !chat.state().busy && chat.state().permissions.length === 0);
       await new Promise((resolve) => setTimeout(resolve, 500));
       const tool = replies(chat)
@@ -219,7 +219,6 @@ async function main(): Promise<void> {
     const blue = field.options!.find((option) => /blue/i.test(option.label))!.value;
     await chat.handle({
       type: 'formReply',
-      sessionID: form.sessionID,
       formID: form.id,
       answer: { [field.key]: field.type === 'multiselect' ? [blue] : blue },
     });
