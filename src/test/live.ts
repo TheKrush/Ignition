@@ -303,14 +303,22 @@ async function main(): Promise<void> {
   });
 
   await step('a queued message can be cancelled', async () => {
-    await chat.send('Count from 1 to 60, one number per line. Do not use tools.');
+    // Long enough that the first turn is still running when the cancel arrives.
+    await chat.send('Count from 1 to 600, one number per line. Do not use tools.');
     await until('the turn to start', () => chat.state().busy);
     await chat.send('Now reply with exactly the word UNWANTED.');
     await until('the queue entry', () => chat.state().queued.length === 1, 15_000);
-    await chat.handle({ type: 'removeQueued', id: chat.state().queued[0].id });
+    const entry = chat.state().queued[0];
+    const running = chat.state().busy;
+    await chat.handle({ type: 'removeQueued', id: entry.id });
+    const stillRunning = chat.state().busy;
+    await chat.stop();
     await until('the turn to end', () => !chat.state().busy && chat.state().queued.length === 0);
-    check(!items(chat).some((item) => item.kind === 'user' && item.text.includes('UNWANTED')), 'it was delivered');
-    return 'cancelled before delivery';
+    const delivered = items(chat).some((item) => item.kind === 'user' && item.text.includes('UNWANTED'));
+    const seen = `delivery ${entry.delivery}, running before cancel ${running}, after ${stillRunning}`;
+    check(!delivered, `it was delivered (${seen})`);
+    check(running && stillRunning, `the turn ended too soon to show anything (${seen})`);
+    return `cancelled while running (${seen})`;
   });
 
   await step('a staged revert blocks sending and is left for OpenCode', async () => {
