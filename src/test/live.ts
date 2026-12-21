@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { modelKey } from '../core/models';
+import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
 import type { AssistantItem, Item } from '../core/transcript';
 import { findOpenCode } from '../host/binary';
 import type { Chat } from '../host/chat';
@@ -130,8 +131,9 @@ async function main(): Promise<void> {
     });
   }
 
-  chat.reset();
+  // A tab takes its seeds when it starts, so remember the agent first.
   store.set('lastAgent', 'ignition-test');
+  chat.reset();
 
   await step('agent-pinned model on a new chat', async () => {
     const selection = chat.selection()!;
@@ -267,6 +269,33 @@ async function main(): Promise<void> {
     check(items(chat).length === count, `items ${count} -> ${items(chat).length}`);
     await turn(chat, 'Reply with exactly the word BACK. Do not use any tools.');
     return 'reconnected and replied';
+  });
+
+  // What the lost-answer handling relies on. `resume: false` holds the message, so no model runs.
+  await step('repeating a create and a prompt with the same ids adds nothing', async () => {
+    const client = hub.client!;
+    const location = { directory: workspace };
+    const id = newSessionID();
+    const first = await client.session.create({ id, location });
+    created.add(first.id);
+    const second = await client.session.create({ id, location });
+    check(first.id === id && second.id === id, `create returned ${first.id} then ${second.id}`);
+    check(hub.owns(second.location.directory), `the chat reports ${second.location.directory}`);
+    const message = { id: newMessageID(), sessionID: id, text: 'held', resume: false };
+    await client.session.prompt(message);
+    await client.session.prompt(message);
+    const held = (await client.session.inbox.list({ sessionID: id })).filter((entry) => entry.id === message.id);
+    check(held.length === 1, `${held.length} copies in the inbox`);
+    const fail = (error: unknown) => error as { _tag?: string; name?: string };
+    const absent = await client.session.message.get({ sessionID: id, messageID: message.id }).then(() => undefined, fail);
+    check(isMessageNotFound(absent), `an undelivered message read as ${absent?._tag ?? absent?.name ?? 'found'}`);
+    const other = await client.session.create({ id: newSessionID(), location });
+    created.add(other.id);
+    const conflict = await client.session.prompt({ ...message, sessionID: other.id }).then(() => undefined, fail);
+    check(isRejection(conflict), `a reused id in another chat gave ${conflict?._tag ?? conflict?.name ?? 'no error'}`);
+    const stopped = await client.session.interrupt({ sessionID: id });
+    check(stopped.interrupted === false, 'interrupt reported something running');
+    return `one inbox item, ${absent?._tag ?? absent?.name}, ${conflict?._tag ?? conflict?.name}, interrupted=false`;
   });
 
   await step('delete removes the chats', async () => {
