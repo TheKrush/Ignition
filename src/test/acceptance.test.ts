@@ -45,6 +45,39 @@ test('ordinary messages keep their words', () => {
   }
 });
 
+test('quoted, spaced and less common secret shapes are removed whole', () => {
+  const samples: [string, string][] = [
+    ['run --password "two words" failed', 'words'],
+    ["run --token='alpha beta' failed", 'beta'],
+    ['run --password = plainvalue failed', 'plainvalue'],
+    ['SECRET_KEY=abcdefgh', 'abcdefgh'],
+    ['TOKEN_VALUE=abcdefgh', 'abcdefgh'],
+    ['private_key: abcdefgh', 'abcdefgh'],
+    ['redis://:letmein@127.0.0.1', 'letmein'],
+    ['fetch https://sometoken@host/x', 'sometoken'],
+    ['Authorization: AWS4-HMAC-SHA256 Credential=AB/1, Signature=deadbeef', 'deadbeef'],
+    ['GET https://host/x?sig=abcdef&y=1', 'abcdef'],
+    ['curl -u someone:letmein https://host', 'letmein'],
+    ['bad key "a1b2c3d4"', 'a1b2c3d4'],
+    ['{"password":abc123,"x":1}', 'abc123'],
+  ];
+  for (const [line, secret] of samples) {
+    for (const text of [redactSecrets(line), safeErrorText(new Error(line))]) {
+      assert.ok(!text.includes(secret), `${line} -> ${text}`);
+    }
+  }
+});
+
+test('a compact JSON error keeps its message', () => {
+  const lines = [
+    '{"error":{"type":"rate_limit","input_tokens":1200,"message":"slow_down"}}',
+    '{"max_tokens":4096,"x":1}',
+    '{"token":null,"reason":"expired","status":401}',
+  ];
+  for (const line of lines) assert.equal(redactSecrets(line), line);
+  assert.equal(redactSecrets('{"api_key":12ab,"message":"no"}'), '{"api_key":[redacted],"message":"no"}');
+});
+
 test('a very long error is handled quickly', () => {
   const start = Date.now();
   safeErrorText(new Error(`x ${'A'.repeat(200_000)}`));

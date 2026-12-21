@@ -91,8 +91,13 @@ export function cleanRef(catalog: Catalog, ref: ModelRef): ModelRef {
 
 export function resolveSelection(input: SelectionInput): Selection {
   const selection = resolve(input);
+  const offered = (id: string) => selectableAgents(input.catalog).some((agent) => agent.id === id);
   const picked = input.pickedAgent;
-  if (!picked || selectableAgents(input.catalog).some((agent) => agent.id === picked)) return selection;
+  // A remembered agent is only a convenience, but which one stands in for it is said.
+  if (!input.session && !picked && input.lastAgent && !offered(input.lastAgent)) {
+    selection.warnings.push(`Your last agent ${input.lastAgent} is not available, so ${selection.agent?.name ?? 'no agent'} is selected.`);
+  }
+  if (!picked || offered(picked)) return selection;
   selection.warnings.push(`Agent ${picked} is not available. Pick another agent.`);
   return { ...selection, unavailableAgent: picked };
 }
