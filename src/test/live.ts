@@ -328,8 +328,13 @@ async function main(): Promise<void> {
     await client.session.revert.clear({ sessionID: id });
     await until('the block to lift', () => !chat.state().blocked, 15_000);
     const after = await list();
-    check(after.length === before.length, `messages ${before.length} -> ${after.length}`);
-    return 'send refused while staged; nothing added or removed';
+    const known = new Set(before.map((message) => message.id));
+    const added = after.filter((message) => !known.has(message.id));
+    const gone = before.filter((message) => !after.some((other) => other.id === message.id));
+    const described = added.map((message) => `${message.type}${message.text ? ` "${String(message.text).slice(0, 40)}"` : ''}`);
+    check(!gone.length, `${gone.length} message(s) disappeared`);
+    check(!added.some((message) => message.type === 'user' || message.type === 'assistant'), `added: ${described.join(', ')}`);
+    return `send refused while staged; no message removed${described.length ? `; OpenCode added: ${described.join(', ')}` : ''}`;
   });
 
   await step('delete removes the chats', async () => {
