@@ -359,3 +359,16 @@ test('the host checks an answer against the question before sending it', async (
   chat.dispose();
   hub.dispose();
 });
+
+// --- found in the installed extension -------------------------------------------------
+
+test('a chat that moved to another folder refreshes the list', async () => {
+  const { hub } = await readyHub();
+  await settle(400);
+  let refreshes = 0;
+  hub.onDidChangeSessions(() => refreshes++);
+  hub.onEvent({ type: 'session.moved', data: { sessionID: 'ses_elsewhere' } });
+  await settle(400);
+  assert.equal(refreshes, 1);
+  hub.dispose();
+});

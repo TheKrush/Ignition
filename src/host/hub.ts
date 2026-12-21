@@ -394,7 +394,8 @@ export class Hub {
       this.active.delete(data.sessionID);
       this.activity?.set(data.sessionID, false);
       this.sessionsChanged();
-    } else if (type === 'session.renamed') {
+    } else if (type === 'session.renamed' || type === 'session.moved') {
+      // A chat that moved to another folder no longer belongs in this list.
       this.sessionsChanged();
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));

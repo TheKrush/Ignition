@@ -31,10 +31,10 @@ function service(client: any, calls: { method: string; input: any }[]) {
 test('every message and new chat carries an id of its own', async () => {
   const { hub, chat, calls } = await readyHub();
   await chat.send('one');
-  assert.match(named(calls, 'session.create')[0].id, /^ses_[0-9a-f]{32}$/);
+  assert.match(named(calls, 'session.create')[0].id, /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   await chat.send('two');
   const ids = named(calls, 'session.prompt').map((input) => input.id);
-  assert.match(ids[0], /^msg_[0-9a-f]{32}$/);
+  assert.match(ids[0], /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   assert.equal(new Set(ids).size, 2);
   hub.dispose();
 });

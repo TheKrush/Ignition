@@ -8,6 +8,12 @@ Ignition for OpenCode bundles the following packages.
 Declared license: MIT
 ```
 
+## @opencode/schema 2.6.4 (MIT)
+
+```text
+Declared license: MIT
+```
+
 ## dompurify 3.5.2 ((MPL-2.0 OR Apache-2.0))
 
 ```text

@@ -1,12 +1,14 @@
 // Identity and outcome rules for sending a message.
-import { randomBytes } from 'node:crypto';
+import { ascending, descending } from '@opencode/schema/identifier';
 
 /**
  * OpenCode accepts a caller's ids and treats a repeat as the same operation, so a create or a
  * prompt whose answer was lost can be repeated without doing it twice.
  */
-export const newSessionID = (): string => `ses_${randomBytes(16).toString('hex')}`;
-export const newMessageID = (): string => `msg_${randomBytes(16).toString('hex')}`;
+// The ids come from OpenCode's own generator, so they look like the ones its server makes. A
+// provider can tell the difference: a hosted free model refused chats with ids of our own design.
+export const newSessionID = (): string => `ses_${descending()}`;
+export const newMessageID = (): string => `msg_${ascending()}`;
 
 function tagOf(error: unknown): string {
   const value = error as { _tag?: unknown; name?: unknown } | undefined;
