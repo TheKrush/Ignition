@@ -91,7 +91,11 @@ export class Chat {
       busy: this.busy,
       selection: {
         agent: selection?.agent?.name,
-        model: catalog && ref ? modelLabel(catalog, ref) : undefined,
+        model: catalog
+          ? ref && modelLabel(catalog, ref)
+          : this.hub.connection.status === 'ready'
+            ? 'loading...'
+            : undefined,
         modelDetail: catalog && ref ? modelDetail(catalog, ref) : undefined,
         source: this.busy ? 'running' : selection ? describeSource(selection) : undefined,
         variant: ref?.variant,
@@ -369,7 +373,7 @@ export class Chat {
     const selection = this.selection();
     if (!client || !selection || this.sending || this.pendingID) {
       restore();
-      this.error('OpenCode is not ready yet. Your message was not sent.');
+      this.error('OpenCode is still loading. Your message was not sent.');
       return;
     }
     const queueing = this.busy && !!this.session;

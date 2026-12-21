@@ -30,6 +30,7 @@ export function fakeClient(options: { permissions?: any[]; forms?: any[]; prompt
       default: record('model.default', data({ providerID: 'opencode', id: 'mimo' })),
     },
     provider: { list: record('provider.list', data([{ id: 'opencode', name: 'OpenCode' }])) },
+    plugin: { list: record('plugin.list', data([{ id: 'core' }])) },
     agent: {
       list: record(
         'agent.list',

@@ -81,14 +81,23 @@ test('requests show only in their own chat, and unknown replies are ignored', as
   hub.dispose();
 });
 
-test('a folder OpenCode is still loading is waited for, not treated as having no models', async () => {
-  const { hub, client, chat } = await readyHub();
-  const loaded = client.agent.list;
-  let empty = 2;
-  client.agent.list = async (input: unknown) => (empty-- > 0 ? { data: [] } : loaded(input));
+test('nothing is resolved or sent until OpenCode has finished loading the folder', async () => {
+  const { hub, client, chat, calls } = await readyHub();
+  const loadedPlugins = client.plugin.list;
+  const loadedAgents = client.agent.list;
+  let loading = 2;
+  // While loading, only a built-in agent with no pinned model is listed.
+  client.plugin.list = async (input: unknown) => (loading-- > 0 ? { data: [] } : loadedPlugins(input));
+  client.agent.list = async (input: unknown) =>
+    loading >= 0 ? { data: [{ id: 'build', name: 'build', mode: 'primary' }] } : loadedAgents(input);
   hub.catalog = undefined;
-  await hub.loadCatalog();
+  const load = hub.loadCatalog();
+  assert.equal(chat.state().selection.model, 'loading...');
+  await chat.send('too early');
+  assert.equal(named(calls, 'session.create').length, 0);
+  await load;
   assert.equal(chat.state().selection.model, 'Qwen');
+  assert.equal(chat.state().selection.source, 'from agent plan');
   hub.dispose();
 });
 

@@ -21,9 +21,9 @@ export const KEY = {
   lastAgent: 'lastAgent',
 };
 
-// For a folder OpenCode has not loaded yet, the first answers are empty. It always has
-// built-in agents, so "no agents" means "still loading".
-const LOAD_ATTEMPTS = 20;
+// A folder OpenCode is still loading answers with nothing, then with only the built-in
+// agents and no pinned models. Its plugin list stays empty until loading has finished.
+const LOAD_ATTEMPTS = 120;
 const LOAD_WAIT_MS = 250;
 
 export function errorText(error: unknown): string {
@@ -100,12 +100,16 @@ export class Hub {
 
   async onReady(client: Client): Promise<void> {
     this.client = client;
-    try {
-      const [active] = await Promise.all([client.session.active(), this.loadCatalog()]);
+    // Open chats come back without waiting for the folder to finish loading.
+    const restore = async () => {
+      const active = await client.session.active();
       this.active.clear();
       Object.keys(active).forEach((id) => this.active.add(id));
       await Promise.all([...this.chats].map((chat) => chat.reload()));
       await this.refreshRequests();
+    };
+    try {
+      await Promise.all([restore(), this.loadCatalog()]);
     } catch (error) {
       this.ui.log(`could not load OpenCode data: ${errorText(error)}`);
       this.ui.notify(`Could not load OpenCode data: ${errorText(error)}`);
@@ -125,12 +129,16 @@ export class Hub {
         client.agent.list(this.location()),
         client.model.default(this.location()),
       ]);
-    let response = await fetch();
-    for (let attempt = 1; attempt < LOAD_ATTEMPTS && !response[2].data.length; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
-      response = await fetch();
+    for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
+      // Asked before the catalog, so a "loaded" answer is never older than what is read next.
+      const plugins = await client.plugin.list(this.location());
+      // A newer load has started; it takes over.
+      if (load !== this.catalogLoad) return;
+      if (plugins.data.length) break;
+      if (attempt === LOAD_ATTEMPTS) this.ui.log('OpenCode did not report this folder as loaded; using what it has.');
+      else await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
     }
-    // A newer load has started; an older answer must not replace its result.
+    const response = await fetch();
     if (load !== this.catalogLoad) return;
     const [models, providers, agents, fallback] = response;
     const providerNames = new Map(providers.data.map((provider: any) => [provider.id, provider.name]));
