@@ -82,6 +82,12 @@ a:focus-visible {
   border-bottom: 1px solid var(--vscode-errorForeground);
 }
 
+.banner .actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .transcript {
   flex: 1;
   width: 100%;

@@ -1,11 +1,12 @@
 // VS Code glue: the session list in the sidebar and one editor tab per chat.
 import { randomBytes } from 'node:crypto';
-import { relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { WebviewMessage } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
+import { isInsideReal } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, type SessionSummary } from './host/hub';
 import type { Attachment, PickRequest, Ui } from './host/ui';
@@ -27,6 +28,21 @@ function textAttachment(name: string, text: string): NewAttachment {
   return { name, uri: `data:text/plain;base64,${Buffer.from(text, 'utf8').toString('base64')}` };
 }
 
+/** The folder this window's chats belong to. Everything Ignition reads or writes for the user stays inside it. */
+let workspaceFolder: vscode.WorkspaceFolder | undefined;
+
+async function insideWorkspace(uri: vscode.Uri): Promise<boolean> {
+  return !!workspaceFolder && uri.scheme === 'file' && (await isInsideReal(workspaceFolder.uri.fsPath, uri.fsPath));
+}
+
+function outsideNotice(uri: vscode.Uri): void {
+  void vscode.window.showInformationMessage(
+    `Ignition: ${uri.scheme === 'file' ? uri.fsPath : uri.toString()} is outside this chat's workspace folder${
+      workspaceFolder ? ` (${workspaceFolder.name})` : ''
+    }. To attach it on purpose, use Add context > File or image from disk.`,
+  );
+}
+
 function fileAttachment(uri: vscode.Uri): NewAttachment {
   const name = vscode.workspace.asRelativePath(uri, false);
   const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
@@ -34,30 +50,39 @@ function fileAttachment(uri: vscode.Uri): NewAttachment {
   return open?.isDirty ? textAttachment(name, open.getText()) : { name, uri: uri.toString() };
 }
 
-function selectionAttachment(): NewAttachment | undefined {
+async function selectionAttachment(announce = false): Promise<NewAttachment | undefined> {
   const editor = currentEditor();
   if (!editor || editor.selection.isEmpty) return undefined;
+  if (editor.document.uri.scheme !== 'untitled' && !(await insideWorkspace(editor.document.uri))) {
+    if (announce) outsideNotice(editor.document.uri);
+    return undefined;
+  }
   const { start, end } = editor.selection;
   const name = `${vscode.workspace.asRelativePath(editor.document.uri, false)}:${start.line + 1}-${end.line + 1}`;
   return textAttachment(name, editor.document.getText(editor.selection));
 }
 
 async function pickWorkspaceFile(): Promise<NewAttachment[]> {
-  const files = await vscode.workspace.findFiles('**/*', '**/{node_modules,.git,out,dist,.venv}/**', 5000);
+  if (!workspaceFolder) return [];
+  const files = await vscode.workspace.findFiles(
+    new vscode.RelativePattern(workspaceFolder, '**/*'),
+    '**/{node_modules,.git,out,dist,.venv}/**',
+    5000,
+  );
   const chosen = await vscode.window.showQuickPick(
     files
       .map((uri) => ({ label: vscode.workspace.asRelativePath(uri, false), uri }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     { title: 'Add a workspace file' },
   );
-  return chosen ? [fileAttachment(chosen.uri)] : [];
+  return chosen && (await insideWorkspace(chosen.uri)) ? [fileAttachment(chosen.uri)] : [];
 }
 
 async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachment[]> {
   if (source === 'mention') return pickWorkspaceFile();
   const editor = currentEditor();
-  const selection = selectionAttachment();
-  const file = editor?.document.uri.scheme === 'file' ? editor.document.uri : undefined;
+  const selection = await selectionAttachment();
+  const file = editor && (await insideWorkspace(editor.document.uri)) ? editor.document.uri : undefined;
   const options = [
     ...(selection ? [{ label: '$(selection) Editor selection', description: selection.name, id: 'selection' }] : []),
     ...(file ? [{ label: '$(file) Current file', description: vscode.workspace.asRelativePath(file, false), id: 'current' }] : []),
@@ -142,6 +167,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Ignition');
   const log = (message: string) => output.appendLine(`${new Date().toISOString()} ${message}`);
   const folder = vscode.workspace.workspaceFolders?.[0];
+  workspaceFolder = folder?.uri.scheme === 'file' ? folder : undefined;
   // OpenCode matches folders exactly, and terminals record `D:` where VS Code reports `d:`.
   const root =
     folder?.uri.scheme === 'file' ? folder.uri.fsPath.replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()) : undefined;
@@ -161,16 +187,19 @@ export function activate(context: vscode.ExtensionContext): void {
     insert: async (text) => {
       const editor = currentEditor();
       if (!editor) return void vscode.window.showInformationMessage('Ignition: Open a file to insert the code into.');
+      // Only a file of this workspace (or an unsaved new one) is written to, and the user is told which.
+      if (editor.document.uri.scheme !== 'untitled' && !(await insideWorkspace(editor.document.uri))) {
+        return outsideNotice(editor.document.uri);
+      }
       const shown = await vscode.window.showTextDocument(editor.document, editor.viewColumn);
       await shown.edit((edit) => edit.replace(shown.selection, text));
+      vscode.window.setStatusBarMessage(`$(check) Inserted into ${vscode.workspace.asRelativePath(editor.document.uri, false)}`, 3000);
     },
     openFile: async (path) => {
       if (!root) return;
       const [file, line] = path.split(/:(\d+)$/);
       const target = resolve(root, file);
-      const inside = relative(root, target);
-      // `relative` returns an absolute path for another drive.
-      if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) {
+      if (!(await isInsideReal(root, target))) {
         return void vscode.window.showInformationMessage('Ignition only opens files inside this workspace.');
       }
       const document = await vscode.workspace.openTextDocument(target);
@@ -339,13 +368,18 @@ export function activate(context: vscode.ExtensionContext): void {
     command('renameChat', (session: SessionSummary) => hub.renameSession(session.id, session.title)),
     command('deleteChat', (session: SessionSummary) => hub.deleteSession(session.id, session.title)),
     command('addSelection', async () => {
-      const attachment = selectionAttachment();
-      if (!attachment) return void vscode.window.showInformationMessage('Ignition: Select some text first.');
+      const editor = currentEditor();
+      if (!editor || editor.selection.isEmpty) {
+        return void vscode.window.showInformationMessage('Ignition: Select some text first.');
+      }
+      const attachment = await selectionAttachment(true);
+      if (!attachment) return;
       (await currentChat()).addAttachments([attachment]);
     }),
     command('addFile', async (uri?: vscode.Uri) => {
       const target = uri ?? currentEditor()?.document.uri;
       if (!target || target.scheme !== 'file') return;
+      if (!(await insideWorkspace(target))) return outsideNotice(target);
       (await currentChat()).addAttachments([fileAttachment(target)]);
     }),
     command('stop', () => lastPanel && panels.get(lastPanel)?.stop()),

@@ -44,6 +44,22 @@ function Connection({ state }: { state: ViewState }) {
   );
 }
 
+function Blocked({ state }: { state: ViewState }) {
+  const { blocked } = state;
+  if (!blocked) return null;
+  return (
+    <div class="banner error" role="alert">
+      <span>{blocked.message}</span>
+      <span class="actions">
+        {blocked.actions.includes('refresh') && (
+          <button onClick={() => post({ type: 'refreshChat' })}>{blocked.kind === 'loadError' ? 'Retry' : 'Refresh'}</button>
+        )}
+        {blocked.actions.includes('newChat') && <button onClick={() => post({ type: 'startNewChat' })}>Start a new chat</button>}
+      </span>
+    </div>
+  );
+}
+
 function Composer({ state, input }: { state: ViewState; input: { current: HTMLTextAreaElement | null } }) {
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
   const { selection, busy, attachments } = state;
@@ -158,7 +174,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
             Stop
           </button>
         )}
-        <button class="primary" disabled={!ready || (!text.trim() && !attachments.length)} onClick={send}>
+        <button class="primary" disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} onClick={send}>
           {busy ? 'Queue' : 'Send'}
         </button>
       </div>
@@ -222,6 +238,7 @@ function App() {
   return (
     <main>
       <Connection state={state} />
+      <Blocked state={state} />
       <div
         class="transcript"
         ref={scroller}

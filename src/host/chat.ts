@@ -14,7 +14,14 @@ import {
   type ModelRef,
   type Selection,
 } from '../core/models';
-import { MAX_DATA_URL, type HostMessage, type ItemView, type ViewState, type WebviewMessage } from '../core/protocol';
+import {
+  MAX_DATA_URL,
+  type BlockedView,
+  type HostMessage,
+  type ItemView,
+  type ViewState,
+  type WebviewMessage,
+} from '../core/protocol';
 import { Transcript, userItem, type Item } from '../core/transcript';
 import { errorText, KEY, type Hub } from './hub';
 import type { Attachment, PickItem } from './ui';
@@ -40,6 +47,19 @@ export class Chat {
   private sending = false;
   private pickedAgent?: string;
   private pickedModel?: ModelRef;
+  /** What new-chat choices start from. Fixed per tab, so another tab's picks never move this one. */
+  private seedAgent?: string;
+  private seedModel?: ModelRef;
+  /** What OpenCode reports the running step uses, and what Ignition submitted for it. */
+  private running?: { agent?: string; model?: ModelRef };
+  private submitted?: { agent?: string; model?: ModelRef };
+  /** Set when the chat changed elsewhere while a pick is pending. */
+  private changedElsewhere?: string;
+  /** A revert staged in another OpenCode client; sending would make it final. */
+  private revert?: unknown;
+  /** The chat this tab belongs to when it could not be opened, so it is never silently replaced. */
+  private failedID?: string;
+  private problem?: BlockedView;
   private queued = new Map<string, { text: string; payload: any }>();
   private attachments: Attachment[] = [];
   private earlier?: string;
@@ -55,10 +75,17 @@ export class Chat {
   constructor(
     private readonly hub: Hub,
     private readonly post: Post,
-  ) {}
+  ) {
+    this.seed();
+  }
+
+  private seed(): void {
+    this.seedAgent = this.hub.ui.get<string>(KEY.lastAgent);
+    this.seedModel = this.hub.ui.get<ModelRef>(KEY.lastModel);
+  }
 
   get sessionID(): string | undefined {
-    return this.session?.id ?? this.pendingID;
+    return this.session?.id ?? this.pendingID ?? this.failedID;
   }
 
   get title(): string | undefined {
@@ -74,15 +101,36 @@ export class Chat {
       session: this.session,
       pickedAgent: this.pickedAgent,
       pickedModel: this.pickedModel,
-      lastAgent: this.hub.ui.get<string>(KEY.lastAgent),
-      lastModel: this.hub.ui.get<ModelRef>(KEY.lastModel),
+      lastAgent: this.seedAgent,
+      lastModel: this.seedModel,
     });
+  }
+
+  private blocked(): BlockedView | undefined {
+    if (this.problem) return this.problem;
+    if (!this.revert) return undefined;
+    return {
+      kind: 'revert',
+      message:
+        'A revert is staged for this chat in another OpenCode client. Sending a message from here would make it final and permanently discard the reverted messages. Resolve the revert in OpenCode first, then refresh this chat.',
+      actions: ['refresh'],
+    };
   }
 
   state(): ViewState {
     const selection = this.selection();
     // While a response runs, the chips show what is running and cannot be changed.
-    const ref = this.busy ? (this.session?.model ?? selection?.model) : selection?.model;
+    const ref = this.busy ? (this.running?.model ?? this.session?.model ?? selection?.model) : selection?.model;
+    const warnings: string[] =
+      this.hub.catalogFailed && !this.hub.catalog
+        ? ['Could not load models. Run "Ignition: Reconnect".']
+        : [...(selection?.warnings ?? [])];
+    if (this.changedElsewhere) warnings.push(this.changedElsewhere);
+    if (this.busy && this.running?.model && this.submitted?.model && !sameRef(this.running.model, this.submitted.model)) {
+      warnings.push(
+        `Running on ${modelLabel(this.hub.catalog, this.running.model)}, but ${modelLabel(this.hub.catalog, this.submitted.model)} was submitted.`,
+      );
+    }
     const catalog = this.hub.catalog;
     const id = this.session?.id;
     return {
@@ -102,15 +150,14 @@ export class Chat {
         source: this.busy ? 'running' : selection ? describeSource(selection) : undefined,
         variant: ref?.variant,
         hasVariants: !!(catalog && ref && findModel(catalog, ref)?.variants.length),
-        warnings: this.hub.catalogFailed && !catalog
-          ? ['Could not load models. Run "Ignition: Reconnect".']
-          : (selection?.warnings ?? []),
+        warnings,
       },
       queued: [...this.queued].map(([queuedID, entry]) => ({ id: queuedID, text: entry.text })),
       attachments: this.attachments.map((entry) => ({ id: entry.id, name: entry.name })),
       permissions: id ? this.hub.permissions.filter((request) => this.hub.belongsTo(request.sessionID, id)) : [],
       forms: id ? this.hub.forms.filter((form) => this.hub.belongsTo(form.sessionID, id)) : [],
       hasEarlier: !!this.earlier,
+      blocked: this.blocked(),
     };
   }
 
@@ -170,6 +217,40 @@ export class Chat {
     this.pendingID = undefined;
     this.pickedAgent = undefined;
     this.pickedModel = undefined;
+    this.clearTransient();
+    this.failedID = undefined;
+    this.problem = undefined;
+    this.busy = false;
+    this.queued.clear();
+    this.earlier = undefined;
+    this.transcript.reset();
+    // A new chat starts from the latest remembered choice.
+    this.seed();
+    this.onTitle(undefined);
+    this.postTranscript();
+    this.postState();
+  }
+
+  private clearTransient(): void {
+    this.running = undefined;
+    this.submitted = undefined;
+    this.changedElsewhere = undefined;
+    this.revert = undefined;
+  }
+
+  /** Keeps this tab bound to a chat it must not use, with the reason shown and a way out. */
+  private blockSession(kind: 'foreign' | 'loadError', id: string, message: string): void {
+    this.session = undefined;
+    this.pendingID = undefined;
+    this.failedID = id;
+    this.problem = {
+      kind,
+      message,
+      actions: ['refresh', 'newChat'],
+    };
+    this.pickedAgent = undefined;
+    this.pickedModel = undefined;
+    this.clearTransient();
     this.busy = false;
     this.queued.clear();
     this.earlier = undefined;
@@ -199,12 +280,23 @@ export class Chat {
       let snapshot;
       for (let attempt = 1; ; attempt++) {
         const revision = this.revision;
-        snapshot = await Promise.all([
-          client.session.get({ sessionID: id }),
+        // Ownership is checked before any message is read, so another folder's chat is never loaded.
+        const info = await client.session.get({ sessionID: id });
+        if (generation !== this.generation) return;
+        if (!this.hub.owns(info.location?.directory)) {
+          this.blockSession(
+            'foreign',
+            id,
+            'This chat belongs to a different workspace folder, so Ignition will not open it or send to it here.',
+          );
+          return;
+        }
+        const [page, inbox, active] = await Promise.all([
           client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }),
           client.session.inbox.list({ sessionID: id }),
           client.session.active(),
         ]);
+        snapshot = [info, page, inbox, active] as const;
         if (generation !== this.generation) return;
         if (revision === this.revision && !(reloading && this.sending)) break;
         if (attempt === 3) {
@@ -216,8 +308,12 @@ export class Chat {
       const [info, page, inbox, active] = snapshot;
       this.session = { id, title: info.title, agent: info.agent, model: info.model };
       this.pendingID = undefined;
+      this.failedID = undefined;
+      this.problem = undefined;
+      this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
       this.busy = id in active;
+      if (!this.busy) this.running = undefined;
       this.queued = new Map(
         (inbox as any[])
           .filter((entry) => entry.type === 'user')
@@ -236,6 +332,10 @@ export class Chat {
       if (generation !== this.generation) return;
       this.pendingID = undefined;
       this.fail('Could not open the chat', error);
+      // A chat that is already open stays as it is. One that could not be restored keeps its identity.
+      if (!reloading) {
+        this.blockSession('loadError', id, `This chat could not be opened: ${errorText(error)}`);
+      }
     }
   }
 
@@ -273,6 +373,7 @@ export class Chat {
     });
     if (!chosen) return;
     this.pickedAgent = chosen;
+    this.changedElsewhere = undefined;
     this.hub.ui.set(KEY.lastAgent, chosen);
     this.postState();
   }
@@ -326,6 +427,7 @@ export class Chat {
       },
     });
     if (!chosen) return;
+    this.changedElsewhere = undefined;
     if (chosen === 'auto') {
       this.pickedModel = undefined;
     } else {
@@ -375,6 +477,12 @@ export class Chat {
     if (!trimmed && !this.attachments.length) return;
     const client = this.hub.client;
     const selection = this.selection();
+    const blocked = this.blocked();
+    if (blocked) {
+      restore();
+      this.error(`${blocked.message} Your message was not sent.`);
+      return;
+    }
     if (!client || !selection || this.sending || this.pendingID) {
       restore();
       this.error(
@@ -385,18 +493,56 @@ export class Chat {
       return;
     }
     const queueing = this.busy && !!this.session;
+    // Intent is fixed here, before anything is awaited, so it is what the user saw.
     // A follow-up runs on whatever the running chat uses; switching now would change the running turn.
     const model = queueing ? (this.session!.model ?? selection.model) : selection.model;
     const agent = queueing ? this.session!.agent : selection.agent?.id;
     if (!model) {
       restore();
-      this.error('No model is available. Pick a model before sending.');
+      this.error(
+        selection.unavailable
+          ? `${selection.warnings.join(' ')} Your message was not sent.`
+          : 'No model is available. Pick a model before sending.',
+      );
       return;
     }
     const attachments = [...this.attachments];
     this.sending = true;
     try {
       let session = this.session;
+      if (session) {
+        // The chat may have changed in another client since it was last read.
+        const info = await client.session.get({ sessionID: session.id });
+        if (!this.hub.owns(info.location?.directory)) {
+          this.blockSession(
+            'foreign',
+            session.id,
+            'This chat now belongs to a different workspace folder, so Ignition will not send to it.',
+          );
+          restore();
+          this.error('The chat moved to another folder. Your message was not sent.');
+          return;
+        }
+        if (info.revert) {
+          this.revert = info.revert;
+          restore();
+          this.error(`${this.blocked()!.message} Your message was not sent.`);
+          return;
+        }
+        this.revert = undefined;
+        if (!queueing) {
+          session.agent = info.agent;
+          session.model = info.model;
+          const now = this.selection();
+          if (!sameRef(now?.model, model) || now?.agent?.id !== agent) {
+            // What the user saw is no longer what would be sent: show the new state and let them decide.
+            restore();
+            this.postState();
+            this.error('This chat was changed in another client. Check the model and agent, then send again.');
+            return;
+          }
+        }
+      }
       if (!session) {
         const created = await client.session.create({ ...(agent ? { agent } : {}), model, ...this.hub.location() });
         session = { id: created.id, title: created.title, agent: created.agent ?? agent, model: created.model ?? model };
@@ -414,10 +560,17 @@ export class Chat {
           session.model = model;
         }
       }
+      // The chat now carries the choice, so it is the source of truth again.
       this.pickedAgent = undefined;
+      this.pickedModel = undefined;
+      this.changedElsewhere = undefined;
       this.busy = true;
+      if (!queueing) {
+        this.submitted = { agent, model };
+        this.running = undefined;
+      }
       this.revision++;
-      this.attachments = [];
+      this.attachments = this.attachments.filter((entry) => !attachments.includes(entry));
       this.postState();
       this.hub.ui.log(`send ${session.id} model=${formatRef(model)} agent=${agent ?? '-'}`);
       await client.session.prompt({
@@ -429,7 +582,10 @@ export class Chat {
       });
       this.revision++;
     } catch (error) {
-      if (!queueing) this.busy = false;
+      if (!queueing) {
+        this.busy = false;
+        this.submitted = undefined;
+      }
       this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
       restore();
       this.fail('The message was not sent', error);
@@ -455,15 +611,44 @@ export class Chat {
     // Counted even before the first load finishes, so that load is repeated.
     this.revision++;
     const session = this.session;
-    if (!session) return;
+    // A chat that is not open (blocked or failed) only reacts to being moved or deleted.
+    if (!session) {
+      const id = this.failedID;
+      if (!id) return;
+      if (type === 'session.moved') void this.open(id);
+      else if (type === 'session.deleted') this.reset();
+      return;
+    }
     switch (type) {
       case 'session.execution.started':
         this.busy = true;
+        break;
+      case 'session.step.started': {
+        this.running = { agent: data.agent, model: data.model };
+        const changed = this.transcript.apply(type, data);
+        if (changed) this.postItem(changed);
+        break;
+      }
+      case 'session.moved':
+        // Where the chat lives is re-read, never taken from the event.
+        void this.open(session.id);
+        return;
+      case 'session.revert.staged':
+        this.revert = data.revert ?? true;
+        break;
+      case 'session.revert.cleared':
+        this.revert = undefined;
+        break;
+      case 'session.revert.committed':
+        this.revert = undefined;
+        void this.open(session.id);
         break;
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':
         this.busy = false;
+        this.running = undefined;
+        this.submitted = undefined;
         this.flush();
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
         void this.open(session.id);
@@ -478,9 +663,15 @@ export class Chat {
         return;
       case 'session.agent.selected':
         session.agent = data.agent;
+        if (this.pickedAgent === data.agent) this.pickedAgent = undefined;
+        else if (this.pickedAgent) this.noteElsewhere(`This chat's agent was changed elsewhere to ${data.agent}.`, 'agent');
         break;
       case 'session.model.selected':
         session.model = data.model;
+        if (sameRef(this.pickedModel, data.model)) this.pickedModel = undefined;
+        else if (this.pickedModel) {
+          this.noteElsewhere(`This chat's model was changed elsewhere to ${modelLabel(this.hub.catalog, data.model)}.`, 'model');
+        }
         break;
       case 'session.inbox.enqueued':
         if (data.item?.type !== 'user') return;
@@ -502,6 +693,10 @@ export class Chat {
       }
     }
     this.postState();
+  }
+
+  private noteElsewhere(what: string, kind: 'agent' | 'model'): void {
+    this.changedElsewhere = `${what} Your ${kind} pick replaces it when you send.`;
   }
 
   // --- webview ----------------------------------------------------------------------
@@ -558,6 +753,12 @@ export class Chat {
         return this.postState();
       case 'loadEarlier':
         return this.loadEarlier();
+      case 'refreshChat': {
+        const id = this.sessionID;
+        return id ? this.open(id) : undefined;
+      }
+      case 'startNewChat':
+        return this.reset();
       case 'copy':
         return ui.copy(String(message.text));
       case 'copyResponse':

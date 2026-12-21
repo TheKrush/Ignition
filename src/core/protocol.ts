@@ -43,6 +43,13 @@ export interface RouteView {
 
 export type ItemView = Item & { route?: RouteView };
 
+/** Why this chat cannot be used right now, and what the user can do about it. */
+export interface BlockedView {
+  kind: 'revert' | 'foreign' | 'loadError';
+  message: string;
+  actions: ('refresh' | 'newChat')[];
+}
+
 export interface ViewState {
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
@@ -61,6 +68,7 @@ export interface ViewState {
   permissions: PermissionView[];
   forms: FormView[];
   hasEarlier: boolean;
+  blocked?: BlockedView;
 }
 
 export type HostMessage =
@@ -87,6 +95,8 @@ export type WebviewMessage =
   | { type: 'removeAttachment'; id: string }
   | { type: 'removeQueued'; id: string }
   | { type: 'loadEarlier' }
+  | { type: 'refreshChat' }
+  | { type: 'startNewChat' }
   | { type: 'copy'; text: string }
   | { type: 'copyResponse'; itemID: string }
   | { type: 'insert'; text: string }

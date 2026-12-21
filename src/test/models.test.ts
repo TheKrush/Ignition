@@ -69,11 +69,34 @@ test('a session without a stored model resolves like the server does', () => {
   assert.deepEqual(resolveSelection({ catalog, session: { agent: 'plan' } }).model, QWEN);
 });
 
-test('unavailable models are reported instead of silently replaced', () => {
+test('a model an agent pins that is gone is reported and never replaced', () => {
   const broken: Catalog = { ...catalog, agents: [agent('plan', { model: { providerID: 'x', id: 'gone' } })] };
-  const selection = resolveSelection({ catalog: broken });
+  const selection = resolveSelection({ catalog: broken, lastModel: MIMO });
+  assert.equal(selection.model, undefined);
+  assert.deepEqual(selection.unavailable, { providerID: 'x', id: 'gone' });
+  assert.match(selection.warnings.join(' '), /x\/gone is not available/);
+});
+
+test('a picked model that is gone is reported and never replaced', () => {
+  const selection = resolveSelection({ catalog, pickedModel: { providerID: 'x', id: 'gone' }, lastModel: MIMO });
+  assert.equal(selection.model, undefined);
+  assert.deepEqual(selection.unavailable, { providerID: 'x', id: 'gone' });
+});
+
+test('a remembered or default model that is gone is skipped with a warning', () => {
+  const selection = resolveSelection({
+    catalog: { ...catalog, agents: [agent('free')] },
+    lastModel: { providerID: 'x', id: 'gone' },
+  });
   assert.deepEqual(selection.model, MIMO);
   assert.match(selection.warnings.join(' '), /x\/gone is not available/);
+});
+
+test('the model a chat already uses stays visible even when the catalog lacks it', () => {
+  const selection = resolveSelection({ catalog, session: { agent: 'plan', model: { providerID: 'x', id: 'gone' } } });
+  assert.deepEqual(selection.model, { providerID: 'x', id: 'gone' });
+  assert.equal(selection.source, 'session');
+  assert.match(selection.warnings.join(' '), /not in the model list/);
 });
 
 test('variants are kept only when the model offers them', () => {

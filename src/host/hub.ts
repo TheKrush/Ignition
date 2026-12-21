@@ -26,6 +26,15 @@ export const KEY = {
 const LOAD_ATTEMPTS = 120;
 const LOAD_WAIT_MS = 250;
 
+function folderKey(path: string): string {
+  const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
+export function sameFolder(a: string, b: string): boolean {
+  return folderKey(a) === folderKey(b);
+}
+
 export function errorText(error: unknown): string {
   const value = error as { message?: unknown; _tag?: unknown } | undefined;
   const text = typeof value?.message === 'string' && value.message ? value.message : String(value?._tag ?? error);
@@ -89,6 +98,12 @@ export class Hub {
 
   location() {
     return { location: { directory: this.directory! } };
+  }
+
+  /** True when `directory` is this window's workspace folder. An unknown directory is never owned. */
+  owns(directory: unknown): boolean {
+    if (typeof directory !== 'string' || !this.directory) return false;
+    return sameFolder(directory, this.directory);
   }
 
   onStatus(status: 'connecting' | 'ready' | 'error', message?: string): void {

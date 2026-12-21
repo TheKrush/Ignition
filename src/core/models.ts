@@ -54,6 +54,8 @@ export interface Selection {
   model?: ModelRef;
   source?: ModelSource;
   warnings: string[];
+  /** Set when an explicit choice (a pick, or the model an agent pins) is not in the catalog. Nothing is substituted. */
+  unavailable?: ModelRef;
 }
 
 export function modelKey(ref: ModelRef): string {
@@ -95,12 +97,7 @@ export function resolveSelection(input: SelectionInput): Selection {
   const sessionAgentID = session?.agent ?? selectable[0]?.id;
   const agentChanged = !!session && !!input.pickedAgent && input.pickedAgent !== sessionAgentID;
 
-  const use = (ref: ModelRef | undefined, source: ModelSource, what: string): Selection | undefined => {
-    if (!ref) return undefined;
-    if (!findModel(catalog, ref)) {
-      warnings.push(`${what} ${formatRef(ref)} is not available.`);
-      return undefined;
-    }
+  const fromCatalog = (ref: ModelRef, source: ModelSource): Selection => {
     const model = cleanRef(catalog, ref);
     if (ref.variant && ref.variant !== 'default' && !model.variant) {
       warnings.push(`Reasoning variant "${ref.variant}" is not offered by ${modelKey(ref)}.`);
@@ -108,14 +105,39 @@ export function resolveSelection(input: SelectionInput): Selection {
     return { agent, model, source, warnings };
   };
 
+  /** A choice the user or an agent made on purpose: if it is gone, say so rather than use something else. */
+  const explicit = (ref: ModelRef | undefined, source: ModelSource, what: string): Selection | undefined => {
+    if (!ref) return undefined;
+    if (findModel(catalog, ref)) return fromCatalog(ref, source);
+    warnings.push(`${what} ${formatRef(ref)} is not available. Pick another model.`);
+    return { agent, source, warnings, unavailable: ref };
+  };
+
+  /** What the chat already uses stays visible even when the catalog does not list it. */
+  const fromSession = (): Selection | undefined => {
+    const ref = session?.model;
+    if (!ref) return undefined;
+    if (findModel(catalog, ref)) return fromCatalog(ref, 'session');
+    warnings.push(`This chat's model ${formatRef(ref)} is not in the model list.`);
+    return { agent, model: ref, source: 'session', warnings };
+  };
+
+  /** A convenience (last used, server default): it may be skipped when it is gone. */
+  const fallback = (ref: ModelRef | undefined, source: ModelSource, what: string): Selection | undefined => {
+    if (!ref) return undefined;
+    if (findModel(catalog, ref)) return fromCatalog(ref, source);
+    warnings.push(`${what} ${formatRef(ref)} is not available.`);
+    return undefined;
+  };
+
   return (
-    use(pickedModel, 'picked', 'Picked model') ??
-    (agentChanged ? undefined : use(session?.model, 'session', 'This chat\'s model')) ??
-    use(agent?.model, 'agent', `Agent ${agent?.name ?? ''}'s model`) ??
+    explicit(pickedModel, 'picked', 'Picked model') ??
+    (agentChanged ? undefined : fromSession()) ??
+    explicit(agent?.model, 'agent', `Agent ${agent?.name ?? ''}'s model`) ??
     // A newly chosen agent with no pinned model keeps the chat's current model.
-    (agentChanged ? use(session?.model, 'session', 'This chat\'s model') : undefined) ??
-    use(input.lastModel, 'recent', 'Last used model') ??
-    use(catalog.serverDefault, 'default', 'Default model') ?? { agent, warnings }
+    (agentChanged ? fromSession() : undefined) ??
+    fallback(input.lastModel, 'recent', 'Last used model') ??
+    fallback(catalog.serverDefault, 'default', 'Default model') ?? { agent, warnings }
   );
 }
 

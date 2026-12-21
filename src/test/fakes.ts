@@ -8,7 +8,9 @@ export interface Call {
   input: any;
 }
 
-export function fakeClient(options: { permissions?: any[]; forms?: any[]; promptError?: boolean } = {}) {
+export function fakeClient(
+  options: { permissions?: any[]; forms?: any[]; promptError?: boolean; info?: Record<string, unknown> } = {},
+) {
   const calls: Call[] = [];
   const record = <T>(method: string, result: T) => {
     return async (input?: any): Promise<T> => {
@@ -43,7 +45,7 @@ export function fakeClient(options: { permissions?: any[]; forms?: any[]; prompt
     session: {
       create: async (input: any) => {
         calls.push({ method: 'session.create', input });
-        return { id: 'ses_1', agent: input.agent, model: input.model };
+        return { id: 'ses_1', agent: input.agent, model: input.model, location: { directory: '/work' } };
       },
       prompt: async (input: any) => {
         calls.push({ method: 'session.prompt', input });
@@ -53,7 +55,10 @@ export function fakeClient(options: { permissions?: any[]; forms?: any[]; prompt
       switchModel: record('session.switchModel', undefined),
       switchAgent: record('session.switchAgent', undefined),
       active: record('session.active', {}),
-      get: record('session.get', { id: 'ses_1', title: 'Chat', agent: 'plan', model: qwen }),
+      get: async (input: any) => {
+        calls.push({ method: 'session.get', input });
+        return { id: 'ses_1', title: 'Chat', agent: 'plan', model: qwen, location: { directory: '/work' }, ...options.info };
+      },
       list: record('session.list', data([])),
       inbox: { list: record('session.inbox.list', []) },
       form: { reply: record('session.form.reply', undefined), cancel: record('session.form.cancel', undefined) },
