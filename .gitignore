@@ -17,3 +17,6 @@ pnpm-debug.log*
 
 # OS files
 .DS_Store
+out-test/
+*.tsbuildinfo
+Thumbs.db

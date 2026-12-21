@@ -1,0 +1,270 @@
+{
+  "name": "ignition-opencode",
+  "displayName": "Ignition for OpenCode",
+  "description": "Unofficial chat client for OpenCode in VS Code, with truthful model selection.",
+  "version": "0.1.0",
+  "publisher": "TheKrush",
+  "license": "MIT",
+  "author": "TheKrush",
+  "icon": "assets/icon.png",
+  "galleryBanner": {
+    "color": "#0D1117",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheKrush/Ignition.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TheKrush/Ignition/issues"
+  },
+  "homepage": "https://github.com/TheKrush/Ignition#readme",
+  "sponsor": {
+    "url": "https://www.patreon.com/TheKrush"
+  },
+  "qna": false,
+  "categories": [
+    "AI",
+    "Chat",
+    "Other"
+  ],
+  "keywords": [
+    "opencode",
+    "ai",
+    "chat",
+    "coding-assistant",
+    "agent",
+    "prompt",
+    "models"
+  ],
+  "engines": {
+    "vscode": "^1.101.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "OpenCode loads project configuration and plugins and can run commands, so Ignition only runs in trusted workspaces."
+    },
+    "virtualWorkspaces": false
+  },
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onWebviewPanel:ignition.chat"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ignition",
+          "title": "Ignition",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "ignition": [
+        {
+          "id": "ignition.sessions",
+          "name": "Chats"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ignition.newChat",
+        "title": "New Chat",
+        "category": "Ignition",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ignition.refresh",
+        "title": "Refresh Chats",
+        "category": "Ignition",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ignition.renameChat",
+        "title": "Rename",
+        "category": "Ignition",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "ignition.deleteChat",
+        "title": "Delete",
+        "category": "Ignition",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "ignition.focus",
+        "title": "Focus Chat",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.addSelection",
+        "title": "Add Selection to Chat",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.addFile",
+        "title": "Add File to Chat",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.stop",
+        "title": "Stop Response",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.copyLastResponse",
+        "title": "Copy Last Response as Markdown",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.reconnect",
+        "title": "Reconnect",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.showLog",
+        "title": "Show Log",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.copyDiagnostics",
+        "title": "Copy Diagnostics",
+        "category": "Ignition"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ignition.newChat",
+          "when": "view == ignition.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ignition.refresh",
+          "when": "view == ignition.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ignition.reconnect",
+          "when": "view == ignition.sessions",
+          "group": "other@1"
+        },
+        {
+          "command": "ignition.showLog",
+          "when": "view == ignition.sessions",
+          "group": "other@2"
+        },
+        {
+          "command": "ignition.copyDiagnostics",
+          "when": "view == ignition.sessions",
+          "group": "other@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ignition.addSelection",
+          "when": "editorHasSelection",
+          "group": "z_ignition@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "ignition.addFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "z_ignition@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ignition.renameChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "group": "inline@1"
+        },
+        {
+          "command": "ignition.deleteChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "group": "inline@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "ignition.newChat",
+          "when": "activeWebviewPanelId == ignition.chat",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ignition.renameChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.deleteChat",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ignition for OpenCode",
+      "properties": {
+        "ignition.opencodePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path to the OpenCode v2 executable. Leave empty to find `opencode` on PATH."
+        }
+      }
+    },
+    "viewsWelcome": [
+      {
+        "view": "ignition.sessions",
+        "contents": "Open a folder to chat with OpenCode.\n[Open Folder](command:vscode.openFolder)",
+        "when": "workbenchState == empty"
+      },
+      {
+        "view": "ignition.sessions",
+        "contents": "Connecting to OpenCode...\n[Show Log](command:ignition.showLog)",
+        "when": "workbenchState != empty && ignition.status == connecting"
+      },
+      {
+        "view": "ignition.sessions",
+        "contents": "Could not connect to OpenCode.\n[Retry](command:ignition.reconnect)\n[Show Log](command:ignition.showLog)",
+        "when": "workbenchState != empty && ignition.status == error"
+      },
+      {
+        "view": "ignition.sessions",
+        "contents": "No chats in this folder yet.\n[New Chat](command:ignition.newChat)",
+        "when": "workbenchState != empty && ignition.status == ready"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./ && node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "test:unit": "node esbuild.mjs --tests && node --test \"out-test/*.test.js\"",
+    "test:live": "node esbuild.mjs --tests && node out-test/live.js",
+    "validate:manifest": "node scripts/validate-extension-manifest.cjs",
+    "validate:encoding": "node scripts/check-encoding.cjs",
+    "package": "npx --yes @vscode/vsce@3 package --no-dependencies --githubBranch master"
+  },
+  "dependencies": {
+    "@opencode/client": "2.6.4",
+    "dompurify": "^3.5.2",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.2",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.94.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readyHub } from './fakes';
+
+const QWEN = { providerID: 'lmstudio', id: 'qwen' };
+const MIMO = { providerID: 'opencode', id: 'mimo' };
+const named = (calls: { method: string; input: any }[], method: string) =>
+  calls.filter((call) => call.method === method).map((call) => call.input);
+
+test('the first message submits exactly the model the picker shows', async () => {
+  const { chat, calls, hub } = await readyHub();
+  assert.equal(chat.state().selection.model, 'Qwen');
+  assert.equal(chat.state().selection.source, 'from agent plan');
+  await chat.send('hello');
+  assert.deepEqual(named(calls, 'session.create')[0].model, QWEN);
+  assert.equal(named(calls, 'session.create')[0].agent, 'plan');
+  assert.equal(named(calls, 'session.prompt')[0].metadata.ignition.requested, 'lmstudio/qwen');
+  hub.dispose();
+});
+
+test('picking a model and variant switches the session before the next prompt', async () => {
+  const { chat, calls, hub } = await readyHub({}, ['opencode/mimo', 'high']);
+  await chat.send('first');
+  chat.onEvent('session.execution.succeeded', {});
+  await new Promise((resolve) => setImmediate(resolve));
+  await chat.pickModel();
+  await chat.pickVariant();
+  await chat.send('second');
+  assert.deepEqual(named(calls, 'session.switchModel'), [{ sessionID: 'ses_1', model: { ...MIMO, variant: 'high' } }]);
+  const order = calls.map((call) => call.method).filter((method) => /switchModel|prompt/.test(method));
+  assert.deepEqual(order, ['session.prompt', 'session.switchModel', 'session.prompt']);
+  hub.dispose();
+});
+
+test('a follow-up while running is queued and never switches the model', async () => {
+  const { chat, calls, hub } = await readyHub();
+  await chat.send('first');
+  await chat.send('second');
+  assert.equal(named(calls, 'session.prompt')[1].delivery, 'queue');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  hub.dispose();
+});
+
+test('a reply that ran on another model is flagged', async () => {
+  const { chat, posted, hub } = await readyHub();
+  await chat.send('hello');
+  chat.onEvent('session.inbox.enqueued', {
+    inboxID: 'u1',
+    item: { type: 'user', payload: { text: 'hello', metadata: { ignition: { requested: 'lmstudio/qwen' } } } },
+  });
+  chat.onEvent('session.inbox.delivered', { inboxID: 'u1' });
+  chat.onEvent('session.step.started', { assistantMessageID: 'a1', agent: 'plan', model: MIMO });
+  chat.flush();
+  const last = posted.filter((message) => message.type === 'item').pop();
+  assert.ok(last?.type === 'item' && last.item.kind === 'assistant');
+  assert.deepEqual(last.item.route, { label: 'MiMo', requested: 'lmstudio/qwen' });
+  hub.dispose();
+});
+
+test('a rejected prompt restores the draft and attachments', async () => {
+  const { chat, posted, hub } = await readyHub({ promptError: true });
+  chat.addAttachments([{ name: 'a.txt', uri: 'data:text/plain;base64,aGk=' }]);
+  await chat.send('keep me');
+  assert.ok(posted.some((message) => message.type === 'draft' && message.text === 'keep me'));
+  assert.equal(chat.state().attachments.length, 1);
+  assert.equal(chat.state().busy, false);
+  hub.dispose();
+});
+
+test('requests show only in their own chat, and unknown replies are ignored', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const { chat, calls, hub, unattended } = await readyHub({ permissions: [request] });
+  assert.equal(chat.state().permissions.length, 0);
+  assert.deepEqual(unattended, ['ses_1']);
+  await chat.open('ses_1');
+  assert.equal(chat.state().permissions.length, 1);
+  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_other', decision: 'always' });
+  assert.equal(named(calls, 'permission.reply').length, 0);
+  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_1', decision: 'once' });
+  assert.deepEqual(named(calls, 'permission.reply'), [{ sessionID: 'ses_1', requestID: 'per_1', decision: 'once' }]);
+  hub.dispose();
+});
+
+test('a folder OpenCode is still loading is waited for, not treated as having no models', async () => {
+  const { hub, client, chat } = await readyHub();
+  const loaded = client.agent.list;
+  let empty = 2;
+  client.agent.list = async (input: unknown) => (empty-- > 0 ? { data: [] } : loaded(input));
+  hub.catalog = undefined;
+  await hub.loadCatalog();
+  assert.equal(chat.state().selection.model, 'Qwen');
+  hub.dispose();
+});
+
+test('a reload that finishes after the next message was sent does not undo it', async () => {
+  const { chat, client, hub } = await readyHub();
+  await chat.send('first');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const list = client.message.list;
+  let held = true;
+  client.message.list = async (input: unknown) => {
+    if (held) {
+      held = false;
+      await gate;
+    }
+    return list(input);
+  };
+  let running = false;
+  client.session.active = async () => (running ? { ses_1: {} } : {});
+  chat.onEvent('session.execution.interrupted', {});
+  await chat.send('second');
+  running = true;
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chat.state().busy, true);
+  hub.dispose();
+});
+
+test('dismissing the file picker leaves the typed @ in the message', async () => {
+  const { chat, posted, hub } = await readyHub();
+  await chat.handle({ type: 'mention' });
+  assert.ok(posted.some((message) => message.type === 'typed' && message.text === '@'));
+  hub.dispose();
+});

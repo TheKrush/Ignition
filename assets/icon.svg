@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b212b"/>
+      <stop offset="1" stop-color="#0d1117"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8ff3ff"/>
+      <stop offset="0.55" stop-color="#1fb6d6"/>
+      <stop offset="1" stop-color="#1656c9"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="url(#tile)" stroke="#2b3442" stroke-width="2"/>
+  <path d="M68 14c3 19 35 36 35 66 0 21-17 36-39 36S25 101 25 80c0-16 8-27 17-35 1 9 5 15 11 18-3-19 2-36 15-49z" fill="url(#flame)"/>
+  <path d="m47 71 16 13-16 13" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M68 98h17" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+</svg>

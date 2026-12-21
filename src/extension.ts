@@ -1,0 +1,377 @@
+// VS Code glue: the session list in the sidebar and one editor tab per chat.
+import { randomBytes } from 'node:crypto';
+import { relative, resolve, sep } from 'node:path';
+import * as vscode from 'vscode';
+import type { WebviewMessage } from './core/protocol';
+import { findOpenCode } from './host/binary';
+import type { Chat } from './host/chat';
+import { Connection } from './host/connection';
+import { chatHtml } from './host/html';
+import { errorText, Hub, type SessionSummary } from './host/hub';
+import type { Attachment, PickRequest, Ui } from './host/ui';
+
+const PANEL = 'ignition.chat';
+const NEW_TITLE = 'New chat';
+type NewAttachment = Omit<Attachment, 'id'>;
+
+/** The last real editor. A focused chat tab leaves `activeTextEditor` undefined. */
+let lastEditor: vscode.TextEditor | undefined;
+
+function currentEditor(): vscode.TextEditor | undefined {
+  const editor = vscode.window.activeTextEditor ?? lastEditor;
+  if (!editor || editor.document.isClosed) return undefined;
+  return vscode.window.visibleTextEditors.find((visible) => visible.document === editor.document) ?? editor;
+}
+
+function textAttachment(name: string, text: string): NewAttachment {
+  return { name, uri: `data:text/plain;base64,${Buffer.from(text, 'utf8').toString('base64')}` };
+}
+
+function fileAttachment(uri: vscode.Uri): NewAttachment {
+  const name = vscode.workspace.asRelativePath(uri, false);
+  const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
+  // Unsaved edits are what the user sees, so send those.
+  return open?.isDirty ? textAttachment(name, open.getText()) : { name, uri: uri.toString() };
+}
+
+function selectionAttachment(): NewAttachment | undefined {
+  const editor = currentEditor();
+  if (!editor || editor.selection.isEmpty) return undefined;
+  const { start, end } = editor.selection;
+  const name = `${vscode.workspace.asRelativePath(editor.document.uri, false)}:${start.line + 1}-${end.line + 1}`;
+  return textAttachment(name, editor.document.getText(editor.selection));
+}
+
+async function pickWorkspaceFile(): Promise<NewAttachment[]> {
+  const files = await vscode.workspace.findFiles('**/*', '**/{node_modules,.git,out,dist,.venv}/**', 5000);
+  const chosen = await vscode.window.showQuickPick(
+    files
+      .map((uri) => ({ label: vscode.workspace.asRelativePath(uri, false), uri }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    { title: 'Add a workspace file' },
+  );
+  return chosen ? [fileAttachment(chosen.uri)] : [];
+}
+
+async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachment[]> {
+  if (source === 'mention') return pickWorkspaceFile();
+  const editor = currentEditor();
+  const selection = selectionAttachment();
+  const file = editor?.document.uri.scheme === 'file' ? editor.document.uri : undefined;
+  const options = [
+    ...(selection ? [{ label: '$(selection) Editor selection', description: selection.name, id: 'selection' }] : []),
+    ...(file ? [{ label: '$(file) Current file', description: vscode.workspace.asRelativePath(file, false), id: 'current' }] : []),
+    { label: '$(search) Workspace file...', description: '', id: 'workspace' },
+    { label: '$(folder-opened) File or image from disk...', description: '', id: 'disk' },
+  ];
+  const chosen = await vscode.window.showQuickPick(options, { title: 'Add context' });
+  switch (chosen?.id) {
+    case 'selection':
+      return selection ? [selection] : [];
+    case 'current':
+      return [fileAttachment(file!)];
+    case 'workspace':
+      return pickWorkspaceFile();
+    case 'disk': {
+      const uris = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Attach' });
+      return (uris ?? []).map(fileAttachment);
+    }
+    default:
+      return [];
+  }
+}
+
+function showPicker(request: PickRequest): Promise<string | undefined> {
+  return new Promise((done) => {
+    const picker = vscode.window.createQuickPick<vscode.QuickPickItem & { id: string }>();
+    picker.title = request.title;
+    picker.placeholder = request.placeholder;
+    picker.matchOnDescription = true;
+    let settled = false;
+    const finish = (value?: string) => {
+      if (settled) return;
+      settled = true;
+      picker.dispose();
+      done(value);
+    };
+    const load = async () => {
+      picker.busy = true;
+      try {
+        const items = await request.items();
+        picker.items = items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          description: item.description,
+          detail: item.detail,
+          kind: item.separator ? vscode.QuickPickItemKind.Separator : vscode.QuickPickItemKind.Default,
+          buttons: item.buttons?.map((button) => ({
+            iconPath: new vscode.ThemeIcon(button.icon),
+            tooltip: button.tooltip,
+            id: button.id,
+          })),
+        }));
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Ignition: ${errorText(error)}`);
+      }
+      picker.busy = false;
+    };
+    picker.onDidTriggerItemButton(async ({ item, button }) => {
+      try {
+        await request.onButton?.(item.id, (button as vscode.QuickInputButton & { id: string }).id);
+        await load();
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Ignition: ${errorText(error)}`);
+      }
+    });
+    picker.onDidAccept(() => finish(picker.selectedItems[0]?.id));
+    picker.onDidHide(() => finish());
+    picker.show();
+    void load();
+  });
+}
+
+function age(time: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / (60 * 24))}d`;
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const output = vscode.window.createOutputChannel('Ignition');
+  const log = (message: string) => output.appendLine(`${new Date().toISOString()} ${message}`);
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  // OpenCode matches folders exactly, and terminals record `D:` where VS Code reports `d:`.
+  const root =
+    folder?.uri.scheme === 'file' ? folder.uri.fsPath.replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()) : undefined;
+  lastEditor = vscode.window.activeTextEditor;
+
+  const ui: Ui = {
+    pick: showPicker,
+    input: async (title, value) => vscode.window.showInputBox({ title, value }),
+    confirm: async (message, action) =>
+      (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action,
+    notify: (message) => void vscode.window.showInformationMessage(`Ignition: ${message}`),
+    log,
+    copy: async (text) => {
+      await vscode.env.clipboard.writeText(text);
+      vscode.window.setStatusBarMessage('$(check) Copied', 2000);
+    },
+    insert: async (text) => {
+      const editor = currentEditor();
+      if (!editor) return void vscode.window.showInformationMessage('Ignition: Open a file to insert the code into.');
+      const shown = await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+      await shown.edit((edit) => edit.replace(shown.selection, text));
+    },
+    openFile: async (path) => {
+      if (!root) return;
+      const [file, line] = path.split(/:(\d+)$/);
+      const target = resolve(root, file);
+      const inside = relative(root, target);
+      // `relative` returns an absolute path for another drive.
+      if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) {
+        return void vscode.window.showInformationMessage('Ignition only opens files inside this workspace.');
+      }
+      const document = await vscode.workspace.openTextDocument(target);
+      const position = new vscode.Position(Math.max(0, Number(line ?? 1) - 1), 0);
+      await vscode.window.showTextDocument(document, {
+        viewColumn: lastEditor?.viewColumn ?? vscode.ViewColumn.One,
+        selection: new vscode.Range(position, position),
+      });
+    },
+    openLink: async (url) => {
+      const open = await vscode.window.showInformationMessage(`Open this link?\n\n${url}`, { modal: true }, 'Open');
+      if (open) await vscode.env.openExternal(vscode.Uri.parse(url, true));
+    },
+    chooseAttachments,
+    get: <T>(key: string) => context.globalState.get<T>(key),
+    set: (key, value) => void context.globalState.update(key, value),
+  };
+
+  // --- chat tabs --------------------------------------------------------------------
+
+  const panels = new Map<vscode.WebviewPanel, Chat>();
+  let lastPanel: vscode.WebviewPanel | undefined;
+  const out = vscode.Uri.joinPath(context.extensionUri, 'out');
+  const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+
+  const hub = new Hub(ui, root, (sessionID) => {
+    void vscode.window.showInformationMessage('Ignition: OpenCode is waiting for your answer.', 'Open chat').then((choice) => {
+      if (choice) void openChat(sessionID);
+    });
+  });
+
+  const attach = (panel: vscode.WebviewPanel): Chat => {
+    const webview = panel.webview;
+    webview.options = { enableScripts: true, localResourceRoots: [out, media] };
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'assets', 'icon.png');
+    const chat = hub.createChat((message) => void webview.postMessage(message));
+    chat.onTitle = (title) => {
+      panel.title = title ? (title.length > 40 ? `${title.slice(0, 39)}...` : title) : NEW_TITLE;
+    };
+    panels.set(panel, chat);
+    lastPanel = panel;
+    webview.onDidReceiveMessage((message: WebviewMessage) => {
+      if (!message || typeof message.type !== 'string') return;
+      if (message.type === 'retry') {
+        if (root) connection.retry();
+        else void vscode.commands.executeCommand('vscode.openFolder');
+        return;
+      }
+      void chat.handle(message);
+    });
+    panel.onDidChangeViewState(() => {
+      if (panel.active) lastPanel = panel;
+    });
+    panel.onDidDispose(() => {
+      hub.removeChat(chat);
+      panels.delete(panel);
+      if (lastPanel === panel) lastPanel = [...panels.keys()].pop();
+    });
+    webview.html = chatHtml({
+      cspSource: webview.cspSource,
+      nonce: randomBytes(16).toString('base64url'),
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(out, 'webview.js')).toString(),
+      styleUri: webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.css')).toString(),
+    });
+    return chat;
+  };
+
+  const createPanel = (): [vscode.WebviewPanel, Chat] => {
+    const column =
+      lastPanel?.viewColumn ?? (vscode.window.activeTextEditor ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
+    const panel = vscode.window.createWebviewPanel(PANEL, NEW_TITLE, column, { retainContextWhenHidden: true });
+    return [panel, attach(panel)];
+  };
+
+  /** Shows the tab for a session, opening one if needed. No id means a new chat. */
+  const openChat = async (sessionID?: string): Promise<Chat> => {
+    const existing = sessionID ? [...panels].find(([, chat]) => chat.sessionID === sessionID) : undefined;
+    if (existing) {
+      existing[0].reveal();
+      return existing[1];
+    }
+    const [, chat] = createPanel();
+    if (sessionID) await chat.open(sessionID);
+    return chat;
+  };
+
+  /** The chat that commands act on: the last focused tab, or a new one. */
+  const currentChat = async (): Promise<Chat> => {
+    if (!lastPanel) return openChat();
+    lastPanel.reveal();
+    return panels.get(lastPanel)!;
+  };
+
+  // --- session list -----------------------------------------------------------------
+
+  const changed = new vscode.EventEmitter<void>();
+  hub.onDidChangeSessions(() => changed.fire());
+  const tree: vscode.TreeDataProvider<SessionSummary> = {
+    onDidChangeTreeData: changed.event,
+    getTreeItem(session) {
+      const item = new vscode.TreeItem(session.title);
+      item.id = session.id;
+      item.contextValue = 'ignition.chat';
+      item.description = session.waiting ? 'needs your answer' : age(session.updated);
+      item.tooltip = `${session.title}\n${new Date(session.updated).toLocaleString()}`;
+      item.iconPath = new vscode.ThemeIcon(session.waiting ? 'bell' : session.busy ? 'loading~spin' : 'comment');
+      item.command = { command: 'ignition.openChat', title: 'Open', arguments: [session.id] };
+      return item;
+    },
+    async getChildren(element) {
+      if (element) return [];
+      try {
+        return await hub.sessions();
+      } catch (error) {
+        log(`could not list chats: ${errorText(error)}`);
+        return [];
+      }
+    },
+  };
+  const view = vscode.window.createTreeView('ignition.sessions', { treeDataProvider: tree });
+
+  const setStatus = (status: string) => void vscode.commands.executeCommand('setContext', 'ignition.status', status);
+  const updateBadge = () => {
+    const waiting = hub.permissions.length + hub.forms.length;
+    view.badge = waiting ? { value: waiting, tooltip: 'OpenCode is waiting for your answer' } : undefined;
+  };
+  hub.onDidChangeSessions(updateBadge);
+
+  const connection = new Connection(
+    () => findOpenCode(vscode.workspace.getConfiguration('ignition').get<string>('opencodePath', '')),
+    {
+      onStatus: (status, message) => {
+        setStatus(status);
+        hub.onStatus(status, message);
+      },
+      onReady: (client) => void hub.onReady(client),
+      onEvent: (event) => hub.onEvent(event),
+    },
+  );
+
+  const command = (name: string, run: (...args: any[]) => unknown) =>
+    vscode.commands.registerCommand(`ignition.${name}`, run);
+
+  context.subscriptions.push(
+    output,
+    view,
+    changed,
+    vscode.window.registerWebviewPanelSerializer(PANEL, {
+      async deserializeWebviewPanel(panel, state: { sessionID?: string } | undefined) {
+        const chat = attach(panel);
+        if (state?.sessionID) await chat.open(state.sessionID);
+      },
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (editor) lastEditor = editor;
+    }),
+    command('openChat', (sessionID: string) => openChat(sessionID)),
+    command('newChat', async () => {
+      await openChat();
+    }),
+    command('focus', async () => {
+      const chat = await currentChat();
+      void chat.handle({ type: 'ready' });
+    }),
+    command('refresh', () => changed.fire()),
+    command('renameChat', (session: SessionSummary) => hub.renameSession(session.id, session.title)),
+    command('deleteChat', (session: SessionSummary) => hub.deleteSession(session.id, session.title)),
+    command('addSelection', async () => {
+      const attachment = selectionAttachment();
+      if (!attachment) return void vscode.window.showInformationMessage('Ignition: Select some text first.');
+      (await currentChat()).addAttachments([attachment]);
+    }),
+    command('addFile', async (uri?: vscode.Uri) => {
+      const target = uri ?? currentEditor()?.document.uri;
+      if (!target || target.scheme !== 'file') return;
+      (await currentChat()).addAttachments([fileAttachment(target)]);
+    }),
+    command('stop', () => lastPanel && panels.get(lastPanel)?.stop()),
+    command('copyLastResponse', () => lastPanel && panels.get(lastPanel)?.copyResponse()),
+    command('reconnect', () => connection.retry()),
+    command('showLog', () => output.show(true)),
+    command('copyDiagnostics', () =>
+      ui.copy(
+        [
+          `Ignition ${context.extension.packageJSON.version}, VS Code ${vscode.version}, ${process.platform}`,
+          hub.diagnostics(),
+        ].join('\n'),
+      ),
+    ),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('ignition.opencodePath')) connection.retry();
+    }),
+    { dispose: () => (connection.dispose(), hub.dispose()) },
+  );
+
+  if (root) {
+    setStatus('connecting');
+    connection.start();
+  }
+}
+
+export function deactivate(): void {
+  lastEditor = undefined;
+}

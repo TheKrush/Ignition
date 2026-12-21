@@ -1,0 +1,112 @@
+// Transcript rows.
+import { useMemo } from 'preact/hooks';
+import type { ItemView } from '../core/protocol';
+import type { Part, ToolPart } from '../core/transcript';
+import { renderMarkdown } from './markdown';
+import { post } from './vscode';
+
+function onContentClick(event: MouseEvent) {
+  const target = event.target as HTMLElement;
+  const button = target.closest('button[data-act]') as HTMLButtonElement | null;
+  if (button) {
+    const code = button.closest('.code')?.querySelector('pre code')?.textContent ?? '';
+    post({ type: button.dataset.act === 'insert' ? 'insert' : 'copy', text: code });
+    return;
+  }
+  const link = target.closest('a');
+  if (!link) return;
+  event.preventDefault();
+  const href = link.getAttribute('href') ?? '';
+  if (/^https?:\/\//i.test(href)) post({ type: 'openLink', url: href });
+  else if (href && !href.startsWith('#')) {
+    post({ type: 'openFile', path: decodeURI(href).replace(/#L(\d+).*$/, ':$1') });
+  }
+}
+
+export function Markdown({ text, final }: { text: string; final: boolean }) {
+  // Highlighting waits for the finished text so streaming stays cheap.
+  const html = useMemo(() => renderMarkdown(text, { highlight: final }), [text, final]);
+  return <div class="markdown" onClick={onContentClick} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕' } as const;
+
+function Tool({ part }: { part: ToolPart }) {
+  const input = part.input;
+  const file = [input.filePath, input.path, input.file].find((value) => typeof value === 'string') as string | undefined;
+  const summary = file ?? [input.command, input.pattern, input.query, input.url, input.description].find((value) => typeof value === 'string');
+  return (
+    <details class={`tool ${part.status}`}>
+      <summary>
+        <span class="status" role="img" aria-label={part.status}>
+          {STATUS[part.status]}
+        </span>
+        <b>{part.name}</b>
+        {summary ? <span class="summary">{String(summary)}</span> : null}
+      </summary>
+      {file && (
+        <button class="link" onClick={() => post({ type: 'openFile', path: file })}>
+          Open file
+        </button>
+      )}
+      {Object.keys(input).length > 0 && <pre>{JSON.stringify(input, null, 2).slice(0, 4000)}</pre>}
+      {part.output && <pre>{part.output}</pre>}
+      {part.error && <pre class="error">{part.error}</pre>}
+    </details>
+  );
+}
+
+function AssistantPart({ part, final }: { part: Part; final: boolean }) {
+  if (part.type === 'tool') return <Tool part={part} />;
+  if (!part.text) return null;
+  if (part.type === 'reasoning') {
+    return (
+      <details class="reasoning">
+        <summary>Thinking</summary>
+        <Markdown text={part.text} final={final} />
+      </details>
+    );
+  }
+  return <Markdown text={part.text} final={final} />;
+}
+
+export function Message({ item, copyable }: { item: ItemView; copyable: boolean }) {
+  if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
+  if (item.kind === 'user') {
+    return (
+      <div class="user">
+        <div class="user-text">{item.text}</div>
+        {item.files.length > 0 && (
+          <div class="row">
+            {item.files.map((name) => (
+              <span class="tag">{name}</span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div class="assistant">
+      {item.parts.map((part) => (
+        <AssistantPart key={part.key} part={part} final={item.done} />
+      ))}
+      {item.error && <div class="notice error">{item.error}</div>}
+      {item.route?.requested && (
+        <div class="notice error">
+          Requested {item.route.requested}, but OpenCode ran {item.route.label}.
+        </div>
+      )}
+      {copyable && (
+        <div class="footer">
+          <button class="link" onClick={() => post({ type: 'copyResponse', itemID: item.id })}>
+            Copy response
+          </button>
+          <span title={`${item.model.providerID}/${item.model.id}`}>
+            {item.route?.label} · {item.agent}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}

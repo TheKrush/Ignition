@@ -1,0 +1,278 @@
+import { render } from 'preact';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { MAX_DATA_URL, type HostMessage, type ItemView, type ViewState } from '../core/protocol';
+import { Message } from './messages';
+import { FormCard, PermissionCard } from './requests';
+import { post, vscode } from './vscode';
+
+const EMPTY: ViewState = {
+  connection: { status: 'connecting' },
+  busy: false,
+  selection: { hasVariants: false, warnings: [] },
+  queued: [],
+  attachments: [],
+  permissions: [],
+  forms: [],
+  hasEarlier: false,
+};
+
+function attachFile(file: File) {
+  if (file.size * 1.4 > MAX_DATA_URL) {
+    // Let the host show the size message.
+    post({ type: 'attachData', name: file.name, dataUrl: 'data:' + 'x'.repeat(MAX_DATA_URL) });
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => post({ type: 'attachData', name: file.name || 'pasted-image.png', dataUrl: String(reader.result) });
+  reader.readAsDataURL(file);
+}
+
+function Connection({ state }: { state: ViewState }) {
+  const { status, message } = state.connection;
+  if (status === 'ready') return null;
+  return (
+    <div class={`banner ${status}`} role="status">
+      <span>
+        {status === 'connecting' && 'Connecting to OpenCode...'}
+        {status === 'error' && (message || 'Could not connect to OpenCode.')}
+        {status === 'noWorkspace' && 'Open a folder to start a chat.'}
+      </span>
+      {status !== 'connecting' && (
+        <button onClick={() => post({ type: 'retry' })}>{status === 'error' ? 'Retry' : 'Open Folder'}</button>
+      )}
+    </div>
+  );
+}
+
+function Composer({ state, input }: { state: ViewState; input: { current: HTMLTextAreaElement | null } }) {
+  const [text, setText] = useState(vscode.getState()?.draft ?? '');
+  const { selection, busy, attachments } = state;
+  const ready = state.connection.status === 'ready';
+
+  // The session id lets VS Code restore this tab after a window reload.
+  useEffect(() => vscode.setState({ draft: text, sessionID: state.sessionID }), [text, state.sessionID]);
+  useLayoutEffect(() => {
+    const box = input.current;
+    if (!box) return;
+    box.rows = 1;
+    box.rows = Math.min(10, Math.max(2, Math.round(box.scrollHeight / 19)));
+  }, [text]);
+  useEffect(() => {
+    const restore = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message.type === 'draft') {
+        // A message that was not sent goes back in front of whatever was typed since.
+        setText((current) => (current ? `${message.text}\n${current}` : message.text));
+      } else if (message.type === 'typed') {
+        const box = input.current;
+        const start = box?.selectionStart ?? 0;
+        box?.setRangeText(message.text, start, box.selectionEnd, 'end');
+        if (box) setText(box.value);
+      }
+    };
+    window.addEventListener('message', restore);
+    return () => window.removeEventListener('message', restore);
+  }, []);
+
+  const send = () => {
+    if (!ready || (!text.trim() && !attachments.length)) return;
+    post({ type: 'send', text });
+    setText('');
+  };
+
+  return (
+    <div
+      class="composer"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault();
+        for (const file of event.dataTransfer?.files ?? []) attachFile(file);
+      }}
+    >
+      {attachments.length > 0 && (
+        <div class="row">
+          {attachments.map((entry) => (
+            <span class="tag" key={entry.id}>
+              {entry.name}
+              <button aria-label={`Remove ${entry.name}`} onClick={() => post({ type: 'removeAttachment', id: entry.id })}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={input}
+        value={text}
+        rows={2}
+        aria-label="Message"
+        placeholder={busy ? 'Queue a follow-up...' : 'Ask OpenCode... (@ adds a file)'}
+        onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            send();
+          } else if (event.key === 'Escape' && busy) {
+            post({ type: 'stop' });
+          } else if (event.key === '@') {
+            const before = text.slice(0, (event.target as HTMLTextAreaElement).selectionStart);
+            if (!before || /\s$/.test(before)) {
+              event.preventDefault();
+              post({ type: 'mention' });
+            }
+          }
+        }}
+        onPaste={(event) => {
+          const files = [...(event.clipboardData?.files ?? [])];
+          if (!files.length) return;
+          event.preventDefault();
+          files.forEach(attachFile);
+        }}
+      />
+      <div class="toolbar">
+        <button class="chip" aria-label="Add context" title="Add context" onClick={() => post({ type: 'attach' })}>
+          +
+        </button>
+        <button class="chip" disabled={!ready || busy} title="Agent" onClick={() => post({ type: 'pickAgent' })}>
+          {selection.agent ?? 'agent'}
+        </button>
+        <button
+          class="chip model"
+          disabled={!ready || busy}
+          title={selection.modelDetail ?? 'Model'}
+          onClick={() => post({ type: 'pickModel' })}
+        >
+          <span>{selection.model ?? 'no model'}</span>
+          {selection.source && <small>{selection.source}</small>}
+        </button>
+        {selection.hasVariants && (
+          <button class="chip" disabled={!ready || busy} title="Reasoning" onClick={() => post({ type: 'pickVariant' })}>
+            {selection.variant ?? 'default'}
+          </button>
+        )}
+        <span class="spacer" />
+        {busy && (
+          <button class="chip" onClick={() => post({ type: 'stop' })}>
+            Stop
+          </button>
+        )}
+        <button class="primary" disabled={!ready || (!text.trim() && !attachments.length)} onClick={send}>
+          {busy ? 'Queue' : 'Send'}
+        </button>
+      </div>
+      {selection.warnings.map((warning) => (
+        <div class="warning">{warning}</div>
+      ))}
+    </div>
+  );
+}
+
+function App() {
+  const [state, setState] = useState<ViewState>(EMPTY);
+  const [items, setItems] = useState<ItemView[]>([]);
+  const [error, setError] = useState('');
+  const input = useRef<HTMLTextAreaElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message.type === 'state') setState(message.state);
+      else if (message.type === 'transcript') {
+        setItems(message.items);
+      } else if (message.type === 'item') {
+        setItems((current) => {
+          const index = current.findIndex((item) => item.id === message.item.id);
+          if (index < 0) return [...current, message.item];
+          const next = [...current];
+          next[index] = message.item;
+          return next;
+        });
+      } else if (message.type === 'error') setError(message.text);
+      else if (message.type === 'focus') input.current?.focus();
+    };
+    window.addEventListener('message', listen);
+    post({ type: 'ready' });
+    return () => window.removeEventListener('message', listen);
+  }, []);
+
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    if (box && follow.current) box.scrollTop = box.scrollHeight;
+  }, [items, state.permissions.length, state.forms.length, state.queued.length]);
+
+  useEffect(() => {
+    if (state.busy) setError('');
+  }, [state.busy]);
+
+  // A response gets one Copy button, under its last step, once it has stopped.
+  const copyable = (index: number) => {
+    const item = items[index];
+    if (item.kind !== 'assistant') return false;
+    const rest = items.slice(index + 1);
+    const nextUser = rest.findIndex((other) => other.kind === 'user');
+    const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
+    if (sameTurn.some((other) => other.kind === 'assistant')) return false;
+    return nextUser >= 0 || !state.busy;
+  };
+
+  return (
+    <main>
+      <Connection state={state} />
+      <div
+        class="transcript"
+        ref={scroller}
+        onScroll={() => {
+          const box = scroller.current!;
+          follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+        }}
+      >
+        {state.hasEarlier && (
+          <button class="link" onClick={() => post({ type: 'loadEarlier' })}>
+            Load earlier messages
+          </button>
+        )}
+        {!items.length && state.connection.status === 'ready' && (
+          <div class="empty">
+            <h2>Ignition</h2>
+            <p>Put that fuel to work.</p>
+            <p class="muted">Type a message, add context with + or @, or right-click a selection in the editor.</p>
+          </div>
+        )}
+        {items.map((item, index) => (
+          <Message key={item.id} item={item} copyable={copyable(index)} />
+        ))}
+        {state.busy && (
+          <div class="working" role="status">
+            Working...
+          </div>
+        )}
+      </div>
+      <div class="pending">
+        {state.permissions.map((request) => (
+          <PermissionCard key={request.id} request={request} />
+        ))}
+        {state.forms.map((form) => (
+          <FormCard key={form.id} form={form} />
+        ))}
+        {state.queued.map((entry) => (
+          <div class="queued" key={entry.id}>
+            <span>Queued: {entry.text}</span>
+            <button aria-label="Remove queued message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
+              ×
+            </button>
+          </div>
+        ))}
+        {error && (
+          <div class="notice error" role="alert">
+            {error}
+          </div>
+        )}
+      </div>
+      <Composer state={state} input={input} />
+    </main>
+  );
+}
+
+render(<App />, document.getElementById('root')!);

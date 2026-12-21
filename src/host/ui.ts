@@ -1,0 +1,46 @@
+// What the hub and chats need from their surroundings. VS Code implements it in
+// `extension.ts`; tests and the live harness implement it without VS Code.
+export interface PickButton {
+  id: string;
+  icon: string;
+  tooltip: string;
+}
+
+export interface PickItem {
+  id: string;
+  label: string;
+  description?: string;
+  detail?: string;
+  /** A heading row. */
+  separator?: boolean;
+  buttons?: PickButton[];
+}
+
+export interface PickRequest {
+  title: string;
+  placeholder?: string;
+  items: () => PickItem[] | Promise<PickItem[]>;
+  onButton?: (itemID: string, buttonID: string) => Promise<void>;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  uri: string;
+}
+
+export interface Ui {
+  pick(request: PickRequest): Promise<string | undefined>;
+  input(title: string, value: string): Promise<string | undefined>;
+  confirm(message: string, action: string): Promise<boolean>;
+  notify(message: string): void;
+  log(message: string): void;
+  copy(text: string): Promise<void>;
+  insert(text: string): Promise<void>;
+  openFile(path: string): Promise<void>;
+  openLink(url: string): Promise<void>;
+  /** Offers the editor selection, workspace files and files on disk. */
+  chooseAttachments(source: 'menu' | 'mention'): Promise<Omit<Attachment, 'id'>[]>;
+  get<T>(key: string): T | undefined;
+  set(key: string, value: unknown): void;
+}

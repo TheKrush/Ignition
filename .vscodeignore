@@ -1,0 +1,12 @@
+# Allow-list: ship only what the extension needs at runtime plus user documents.
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!SUPPORT.md
+!THIRD_PARTY_NOTICES.md
+!assets/icon.png
+!media/**
+!out/extension.js
+!out/webview.js

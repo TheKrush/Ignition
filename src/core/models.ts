@@ -1,0 +1,149 @@
+// Pure model-selection rules. What `resolveSelection` returns is exactly what gets
+// sent to OpenCode, so the picker label can never disagree with the submitted model.
+
+export interface ModelRef {
+  providerID: string;
+  id: string;
+  variant?: string;
+}
+
+export interface CatalogModel {
+  providerID: string;
+  providerName: string;
+  /** Catalog id. It can be an alias for a different upstream model. */
+  id: string;
+  /** The id sent upstream by the provider. */
+  modelID: string;
+  name: string;
+  variants: string[];
+}
+
+export interface CatalogAgent {
+  id: string;
+  name: string;
+  description?: string;
+  model?: ModelRef;
+  mode: 'primary' | 'subagent' | 'all';
+  hidden: boolean;
+}
+
+export interface Catalog {
+  models: CatalogModel[];
+  /** OpenCode lists the default agent first. */
+  agents: CatalogAgent[];
+  serverDefault?: ModelRef;
+}
+
+export type ModelSource = 'picked' | 'session' | 'agent' | 'recent' | 'default';
+
+export interface SelectionInput {
+  catalog: Catalog;
+  /** The open session, if any. */
+  session?: { agent?: string; model?: ModelRef };
+  /** Agent the user picked in this chat. */
+  pickedAgent?: string;
+  /** Model the user picked in this chat. */
+  pickedModel?: ModelRef;
+  /** Remembered choices, used only to start a new chat. */
+  lastAgent?: string;
+  lastModel?: ModelRef;
+}
+
+export interface Selection {
+  agent?: CatalogAgent;
+  model?: ModelRef;
+  source?: ModelSource;
+  warnings: string[];
+}
+
+export function modelKey(ref: ModelRef): string {
+  return `${ref.providerID}/${ref.id}`;
+}
+
+export function formatRef(ref: ModelRef): string {
+  return ref.variant && ref.variant !== 'default' ? `${modelKey(ref)}#${ref.variant}` : modelKey(ref);
+}
+
+/** OpenCode treats a missing variant and `default` as the same thing. */
+export function sameRef(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+  if (!a || !b) return false;
+  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? 'default') === (b.variant ?? 'default');
+}
+
+export function findModel(catalog: Catalog, ref: ModelRef): CatalogModel | undefined {
+  return catalog.models.find((model) => model.providerID === ref.providerID && model.id === ref.id);
+}
+
+export function selectableAgents(catalog: Catalog): CatalogAgent[] {
+  return catalog.agents.filter((agent) => agent.mode !== 'subagent' && !agent.hidden);
+}
+
+/** A copy of `ref` carrying a variant only when the model really offers it. */
+export function cleanRef(catalog: Catalog, ref: ModelRef): ModelRef {
+  const variant = ref.variant;
+  const offered = variant && variant !== 'default' && findModel(catalog, ref)?.variants.includes(variant);
+  return offered ? { providerID: ref.providerID, id: ref.id, variant } : { providerID: ref.providerID, id: ref.id };
+}
+
+export function resolveSelection(input: SelectionInput): Selection {
+  const { catalog, session, pickedModel } = input;
+  const warnings: string[] = [];
+  const selectable = selectableAgents(catalog);
+  const remembered = !session ? selectable.find((agent) => agent.id === input.lastAgent)?.id : undefined;
+  const agentID = input.pickedAgent ?? session?.agent ?? remembered ?? selectable[0]?.id;
+  const agent = catalog.agents.find((candidate) => candidate.id === agentID);
+  const sessionAgentID = session?.agent ?? selectable[0]?.id;
+  const agentChanged = !!session && !!input.pickedAgent && input.pickedAgent !== sessionAgentID;
+
+  const use = (ref: ModelRef | undefined, source: ModelSource, what: string): Selection | undefined => {
+    if (!ref) return undefined;
+    if (!findModel(catalog, ref)) {
+      warnings.push(`${what} ${formatRef(ref)} is not available.`);
+      return undefined;
+    }
+    const model = cleanRef(catalog, ref);
+    if (ref.variant && ref.variant !== 'default' && !model.variant) {
+      warnings.push(`Reasoning variant "${ref.variant}" is not offered by ${modelKey(ref)}.`);
+    }
+    return { agent, model, source, warnings };
+  };
+
+  return (
+    use(pickedModel, 'picked', 'Picked model') ??
+    (agentChanged ? undefined : use(session?.model, 'session', 'This chat\'s model')) ??
+    use(agent?.model, 'agent', `Agent ${agent?.name ?? ''}'s model`) ??
+    // A newly chosen agent with no pinned model keeps the chat's current model.
+    (agentChanged ? use(session?.model, 'session', 'This chat\'s model') : undefined) ??
+    use(input.lastModel, 'recent', 'Last used model') ??
+    use(catalog.serverDefault, 'default', 'Default model') ?? { agent, warnings }
+  );
+}
+
+export function describeSource(selection: Selection): string {
+  switch (selection.source) {
+    case 'picked':
+      return 'your pick';
+    case 'session':
+      return 'this chat';
+    case 'agent':
+      return `from agent ${selection.agent?.name ?? ''}`.trim();
+    case 'recent':
+      return 'last used';
+    case 'default':
+      return 'OpenCode default';
+    default:
+      return '';
+  }
+}
+
+/** Human label for a model reference, falling back to the raw id. */
+export function modelLabel(catalog: Catalog | undefined, ref: ModelRef): string {
+  const name = (catalog && findModel(catalog, ref)?.name) || modelKey(ref);
+  return ref.variant && ref.variant !== 'default' ? `${name} (${ref.variant})` : name;
+}
+
+/** Full routing detail, including the upstream id behind an alias. */
+export function modelDetail(catalog: Catalog, ref: ModelRef): string {
+  const upstream = findModel(catalog, ref)?.modelID;
+  return upstream && upstream !== ref.id ? `${formatRef(ref)} -> ${upstream}` : formatRef(ref);
+}

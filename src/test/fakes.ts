@@ -1,0 +1,103 @@
+// A scripted OpenCode client and a headless UI for tests.
+import type { HostMessage } from '../core/protocol';
+import { Hub } from '../host/hub';
+import type { PickRequest, Ui } from '../host/ui';
+
+export interface Call {
+  method: string;
+  input: any;
+}
+
+export function fakeClient(options: { permissions?: any[]; forms?: any[]; promptError?: boolean } = {}) {
+  const calls: Call[] = [];
+  const record = <T>(method: string, result: T) => {
+    return async (input?: any): Promise<T> => {
+      calls.push({ method, input });
+      return result;
+    };
+  };
+  const data = <T>(value: T) => ({ data: value });
+  const qwen = { providerID: 'lmstudio', id: 'qwen' };
+  const client = {
+    model: {
+      list: record(
+        'model.list',
+        data([
+          { providerID: 'opencode', id: 'mimo', modelID: 'mimo', name: 'MiMo', enabled: true, variants: [{ id: 'high' }] },
+          { ...qwen, modelID: 'qwen', name: 'Qwen', enabled: true, variants: [] },
+        ]),
+      ),
+      default: record('model.default', data({ providerID: 'opencode', id: 'mimo' })),
+    },
+    provider: { list: record('provider.list', data([{ id: 'opencode', name: 'OpenCode' }])) },
+    agent: {
+      list: record(
+        'agent.list',
+        data([
+          { id: 'plan', name: 'plan', mode: 'primary', hidden: false, model: qwen },
+          { id: 'free', name: 'free', mode: 'primary', hidden: false },
+        ]),
+      ),
+    },
+    session: {
+      create: async (input: any) => {
+        calls.push({ method: 'session.create', input });
+        return { id: 'ses_1', agent: input.agent, model: input.model };
+      },
+      prompt: async (input: any) => {
+        calls.push({ method: 'session.prompt', input });
+        if (options.promptError) throw new Error('rejected');
+        return { id: 'msg_1' };
+      },
+      switchModel: record('session.switchModel', undefined),
+      switchAgent: record('session.switchAgent', undefined),
+      active: record('session.active', {}),
+      get: record('session.get', { id: 'ses_1', title: 'Chat', agent: 'plan', model: qwen }),
+      list: record('session.list', data([])),
+      inbox: { list: record('session.inbox.list', []) },
+      form: { reply: record('session.form.reply', undefined), cancel: record('session.form.cancel', undefined) },
+    },
+    message: { list: record('message.list', { data: [], cursor: {} }) },
+    permission: {
+      request: { list: record('permission.request.list', data(options.permissions ?? [])) },
+      reply: record('permission.reply', undefined),
+    },
+    form: { list: record('form.list', data(options.forms ?? [])) },
+  };
+  return { client: client as any, calls };
+}
+
+export function fakeUi(picks: Array<string | undefined> = []) {
+  const posted: HostMessage[] = [];
+  const copied: string[] = [];
+  const store = new Map<string, unknown>();
+  const ui: Ui = {
+    pick: async (request: PickRequest) => {
+      await request.items();
+      return picks.shift();
+    },
+    input: async () => undefined,
+    confirm: async () => true,
+    notify: () => {},
+    log: () => {},
+    copy: async (text) => void copied.push(text),
+    insert: async () => {},
+    openFile: async () => {},
+    openLink: async () => {},
+    chooseAttachments: async () => [],
+    get: <T>(key: string) => store.get(key) as T | undefined,
+    set: (key, value) => void store.set(key, value),
+  };
+  return { ui, posted, copied, store };
+}
+
+export async function readyHub(clientOptions?: Parameters<typeof fakeClient>[0], picks?: Array<string | undefined>) {
+  const fake = fakeClient(clientOptions);
+  const surface = fakeUi(picks);
+  const unattended: string[] = [];
+  const hub = new Hub(surface.ui, '/work', (id) => unattended.push(id));
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(fake.client);
+  const chat = hub.createChat((message) => surface.posted.push(message));
+  return { hub, chat, ...fake, ...surface, unattended };
+}

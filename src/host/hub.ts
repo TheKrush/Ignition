@@ -1,0 +1,315 @@
+// State shared by every chat tab: the connection, model catalog, pending requests,
+// running sessions and the session list.
+import type { Catalog, ModelRef } from '../core/models';
+import type { FormView, PermissionView, ViewState } from '../core/protocol';
+import { Chat, type Post } from './chat';
+import type { Client, ServerEvent } from './connection';
+import type { Ui } from './ui';
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  updated: number;
+  busy: boolean;
+  waiting: boolean;
+}
+
+export const KEY = {
+  favorites: 'favorites',
+  variants: 'variants',
+  lastModel: 'lastModel',
+  lastAgent: 'lastAgent',
+};
+
+// For a folder OpenCode has not loaded yet, the first answers are empty. It always has
+// built-in agents, so "no agents" means "still loading".
+const LOAD_ATTEMPTS = 20;
+const LOAD_WAIT_MS = 250;
+
+export function errorText(error: unknown): string {
+  const value = error as { message?: unknown; _tag?: unknown } | undefined;
+  const text = typeof value?.message === 'string' && value.message ? value.message : String(value?._tag ?? error);
+  return text.slice(0, 300);
+}
+
+export class Hub {
+  client?: Client;
+  catalog?: Catalog;
+  connection: ViewState['connection'];
+  permissions: PermissionView[] = [];
+  forms: FormView[] = [];
+  readonly active = new Set<string>();
+  /** Sessions being deleted from here, so their tabs do not report it as a surprise. */
+  readonly deleting = new Set<string>();
+  readonly parents = new Map<string, string | undefined>();
+  private readonly chats = new Set<Chat>();
+  private readonly listeners = new Set<() => void>();
+  private readonly announced = new Set<string>();
+  private requestTimer?: ReturnType<typeof setTimeout>;
+  private catalogTimer?: ReturnType<typeof setTimeout>;
+  private listTimer?: ReturnType<typeof setTimeout>;
+  private catalogLoad = 0;
+
+  constructor(
+    readonly ui: Ui,
+    readonly directory: string | undefined,
+    /** Called when a request is waiting in a chat that has no open tab. */
+    private readonly onUnattended: (sessionID: string) => void = () => {},
+  ) {
+    this.connection = { status: directory ? 'connecting' : 'noWorkspace' };
+  }
+
+  createChat(post: Post): Chat {
+    const chat = new Chat(this, post);
+    this.chats.add(chat);
+    return chat;
+  }
+
+  removeChat(chat: Chat): void {
+    chat.dispose();
+    this.chats.delete(chat);
+  }
+
+  /** Fires when the session list needs to be read again. */
+  onDidChangeSessions(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private sessionsChanged(): void {
+    clearTimeout(this.listTimer);
+    this.listTimer = setTimeout(() => this.listeners.forEach((listener) => listener()), 250);
+  }
+
+  private postAll(): void {
+    this.chats.forEach((chat) => chat.postState());
+  }
+
+  location() {
+    return { location: { directory: this.directory! } };
+  }
+
+  onStatus(status: 'connecting' | 'ready' | 'error', message?: string): void {
+    if (status === 'ready') this.ui.log(`connected to OpenCode ${message ?? ''}`);
+    else if (message) this.ui.log(`connection ${status}: ${message}`);
+    if (status !== 'ready') this.client = undefined;
+    this.connection = { status, message: status === 'ready' ? undefined : message };
+    this.postAll();
+    this.sessionsChanged();
+  }
+
+  async onReady(client: Client): Promise<void> {
+    this.client = client;
+    try {
+      const [active] = await Promise.all([client.session.active(), this.loadCatalog()]);
+      this.active.clear();
+      Object.keys(active).forEach((id) => this.active.add(id));
+      await Promise.all([...this.chats].map((chat) => chat.reload()));
+      await this.refreshRequests();
+    } catch (error) {
+      this.ui.log(`could not load OpenCode data: ${errorText(error)}`);
+      this.ui.notify(`Could not load OpenCode data: ${errorText(error)}`);
+    }
+    this.postAll();
+    this.sessionsChanged();
+  }
+
+  async loadCatalog(): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const load = ++this.catalogLoad;
+    const fetch = () =>
+      Promise.all([
+        client.model.list(this.location()),
+        client.provider.list(this.location()),
+        client.agent.list(this.location()),
+        client.model.default(this.location()),
+      ]);
+    let response = await fetch();
+    for (let attempt = 1; attempt < LOAD_ATTEMPTS && !response[2].data.length; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
+      response = await fetch();
+    }
+    // A newer load has started; an older answer must not replace its result.
+    if (load !== this.catalogLoad) return;
+    const [models, providers, agents, fallback] = response;
+    const providerNames = new Map(providers.data.map((provider: any) => [provider.id, provider.name]));
+    this.catalog = {
+      models: models.data
+        .filter((model: any) => model.enabled)
+        .map((model: any) => ({
+          providerID: model.providerID,
+          providerName: providerNames.get(model.providerID) ?? model.providerID,
+          id: model.id,
+          modelID: model.modelID,
+          name: model.name,
+          variants: model.variants.map((variant: any) => variant.id),
+        })),
+      agents: agents.data.map((agent: any) => ({
+        id: agent.id,
+        name: agent.name ?? agent.id,
+        description: agent.description,
+        model: agent.model,
+        mode: agent.mode,
+        hidden: agent.hidden,
+      })),
+      serverDefault: fallback.data
+        ? ({ providerID: fallback.data.providerID, id: fallback.data.id } as ModelRef)
+        : undefined,
+    };
+  }
+
+  // --- sessions ---------------------------------------------------------------------
+
+  async sessions(): Promise<SessionSummary[]> {
+    if (!this.client) return [];
+    const response = await this.client.session.list({
+      directory: this.directory,
+      parentID: null,
+      order: 'desc',
+      limit: 100,
+    });
+    const waiting = [...this.permissions, ...this.forms].map((request) => request.sessionID);
+    return response.data
+      .filter((session: any) => !session.time.archived)
+      .map((session: any) => ({
+        id: session.id,
+        title: session.title || 'Untitled chat',
+        updated: session.time.updated,
+        busy: this.active.has(session.id),
+        waiting: waiting.some((id) => this.belongsTo(id, session.id)),
+      }));
+  }
+
+  async renameSession(id: string, current: string): Promise<void> {
+    const title = (await this.ui.input('Rename chat', current))?.trim();
+    if (!title || !this.client) return;
+    await this.client.session.update({ sessionID: id, title });
+    this.sessionsChanged();
+  }
+
+  async deleteSession(id: string, title: string): Promise<boolean> {
+    if (!this.client) return false;
+    if (!(await this.ui.confirm(`Delete "${title}"? This cannot be undone.`, 'Delete'))) return false;
+    this.deleting.add(id);
+    try {
+      await this.client.session.remove({ sessionID: id });
+    } finally {
+      this.deleting.delete(id);
+    }
+    this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
+    this.sessionsChanged();
+    return true;
+  }
+
+  // --- permissions and questions ----------------------------------------------------
+
+  /** True when `id` is `root` or a subagent session below it. */
+  belongsTo(id: string, root: string): boolean {
+    let current: string | undefined = id;
+    for (let depth = 0; current && depth < 10; depth++) {
+      if (current === root) return true;
+      current = this.parents.get(current);
+    }
+    return false;
+  }
+
+  private rootOf(id: string): string {
+    let current = id;
+    for (let depth = 0; depth < 10 && this.parents.get(current); depth++) current = this.parents.get(current)!;
+    return current;
+  }
+
+  async refreshRequests(): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    try {
+      const [permissions, forms] = await Promise.all([
+        client.permission.request.list(this.location()),
+        client.form.list(this.location()),
+      ]);
+      this.permissions = permissions.data.map((request: any) => ({
+        id: request.id,
+        sessionID: request.sessionID,
+        action: request.action,
+        resources: request.resources,
+        message: request.message,
+        save: request.save,
+      }));
+      this.forms = forms.data.map((form: any) => ({
+        id: form.id,
+        sessionID: form.sessionID,
+        title: form.title,
+        fields: form.fields,
+      }));
+      for (const { sessionID } of [...this.permissions, ...this.forms]) {
+        let id: string | undefined = sessionID;
+        while (id && id.startsWith('ses') && !this.parents.has(id)) {
+          const info: { parentID?: string } = await client.session.get({ sessionID: id });
+          this.parents.set(id, info.parentID);
+          id = info.parentID;
+        }
+      }
+      for (const request of [...this.permissions, ...this.forms]) {
+        if (this.announced.has(request.id)) continue;
+        this.announced.add(request.id);
+        const root = this.rootOf(request.sessionID);
+        if (![...this.chats].some((chat) => chat.sessionID === root)) this.onUnattended(root);
+      }
+      this.postAll();
+      this.sessionsChanged();
+    } catch (error) {
+      this.ui.log(`could not read pending requests: ${errorText(error)}`);
+    }
+  }
+
+  // --- events -----------------------------------------------------------------------
+
+  onEvent(event: ServerEvent): void {
+    const { type } = event;
+    const data = event.data ?? {};
+    if (type.startsWith('permission.') || type.startsWith('form.')) {
+      clearTimeout(this.requestTimer);
+      this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
+      return;
+    }
+    if (/^(model|agent|provider|catalog|config|integration|credential)\./.test(type)) {
+      clearTimeout(this.catalogTimer);
+      this.catalogTimer = setTimeout(() => {
+        void this.loadCatalog()
+          .then(() => this.postAll())
+          .catch((error) => this.ui.log(`could not reload models: ${errorText(error)}`));
+      }, 500);
+      return;
+    }
+    if (type === 'session.created') {
+      this.parents.set(data.sessionID, data.parentID);
+      this.sessionsChanged();
+    } else if (type === 'session.execution.started') {
+      this.active.add(data.sessionID);
+      this.sessionsChanged();
+    } else if (/^session\.(execution\.|deleted|renamed)/.test(type)) {
+      this.active.delete(data.sessionID);
+      this.sessionsChanged();
+    }
+    this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
+  }
+
+  /** Safe to share: no prompts, replies, paths, addresses or credentials. */
+  diagnostics(): string {
+    return [
+      `connection: ${this.connection.status}`,
+      `models: ${this.catalog?.models.length ?? 0}, agents: ${this.catalog?.agents.length ?? 0}`,
+      `open chats: ${this.chats.size}, running sessions: ${this.active.size}`,
+      `pending permissions: ${this.permissions.length}, questions: ${this.forms.length}`,
+    ].join('\n');
+  }
+
+  dispose(): void {
+    clearTimeout(this.requestTimer);
+    clearTimeout(this.catalogTimer);
+    clearTimeout(this.listTimer);
+    this.chats.forEach((chat) => chat.dispose());
+    this.listeners.clear();
+  }
+}

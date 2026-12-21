@@ -1,0 +1,239 @@
+// Builds the chat transcript from OpenCode's stored messages and live events.
+import type { ModelRef } from './models';
+
+export type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
+
+export interface TextPart {
+  type: 'text' | 'reasoning';
+  key: string;
+  text: string;
+}
+
+export interface ToolPart {
+  type: 'tool';
+  key: string;
+  name: string;
+  status: ToolStatus;
+  input: Record<string, unknown>;
+  output?: string;
+  error?: string;
+}
+
+export type Part = TextPart | ToolPart;
+
+export interface UserItem {
+  kind: 'user';
+  id: string;
+  text: string;
+  files: string[];
+  /** `provider/model#variant` that Ignition asked for when it sent this message. */
+  requested?: string;
+}
+
+export interface AssistantItem {
+  kind: 'assistant';
+  id: string;
+  agent: string;
+  model: ModelRef;
+  parts: Part[];
+  error?: string;
+  done: boolean;
+}
+
+export interface NoticeItem {
+  kind: 'notice';
+  id: string;
+  text: string;
+  tone: 'info' | 'error';
+}
+
+export type Item = UserItem | AssistantItem | NoticeItem;
+
+const MAX_OUTPUT = 4000;
+
+type Data = Record<string, any>;
+
+function clip(text: string): string {
+  return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n[${text.length - MAX_OUTPUT} more characters]` : text;
+}
+
+function toolOutput(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const text = content
+    .map((entry: Data) => (entry.type === 'text' ? entry.text : `[file ${entry.name ?? entry.mime}]`))
+    .join('\n');
+  return text ? clip(text) : undefined;
+}
+
+export function userItem(id: string, payload: Data): UserItem {
+  const requested = payload.metadata?.ignition?.requested;
+  return {
+    kind: 'user',
+    id,
+    text: String(payload.text ?? ''),
+    files: (payload.files ?? []).map((file: Data) => String(file.name ?? file.mime ?? 'attachment')),
+    ...(typeof requested === 'string' ? { requested } : {}),
+  };
+}
+
+/** One stored message, or `undefined` for kinds the chat does not show. */
+export function fromMessage(message: Data): Item | undefined {
+  switch (message.type) {
+    case 'user':
+      return userItem(message.id, message);
+    case 'assistant': {
+      const counts = { text: 0, reasoning: 0 };
+      const parts: Part[] = (message.content ?? []).map((part: Data): Part => {
+        if (part.type === 'tool') {
+          const state = part.state ?? {};
+          return {
+            type: 'tool',
+            key: `tool:${part.id}`,
+            name: part.name,
+            status: state.status === 'streaming' ? 'pending' : state.status,
+            input: typeof state.input === 'object' && state.input ? state.input : {},
+            output: toolOutput(state.content),
+            error: state.error?.message,
+          };
+        }
+        const type = part.type as 'text' | 'reasoning';
+        return { type, key: `${type}:${counts[type]++}`, text: part.text };
+      });
+      return {
+        kind: 'assistant',
+        id: message.id,
+        agent: message.agent,
+        model: message.model,
+        parts,
+        error: message.error?.message,
+        done: message.time?.completed !== undefined,
+      };
+    }
+    case 'idle':
+      if (message.outcome === 'failed') {
+        return { kind: 'notice', id: message.id, tone: 'error', text: message.error?.message ?? 'The turn failed.' };
+      }
+      return message.outcome === 'interrupted'
+        ? { kind: 'notice', id: message.id, tone: 'info', text: 'Stopped.' }
+        : undefined;
+    case 'compaction':
+      return { kind: 'notice', id: message.id, tone: 'info', text: 'Earlier messages were compacted.' };
+    case 'shell':
+      return { kind: 'notice', id: message.id, tone: 'info', text: `Shell: ${message.command ?? ''}` };
+    default:
+      return undefined;
+  }
+}
+
+export class Transcript {
+  private items: Item[] = [];
+
+  list(): readonly Item[] {
+    return this.items;
+  }
+
+  reset(messages: Data[] = []): void {
+    this.items = messages.map(fromMessage).filter((item): item is Item => !!item);
+  }
+
+  /**
+   * Replaces the newest page and keeps anything older that was already loaded.
+   * Returns whether older items were kept; if not, the page is all there is.
+   */
+  refresh(messages: Data[]): boolean {
+    const next = messages.map(fromMessage).filter((item): item is Item => !!item);
+    const first = next.length ? this.items.findIndex((item) => item.id === next[0].id) : -1;
+    this.items = first > 0 ? [...this.items.slice(0, first), ...next] : next;
+    return first > 0;
+  }
+
+  prepend(messages: Data[]): void {
+    const older = messages.map(fromMessage).filter((item): item is Item => !!item);
+    const known = new Set(this.items.map((item) => item.id));
+    this.items = [...older.filter((item) => !known.has(item.id)), ...this.items];
+  }
+
+  /** Inserts or replaces an item and returns the stored copy. */
+  upsert(item: Item): Item {
+    const index = this.items.findIndex((existing) => existing.id === item.id);
+    if (index < 0) this.items.push(item);
+    else this.items[index] = item;
+    return item;
+  }
+
+  private assistant(id: string): AssistantItem | undefined {
+    const item = this.items.find((existing) => existing.id === id);
+    return item?.kind === 'assistant' ? item : undefined;
+  }
+
+  /** Applies a `session.*` streaming event and returns the changed item, if any. */
+  apply(type: string, data: Data): Item | undefined {
+    if (type === 'session.step.started') {
+      const previous = this.assistant(data.assistantMessageID);
+      return this.upsert({
+        kind: 'assistant',
+        id: data.assistantMessageID,
+        agent: data.agent,
+        model: data.model,
+        parts: previous?.parts ?? [],
+        done: false,
+      });
+    }
+    const current = data.assistantMessageID ? this.assistant(data.assistantMessageID) : undefined;
+    if (!current) return undefined;
+    const item: AssistantItem = { ...current, parts: [...current.parts] };
+    const put = (key: string, create: () => Part, change: (part: any) => Part) => {
+      const index = item.parts.findIndex((part) => part.key === key);
+      if (index < 0) item.parts.push(change(create()));
+      else item.parts[index] = change(item.parts[index]);
+    };
+    const [, group, action, extra] = type.split('.');
+    if (group === 'text' || group === 'reasoning') {
+      const key = `${group}:${data.ordinal}`;
+      put(
+        key,
+        () => ({ type: group, key, text: '' }),
+        (part: TextPart) =>
+          action === 'delta' ? { ...part, text: part.text + data.delta } : action === 'ended' ? { ...part, text: data.text } : part,
+      );
+    } else if (group === 'tool') {
+      if (action === 'input' && extra !== 'started') return undefined;
+      const key = `tool:${data.id}`;
+      put(
+        key,
+        () => ({ type: 'tool', key, name: data.name ?? 'tool', status: 'pending', input: {} }),
+        (part: ToolPart) => {
+          if (action === 'called') return { ...part, status: 'running', input: data.input ?? {} };
+          if (action === 'success') return { ...part, status: 'completed', output: toolOutput(data.content) };
+          if (action === 'failed') {
+            return { ...part, status: 'error', error: data.error?.message, output: toolOutput(data.content) };
+          }
+          return part;
+        },
+      );
+    } else if (group === 'step' && action === 'ended') {
+      item.done = true;
+    } else if (group === 'step' && action === 'failed') {
+      item.done = true;
+      item.error = data.error?.message ?? 'The model request failed.';
+    } else {
+      return undefined;
+    }
+    return this.upsert(item);
+  }
+
+  /** Markdown of the whole response containing `id`: every step's text, no reasoning or tools. */
+  responseMarkdown(id?: string): string {
+    let end = id ? this.items.findIndex((item) => item.id === id) : this.items.length - 1;
+    while (end >= 0 && this.items[end].kind !== 'assistant') end--;
+    if (end < 0) return '';
+    let start = end;
+    while (start > 0 && this.items[start - 1].kind !== 'user') start--;
+    while (end + 1 < this.items.length && this.items[end + 1].kind !== 'user') end++;
+    return this.items
+      .slice(start, end + 1)
+      .flatMap((item) => (item.kind === 'assistant' ? item.parts : []))
+      .flatMap((part) => (part.type === 'text' && part.text.trim() ? [part.text.trim()] : []))
+      .join('\n\n');
+  }
+}
