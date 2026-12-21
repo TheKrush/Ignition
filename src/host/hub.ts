@@ -49,6 +49,8 @@ export class Hub {
   private catalogTimer?: ReturnType<typeof setTimeout>;
   private listTimer?: ReturnType<typeof setTimeout>;
   private catalogLoad = 0;
+  /** Set when the last load failed, so tabs stop saying "loading". */
+  catalogFailed = false;
 
   constructor(
     readonly ui: Ui,
@@ -119,6 +121,17 @@ export class Hub {
   }
 
   async loadCatalog(): Promise<void> {
+    this.catalogFailed = false;
+    try {
+      await this.fetchCatalog();
+    } catch (error) {
+      this.catalogFailed = true;
+      this.postAll();
+      throw error;
+    }
+  }
+
+  private async fetchCatalog(): Promise<void> {
     const client = this.client;
     if (!client) return;
     const load = ++this.catalogLoad;
@@ -132,8 +145,8 @@ export class Hub {
     for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
       // Asked before the catalog, so a "loaded" answer is never older than what is read next.
       const plugins = await client.plugin.list(this.location());
-      // A newer load has started; it takes over.
-      if (load !== this.catalogLoad) return;
+      // A newer load has started, or the connection dropped; either way this one is done.
+      if (load !== this.catalogLoad || client !== this.client) return;
       if (plugins.data.length) break;
       if (attempt === LOAD_ATTEMPTS) this.ui.log('OpenCode did not report this folder as loaded; using what it has.');
       else await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
@@ -165,6 +178,8 @@ export class Hub {
         ? ({ providerID: fallback.data.providerID, id: fallback.data.id } as ModelRef)
         : undefined,
     };
+    // Replies already on screen are labelled from the catalog.
+    this.chats.forEach((chat) => chat.postTranscript());
   }
 
   // --- sessions ---------------------------------------------------------------------

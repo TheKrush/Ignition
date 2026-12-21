@@ -306,10 +306,8 @@ summary {
   margin-bottom: 4px;
 }
 
-/* Wrapped, so the end of a long command cannot sit out of sight beside the buttons. */
-.markdown pre.resources,
+/* Wrapped and never cut off: the buttons come after the whole command. */
 .resources {
-  max-height: 200px;
   margin: 4px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

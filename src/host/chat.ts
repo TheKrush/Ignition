@@ -93,14 +93,18 @@ export class Chat {
         agent: selection?.agent?.name,
         model: catalog
           ? ref && modelLabel(catalog, ref)
-          : this.hub.connection.status === 'ready'
-            ? 'loading...'
-            : undefined,
+          : this.hub.connection.status !== 'ready'
+            ? undefined
+            : this.hub.catalogFailed
+              ? 'models unavailable'
+              : 'loading...',
         modelDetail: catalog && ref ? modelDetail(catalog, ref) : undefined,
         source: this.busy ? 'running' : selection ? describeSource(selection) : undefined,
         variant: ref?.variant,
         hasVariants: !!(catalog && ref && findModel(catalog, ref)?.variants.length),
-        warnings: selection?.warnings ?? [],
+        warnings: this.hub.catalogFailed && !catalog
+          ? ['Could not load models. Run "Ignition: Reconnect".']
+          : (selection?.warnings ?? []),
       },
       queued: [...this.queued].map(([queuedID, entry]) => ({ id: queuedID, text: entry.text })),
       attachments: this.attachments.map((entry) => ({ id: entry.id, name: entry.name })),
@@ -128,7 +132,7 @@ export class Chat {
     };
   }
 
-  private postTranscript(): void {
+  postTranscript(): void {
     this.dirty.clear();
     this.post({ type: 'transcript', items: this.transcript.list().map((item) => this.view(item)) });
   }
@@ -373,7 +377,11 @@ export class Chat {
     const selection = this.selection();
     if (!client || !selection || this.sending || this.pendingID) {
       restore();
-      this.error('OpenCode is still loading. Your message was not sent.');
+      this.error(
+        this.sending
+          ? 'The previous message is still being sent. Your message was not sent.'
+          : 'OpenCode is not ready yet. Your message was not sent.',
+      );
       return;
     }
     const queueing = this.busy && !!this.session;
@@ -565,7 +573,8 @@ export class Chat {
       case 'permissionReply': {
         const shown = this.state().permissions.some((request) => request.id === message.requestID);
         if (!shown || !['once', 'always', 'reject'].includes(message.decision)) return;
-        await client?.permission.reply({
+        if (!client) return this.error('OpenCode is not connected.');
+        await client.permission.reply({
           sessionID: message.sessionID,
           requestID: message.requestID,
           decision: message.decision,
@@ -575,9 +584,10 @@ export class Chat {
       case 'formReply':
       case 'formCancel': {
         if (!this.state().forms.some((form) => form.id === message.formID)) return;
+        if (!client) return this.error('OpenCode is not connected.');
         const target = { sessionID: message.sessionID, formID: message.formID };
-        if (message.type === 'formReply') await client?.session.form.reply({ ...target, answer: message.answer });
-        else await client?.session.form.cancel(target);
+        if (message.type === 'formReply') await client.session.form.reply({ ...target, answer: message.answer });
+        else await client.session.form.cancel(target);
         return this.hub.refreshRequests();
       }
       case 'retry':

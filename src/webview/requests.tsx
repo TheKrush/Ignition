@@ -27,9 +27,6 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       </div>
       {request.message && <div class="muted">{request.message}</div>}
       <pre class="resources">{request.resources.join('\n')}</pre>
-      {request.resources.join('\n').split('\n').length > 8 && (
-        <div class="warning">This is long. Scroll the box to read all of it before allowing.</div>
-      )}
       {!!request.save?.length && <div class="muted">"Always allow" saves: {request.save.join(', ')}</div>}
       <div class="row">
         <button class="primary" disabled={sent} onClick={() => reply('once')}>

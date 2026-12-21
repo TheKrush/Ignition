@@ -48,6 +48,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
   const { selection, busy, attachments } = state;
   const ready = state.connection.status === 'ready';
+  const mentionAt = useRef(0);
 
   // The session id lets VS Code restore this tab after a window reload.
   useEffect(() => vscode.setState({ draft: text, sessionID: state.sessionID }), [text, state.sessionID]);
@@ -65,8 +66,8 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
         setText((current) => (current ? `${message.text}\n${current}` : message.text));
       } else if (message.type === 'typed') {
         const box = input.current;
-        const start = box?.selectionStart ?? 0;
-        box?.setRangeText(message.text, start, box.selectionEnd, 'end');
+        const at = Math.min(mentionAt.current, box?.value.length ?? 0);
+        box?.setRangeText(message.text, at, at, 'end');
         if (box) setText(box.value);
       }
     };
@@ -118,6 +119,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
             const before = text.slice(0, (event.target as HTMLTextAreaElement).selectionStart);
             if (!before || /\s$/.test(before)) {
               event.preventDefault();
+              mentionAt.current = before.length;
               post({ type: 'mention' });
             }
           }

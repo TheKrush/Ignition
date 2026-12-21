@@ -132,3 +132,13 @@ test('dismissing the file picker leaves the typed @ in the message', async () =>
   assert.ok(posted.some((message) => message.type === 'typed' && message.text === '@'));
   hub.dispose();
 });
+
+test('a permission answered while disconnected reports it, so the card can be retried', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo'] };
+  const { chat, posted, hub } = await readyHub({ permissions: [request] });
+  await chat.send('hello');
+  hub.onStatus('connecting');
+  await chat.handle({ type: 'permissionReply', sessionID: 'ses_1', requestID: 'per_1', decision: 'once' });
+  assert.ok(posted.some((message) => message.type === 'error' && /not connected/.test(message.text)));
+  hub.dispose();
+});

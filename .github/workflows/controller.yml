@@ -4,7 +4,8 @@ name: Workflow Controller
 #   [publish-package]   release from master or release/*
 #   [safety] / [safety:label]   create a restore tag
 #   [skip ci]           do nothing
-# A tag counts only on a line made of tags, so a message that mentions one does nothing.
+# A tag counts only on a line made of tags, so mentioning one does nothing. GitHub itself
+# still honors [skip ci] anywhere in a message.
 on:
   push:
     branches: ['**']
