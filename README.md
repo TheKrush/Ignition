@@ -1,6 +1,152 @@
+<p align="center">
+  <img src="docs/images/ignition-readme-banner.png" alt="Ignition for OpenCode — an unofficial chat client for OpenCode in VS Code">
+</p>
+
 # Ignition for OpenCode
 
-An unofficial, open-source graphical client for OpenCode in Visual Studio Code. This project is currently under development.
+An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Visual Studio Code. What the model picker shows is what gets sent.
 
 **PromptFuel** — Know how much fuel you have.  
 **Ignition** — Put that fuel to work.
+
+## Features
+
+- **Chats in editor tabs, history in the sidebar** — every conversation is its own tab. The Ignition sidebar lists the chats for the current folder, with rename and delete.
+- **Truthful model selection** — the picker shows the model that will run and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
+- **Agents, models and reasoning variants** — searchable pickers, favorites, and remembered choices. Aliases show the upstream model behind them.
+- **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and **Copy response** to take a whole answer as Markdown.
+- **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
+- **Tool activity** — every tool call is an expandable row with its input and output.
+- **Permissions and questions** — answer them in the chat: allow once, always allow or reject.
+- **Stop and queue** — stop a response, or send a follow-up while it is still running.
+- **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
+- **Native look** — follows your VS Code theme.
+
+## Screenshots
+
+### Chat
+
+![An Ignition chat tab showing a streamed reply with a highlighted code block, a tool call and the model picker](docs/images/ignition-chat.png)
+
+### Permission request
+
+![An Ignition chat tab showing a permission request with Allow once, Always allow and Reject](docs/images/ignition-permission.png)
+
+The screenshots are rendered from the extension's own chat view with sample content.
+
+## Requirements
+
+- VS Code 1.101 or later, in a trusted folder.
+- [OpenCode v2](https://opencode.ai/docs) installed where VS Code runs, with at least one provider set up. OpenCode 1.x is not supported.
+
+## Install
+
+Ignition is not on the Marketplace yet. Build or download the `.vsix`, then:
+
+```bash
+code --install-extension ignition-opencode-0.1.0.vsix
+```
+
+Or in VS Code: **Extensions** → **...** → **Install from VSIX...**. Reload the window, open a folder, and select the flame icon in the activity bar.
+
+## How the model is chosen
+
+For a new chat, the first of these that applies:
+
+1. The model you picked in this chat.
+2. The model pinned to the selected agent.
+3. The model you last picked (only for agents with no pinned model).
+4. OpenCode's default model.
+
+In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never fills it in differently from what you saw. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
+
+Router models (for example an OpenRouter "auto" or "free" route) choose the upstream model on the provider's side. OpenCode records the router, so that is all Ignition can show.
+
+## Privacy & Data
+
+- **No telemetry.** Ignition sends nothing to its authors.
+- **It talks only to the OpenCode service on your machine.** OpenCode then contacts whichever model providers you configured.
+- **No credentials.** Ignition reads no API keys or sign-in files and provides no sign-in of its own. Use `opencode auth` for that.
+- **No conversation storage.** Chats live in OpenCode. Ignition stores only your favorites, last agent and model choices, and reasoning variants in VS Code's extension state.
+- **The chat view is sandboxed.** It never sees the service address or password, runs no remote scripts, loads no remote images, and shows raw HTML from a model as text.
+- The **Ignition** output channel logs model ids, agent names, session ids and error messages, not prompts or replies.
+
+### What Ignition reads and contacts
+
+- Runs: `opencode serve --service`, only when the background service is not already running.
+- Reads: OpenCode's service registration file, through the official client, to find the local service.
+- Contacts: that local service over HTTP.
+
+Running an agent can read, change and execute things in your folder. OpenCode's permission settings decide what needs your approval.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `Ignition: New Chat` | Open a new chat tab. |
+| `Ignition: Focus Chat` | Return to the last chat tab. |
+| `Ignition: Add Selection to Chat` | Attach the selected text. Also in the editor context menu. |
+| `Ignition: Add File to Chat` | Attach a file. Also in the Explorer context menu. |
+| `Ignition: Stop Response` | Stop the running response. |
+| `Ignition: Copy Last Response as Markdown` | Copy the latest answer. |
+| `Ignition: Refresh Chats` | Reload the chat list. |
+| `Ignition: Reconnect` | Reconnect to OpenCode. |
+| `Ignition: Show Log` | Open the output channel. |
+| `Ignition: Copy Diagnostics` | Copy a report that is safe to share. |
+
+No keyboard shortcuts are bound by default. In the message box, `Enter` sends, `Shift+Enter` adds a line, `@` adds a file and `Escape` stops.
+
+## Settings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `ignition.opencodePath` | empty | Full path to the OpenCode v2 executable, if it is not found on `PATH`. |
+
+## Current Limitations
+
+- OpenCode's v2 API is still marked experimental. Ignition is built and tested against 2.6.4; a later OpenCode release may need an Ignition update.
+- One workspace folder: the first one in a multi-root workspace.
+- The chat list shows the 100 most recent chats for the folder.
+- No fork, revert, diff review, slash commands, context or cost meter, provider or MCP setup screens. Use the OpenCode terminal app for those.
+- Attachments are limited to 8 MB when pasted or dropped. Dragging from the VS Code Explorer is not supported; use **Add File to Chat**.
+- Developed and tested on Windows. CI builds and runs unit tests on Windows and Linux; macOS is untested.
+
+## Development
+
+```bash
+npm ci
+npm run compile
+npm run test:unit
+```
+
+Run the live tests against your installed OpenCode (uses your configured models in a throwaway folder):
+
+```bash
+npm run test:live
+```
+
+Package a VSIX:
+
+```bash
+npm run package
+```
+
+Press `F5` in VS Code to run the extension. See [docs/development.md](docs/development.md) for the layout and the release workflow.
+
+## Marketplace
+
+Marketplace publish is manual. Run `npm run package` and upload the generated `.vsix` to the VS Code Marketplace publisher dashboard.
+
+## Support
+
+Ignition for OpenCode is free and open source. If it's useful to you, you can support its development on [Patreon](https://www.patreon.com/TheKrush) or leave a one-time tip on [Ko-fi](https://ko-fi.com/thekrush).
+
+## License
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+This project is licensed under the [MIT License](https://opensource.org/licenses/MIT).
+
+For the complete license text, see the [LICENSE](LICENSE) file in this repository. Bundled third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Ignition is not affiliated with or endorsed by OpenCode or Microsoft.
