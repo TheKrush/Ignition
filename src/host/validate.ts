@@ -21,6 +21,9 @@ const NO_FIELDS = new Set([
   'loadEarlier',
   'refreshChat',
   'startNewChat',
+  'checkSubmission',
+  'resendSubmission',
+  'discardSubmission',
 ]);
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

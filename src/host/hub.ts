@@ -280,16 +280,22 @@ export class Hub {
       for (const { sessionID } of [...this.permissions, ...this.forms]) {
         let id: string | undefined = sessionID;
         while (id && id.startsWith('ses') && !this.parents.has(id)) {
-          const info: { parentID?: string } = await client.session.get({ sessionID: id });
-          this.parents.set(id, info.parentID);
-          id = info.parentID;
+          try {
+            const info: { parentID?: string } = await client.session.get({ sessionID: id });
+            this.parents.set(id, info.parentID);
+            id = info.parentID;
+          } catch (error) {
+            // One chat that cannot be read must not hide every other request.
+            this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`);
+            break;
+          }
         }
       }
       for (const request of [...this.permissions, ...this.forms]) {
         if (this.announced.has(request.id)) continue;
         this.announced.add(request.id);
         const root = this.rootOf(request.sessionID);
-        if (![...this.chats].some((chat) => chat.sessionID === root)) this.onUnattended(root);
+        if (![...this.chats].some((chat) => chat.shows(root))) this.onUnattended(root);
       }
       this.postAll();
       this.sessionsChanged();

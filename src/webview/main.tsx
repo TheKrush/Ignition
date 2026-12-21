@@ -55,6 +55,9 @@ function Blocked({ state }: { state: ViewState }) {
           <button onClick={() => post({ type: 'refreshChat' })}>{blocked.kind === 'loadError' ? 'Retry' : 'Refresh'}</button>
         )}
         {blocked.actions.includes('newChat') && <button onClick={() => post({ type: 'startNewChat' })}>Start a new chat</button>}
+        {blocked.actions.includes('check') && <button onClick={() => post({ type: 'checkSubmission' })}>Check status</button>}
+        {blocked.actions.includes('resend') && <button onClick={() => post({ type: 'resendSubmission' })}>Send again</button>}
+        {blocked.actions.includes('discard') && <button onClick={() => post({ type: 'discardSubmission' })}>Put it back</button>}
       </span>
     </div>
   );
@@ -92,7 +95,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
   }, []);
 
   const send = () => {
-    if (!ready || (!text.trim() && !attachments.length)) return;
+    if (!ready || state.blocked || (!text.trim() && !attachments.length)) return;
     post({ type: 'send', text });
     setText('');
   };
@@ -277,7 +280,10 @@ function App() {
         ))}
         {state.queued.map((entry) => (
           <div class="queued" key={entry.id}>
-            <span>Queued: {entry.text}</span>
+            <span>
+              {entry.delivery === 'steer' ? 'Joining this turn: ' : 'Queued: '}
+              {entry.text}
+            </span>
             <button aria-label="Remove queued message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
               ×
             </button>

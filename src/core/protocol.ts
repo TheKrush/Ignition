@@ -53,9 +53,9 @@ export type ItemView = Item & { route?: RouteView };
 
 /** Why this chat cannot be used right now, and what the user can do about it. */
 export interface BlockedView {
-  kind: 'revert' | 'foreign' | 'loadError';
+  kind: 'revert' | 'foreign' | 'loadError' | 'unconfirmed';
   message: string;
-  actions: ('refresh' | 'newChat')[];
+  actions: ('refresh' | 'newChat' | 'check' | 'resend' | 'discard')[];
 }
 
 export interface ViewState {
@@ -71,7 +71,7 @@ export interface ViewState {
     hasVariants: boolean;
     warnings: string[];
   };
-  queued: { id: string; text: string }[];
+  queued: { id: string; text: string; delivery?: 'steer' | 'queue' }[];
   attachments: { id: string; name: string }[];
   permissions: PermissionView[];
   forms: FormView[];
@@ -108,6 +108,10 @@ export type WebviewMessage =
   | { type: 'loadEarlier' }
   | { type: 'refreshChat' }
   | { type: 'startNewChat' }
+  /** For a message whose delivery could not be confirmed. */
+  | { type: 'checkSubmission' }
+  | { type: 'resendSubmission' }
+  | { type: 'discardSubmission' }
   | { type: 'copy'; text: string }
   | { type: 'copyResponse'; itemID: string }
   | { type: 'insert'; text: string }

@@ -49,7 +49,7 @@ export function fakeClient(
       },
       prompt: async (input: any) => {
         calls.push({ method: 'session.prompt', input });
-        if (options.promptError) throw new Error('rejected');
+        if (options.promptError) throw Object.assign(new Error('rejected'), { _tag: 'InvalidRequestError' });
         return { id: 'msg_1' };
       },
       switchModel: record('session.switchModel', undefined),
@@ -60,6 +60,13 @@ export function fakeClient(
         return { id: 'ses_1', title: 'Chat', agent: 'plan', model: qwen, location: { directory: '/work' }, ...options.info };
       },
       list: record('session.list', data([])),
+      interrupt: record('session.interrupt', { interrupted: true }),
+      message: {
+        get: async (input: any) => {
+          calls.push({ method: 'session.message.get', input });
+          throw Object.assign(new Error('no such message'), { _tag: 'MessageNotFoundError' });
+        },
+      },
       inbox: { list: record('session.inbox.list', []) },
       form: { reply: record('session.form.reply', undefined), cancel: record('session.form.cancel', undefined) },
     },
