@@ -5,6 +5,7 @@ import type { Catalog, ModelRef } from '../core/models';
 import type { FormView, PermissionView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
 import type { Client, ServerEvent } from './connection';
+import { within } from './deadline';
 import type { Ui } from './ui';
 
 export interface SessionSummary {
@@ -69,6 +70,11 @@ export class Hub {
   catalogFailed = false;
   /** False from a lost connection until the catalog has been read again, so nothing old is sent on. */
   catalogFresh = false;
+  /** OpenCode never reported the folder as loaded, so the list may be incomplete. */
+  catalogUnsettled = false;
+  /** Runs that started or ended while the running set was being read, which the answer may predate. */
+  private activity?: Map<string, boolean>;
+  private disposed = false;
   private requestsLoad = 0;
 
   constructor(
@@ -133,16 +139,25 @@ export class Hub {
     this.catalogFresh = false;
     // Open chats come back without waiting for the folder to finish loading.
     const restore = async () => {
-      const active = await client.session.active();
+      const activity = (this.activity = new Map<string, boolean>());
+      // Chats and pending requests are restored even when what is running cannot be read.
+      const active = await client.session.active(within()).catch((error) => {
+        this.ui.log(`could not read running chats: ${errorText(error)}`);
+        return undefined;
+      });
       // A newer connection has taken over; this one's answers are out of date.
       if (client !== this.client) return;
-      this.active.clear();
-      Object.keys(active).forEach((id) => this.active.add(id));
+      if (active) {
+        this.active.clear();
+        Object.keys(active).forEach((id) => this.active.add(id));
+        activity.forEach((running, id) => (running ? this.active.add(id) : this.active.delete(id)));
+      }
+      this.activity = undefined;
       // One `active` answer serves every tab, and only a few tabs load at a time.
       await inBatches([...this.chats], RELOADS_AT_ONCE, async (chat) => {
         if (client !== this.client) return;
         // Events since the read have kept `this.active` current; an old snapshot could undo them.
-        await chat.reload(Object.fromEntries([...this.active].map((id) => [id, {}])));
+        await chat.reload(active && Object.fromEntries([...this.active].map((id) => [id, {}])));
       });
       await this.refreshRequests();
     };
@@ -157,7 +172,6 @@ export class Hub {
   }
 
   async loadCatalog(): Promise<void> {
-    this.catalogFailed = false;
     const load = this.catalogLoad + 1;
     try {
       await this.fetchCatalog();
@@ -165,9 +179,10 @@ export class Hub {
       // A load that a newer one has replaced says nothing about the present.
       if (load !== this.catalogLoad) return;
       this.catalogFailed = true;
+      // What is on screen may no longer be true, so it stops authorising sends until a read succeeds.
+      this.catalogFresh = false;
       this.postAll();
-      // Until the catalog has been read on this connection nothing can be sent, so keep trying.
-      if (!this.catalogFresh && this.client) this.reloadCatalogSoon(CATALOG_RETRY_MS);
+      if (this.client) this.reloadCatalogSoon(CATALOG_RETRY_MS);
       throw error;
     }
   }
@@ -178,19 +193,22 @@ export class Hub {
     const load = ++this.catalogLoad;
     const fetch = () =>
       Promise.all([
-        client.model.list(this.location()),
-        client.provider.list(this.location()),
-        client.agent.list(this.location()),
-        client.model.default(this.location()),
+        client.model.list(this.location(), within()),
+        client.provider.list(this.location(), within()),
+        client.agent.list(this.location(), within()),
+        client.model.default(this.location(), within()),
       ]);
+    let unsettled = false;
     for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
       // Asked before the catalog, so a "loaded" answer is never older than what is read next.
-      const plugins = await client.plugin.list(this.location());
+      const plugins = await client.plugin.list(this.location(), within());
       // A newer load has started, or the connection dropped; either way this one is done.
       if (load !== this.catalogLoad || client !== this.client) return;
       if (plugins.data.length) break;
-      if (attempt === LOAD_ATTEMPTS) this.ui.log('OpenCode did not report this folder as loaded; using what it has.');
-      else await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
+      if (attempt === LOAD_ATTEMPTS) {
+        unsettled = true;
+        this.ui.log('OpenCode did not report this folder as loaded; using what it has.');
+      } else await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
     }
     const response = await fetch();
     if (load !== this.catalogLoad) return;
@@ -220,6 +238,8 @@ export class Hub {
         : undefined,
     };
     this.catalogFresh = client === this.client;
+    this.catalogFailed = false;
+    this.catalogUnsettled = unsettled;
     // Replies already on screen are labelled from the catalog.
     this.chats.forEach((chat) => chat.postTranscript());
   }
@@ -228,12 +248,10 @@ export class Hub {
 
   async sessions(): Promise<SessionSummary[]> {
     if (!this.client) return [];
-    const response = await this.client.session.list({
-      directory: this.directory,
-      parentID: null,
-      order: 'desc',
-      limit: 100,
-    });
+    const response = await this.client.session.list(
+      { directory: this.directory, parentID: null, order: 'desc', limit: 100 },
+      within(),
+    );
     const waiting = [...this.permissions, ...this.forms].map((request) => request.sessionID);
     return response.data
       .filter((session: any) => !session.time.archived)
@@ -249,7 +267,7 @@ export class Hub {
   async renameSession(id: string, current: string): Promise<void> {
     const title = (await this.ui.input('Rename chat', current))?.trim();
     if (!title || !this.client) return;
-    await this.client.session.update({ sessionID: id, title });
+    await this.client.session.update({ sessionID: id, title }, within());
     this.sessionsChanged();
   }
 
@@ -258,7 +276,7 @@ export class Hub {
     if (!(await this.ui.confirm(`Delete "${title}"? This cannot be undone.`, 'Delete'))) return false;
     this.deleting.add(id);
     try {
-      await this.client.session.remove({ sessionID: id });
+      await this.client.session.remove({ sessionID: id }, within());
     } finally {
       this.deleting.delete(id);
     }
@@ -291,8 +309,8 @@ export class Hub {
     const load = ++this.requestsLoad;
     try {
       const [permissions, forms] = await Promise.all([
-        client.permission.request.list(this.location()),
-        client.form.list(this.location()),
+        client.permission.request.list(this.location(), within()),
+        client.form.list(this.location(), within()),
       ]);
       // A later read or a new connection has the newer answer.
       if (load !== this.requestsLoad || client !== this.client) return;
@@ -314,7 +332,7 @@ export class Hub {
         let id: string | undefined = sessionID;
         while (id && id.startsWith('ses') && !this.parents.has(id)) {
           try {
-            const info: { parentID?: string } = await client.session.get({ sessionID: id });
+            const info: { parentID?: string } = await client.session.get({ sessionID: id }, within());
             this.parents.set(id, info.parentID);
             id = info.parentID;
           } catch (error) {
@@ -361,9 +379,11 @@ export class Hub {
       this.sessionsChanged();
     } else if (type === 'session.execution.started') {
       this.active.add(data.sessionID);
+      this.activity?.set(data.sessionID, true);
       this.sessionsChanged();
     } else if (/^session\.(execution\.(succeeded|failed|interrupted)|deleted)$/.test(type)) {
       this.active.delete(data.sessionID);
+      this.activity?.set(data.sessionID, false);
       this.sessionsChanged();
     } else if (type === 'session.renamed') {
       this.sessionsChanged();
@@ -373,6 +393,7 @@ export class Hub {
 
   private reloadCatalogSoon(delay = 500): void {
     clearTimeout(this.catalogTimer);
+    if (this.disposed) return;
     this.catalogTimer = setTimeout(() => {
       void this.loadCatalog()
         .then(() => this.postAll())
@@ -391,6 +412,7 @@ export class Hub {
   }
 
   dispose(): void {
+    this.disposed = true;
     clearTimeout(this.requestTimer);
     clearTimeout(this.catalogTimer);
     clearTimeout(this.listTimer);

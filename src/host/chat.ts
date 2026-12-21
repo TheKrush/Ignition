@@ -25,15 +25,14 @@ import {
 } from '../core/protocol';
 import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
+import { answerError } from '../core/form';
+import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, within } from './deadline';
 import { errorText, KEY, type Hub } from './hub';
 import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
 
 const PAGE = 100;
 /** OpenCode answers a prompt once the message is queued; a first one may wait for the folder to load. */
-const PROMPT_TIMEOUT_MS = 60_000;
-const READ_TIMEOUT_MS = 15_000;
-const within = (ms: number) => ({ signal: AbortSignal.timeout(ms) });
 const FLUSH_MS = 50;
 
 export type Post = (message: HostMessage) => void;
@@ -80,6 +79,8 @@ export class Chat {
   private changedElsewhere?: string;
   /** A revert staged in another OpenCode client; sending would make it final. */
   private revert?: unknown;
+  /** Counts revert events, so an older read cannot clear what an event just reported. */
+  private revertEvents = 0;
   /** The chat this tab belongs to when it could not be opened, so it is never silently replaced. */
   private failedID?: string;
   private problem?: BlockedView;
@@ -182,6 +183,11 @@ export class Chat {
       this.hub.catalogFailed && !this.hub.catalog
         ? ['Could not load models. Run "Ignition: Reconnect".']
         : [...(selection?.warnings ?? [])];
+    if (this.hub.catalogFailed && this.hub.catalog) {
+      warnings.push('Could not refresh the model list, so what is shown may be out of date.');
+    } else if (this.hub.catalogUnsettled) {
+      warnings.push('OpenCode had not finished loading this folder. Check the model before sending.');
+    }
     if (this.changedElsewhere) warnings.push(this.changedElsewhere);
     if (this.busy && this.running?.model && this.submitted?.model && !sameRef(this.running.model, this.submitted.model)) {
       warnings.push(
@@ -195,7 +201,7 @@ export class Chat {
       sessionID: this.sessionID,
       busy: this.busy,
       selection: {
-        agent: selection?.agent?.name,
+        agent: this.shownAgent(selection),
         model: catalog
           ? ref && modelLabel(catalog, ref)
           : this.hub.connection.status !== 'ready'
@@ -216,6 +222,12 @@ export class Chat {
       hasEarlier: !!this.earlier,
       blocked: this.blocked(),
     };
+  }
+
+  private shownAgent(selection: Selection | undefined): string | undefined {
+    const running = this.busy ? (this.running?.agent ?? this.session?.agent) : undefined;
+    if (!running) return selection?.agent?.name;
+    return this.hub.catalog?.agents.find((agent) => agent.id === running)?.name ?? running;
   }
 
   postState(): void {
@@ -352,7 +364,7 @@ export class Chat {
       for (let attempt = 1; ; attempt++) {
         const revision = this.revision;
         // Ownership is checked before any message is read, so another folder's chat is never loaded.
-        const info = await client.session.get({ sessionID: id });
+        const info = await client.session.get({ sessionID: id }, within());
         if (generation !== this.generation) return;
         if (!this.hub.owns(info.location?.directory)) {
           this.blockSession(
@@ -363,9 +375,10 @@ export class Chat {
           return;
         }
         const [page, inbox, active] = await Promise.all([
-          client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }),
-          client.session.inbox.list({ sessionID: id }),
-          known && attempt === 1 ? known : client.session.active(),
+          client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }, within()),
+          client.session.inbox.list({ sessionID: id }, within()),
+          // The transcript is shown even when what is running cannot be read.
+          known && attempt === 1 ? known : client.session.active(within()).catch(() => undefined),
         ]);
         snapshot = [info, page, inbox, active] as const;
         if (generation !== this.generation) return;
@@ -383,7 +396,7 @@ export class Chat {
       this.problem = undefined;
       this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
-      this.busy = id in active;
+      this.busy = active ? id in active : this.hub.active.has(id);
       if (!this.busy) this.running = undefined;
       this.queued = new Map(
         (inbox as any[])
@@ -414,7 +427,10 @@ export class Chat {
   private async loadEarlier(): Promise<void> {
     if (!this.hub.client || !this.session || !this.earlier) return;
     const generation = this.generation;
-    const page = await this.hub.client.message.list({ sessionID: this.session.id, limit: PAGE, cursor: this.earlier });
+    const page = await this.hub.client.message.list(
+      { sessionID: this.session.id, limit: PAGE, cursor: this.earlier },
+      within(),
+    );
     if (generation !== this.generation) return;
     this.earlier = page.data.length === PAGE ? (page.cursor.next ?? undefined) : undefined;
     this.transcript.prepend([...page.data].reverse());
@@ -593,6 +609,11 @@ export class Chat {
       );
       return;
     }
+    if (!queueing && selection.unavailableAgent) {
+      restore();
+      this.error(`${selection.warnings.join(' ')} Your message was not sent.`);
+      return;
+    }
     const attachments = [...this.attachments];
     const epoch = this.epoch;
     // Nothing more is sent once this tab no longer belongs to the chat the message was written for.
@@ -608,7 +629,8 @@ export class Chat {
       let session = this.session;
       if (session) {
         // The chat may have changed in another client since it was last read.
-        const info = await client.session.get({ sessionID: session.id });
+        const reverts = this.revertEvents;
+        const info = await client.session.get({ sessionID: session.id }, within());
         if (moved()) return;
         if (!this.hub.owns(info.location?.directory)) {
           this.blockSession(
@@ -626,7 +648,7 @@ export class Chat {
           this.error(`${this.blocked()!.message} Your message was not sent.`);
           return;
         }
-        this.revert = undefined;
+        if (reverts === this.revertEvents) this.revert = undefined;
         if (!queueing) {
           session.agent = info.agent;
           session.model = info.model;
@@ -643,12 +665,10 @@ export class Chat {
       if (!session) {
         // The same id is used until the create succeeds, so a retry finds the chat instead of adding one.
         this.nextSessionID ??= newSessionID();
-        const created = await client.session.create({
-          id: this.nextSessionID,
-          ...(agent ? { agent } : {}),
-          model,
-          ...this.hub.location(),
-        });
+        const created = await client.session.create(
+          { id: this.nextSessionID, ...(agent ? { agent } : {}), model, ...this.hub.location() },
+          within(),
+        );
         if (moved()) return;
         this.nextSessionID = undefined;
         // An id that already existed returns that chat as it is, wherever it lives.
@@ -658,6 +678,8 @@ export class Chat {
           this.error('The new chat was created in another folder. Your message was not sent.');
           return;
         }
+        // A chat found under an id used before may have had a revert staged since.
+        if (created.revert) this.revert = created.revert;
         session = { id: created.id, title: created.title, agent: created.agent ?? agent, model: created.model ?? model };
         this.session = session;
         this.generation++;
@@ -666,12 +688,12 @@ export class Chat {
       }
       if (!queueing) {
         if (agent && agent !== session.agent) {
-          await client.session.switchAgent({ sessionID: session.id, agent });
+          await client.session.switchAgent({ sessionID: session.id, agent }, within());
           session.agent = agent;
           if (moved()) return;
         }
         if (!sameRef(model, session.model)) {
-          await client.session.switchModel({ sessionID: session.id, model });
+          await client.session.switchModel({ sessionID: session.id, model }, within());
           session.model = model;
           if (moved()) return;
         }
@@ -729,7 +751,7 @@ export class Chat {
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
     try {
-      const result = await this.hub.client.session.interrupt({ sessionID: id });
+      const result = await this.hub.client.session.interrupt({ sessionID: id }, within());
       if (result?.interrupted === false) {
         // Nothing was running where the request landed: show what OpenCode says now.
         this.hub.ui.notify('OpenCode reports nothing was running for this chat.');
@@ -823,7 +845,7 @@ export class Chat {
       const info = await client.session.get({ sessionID: pending.sessionID }, within(READ_TIMEOUT_MS));
       const active = await client.session.active(within(READ_TIMEOUT_MS));
       if (this.unconfirmed !== pending) return;
-      if (!this.hub.owns(info.location?.directory) || info.revert) {
+      if (!this.hub.owns(info.location?.directory) || info.revert || this.revert) {
         refuse('This chat changed and cannot take the message as it was. Put it back and check the chat.');
       } else if (!pending.queue && pending.sessionID in active) {
         refuse('A response is running in this chat. Send the message again when it has finished.');
@@ -938,12 +960,15 @@ export class Chat {
         void this.open(session.id);
         return;
       case 'session.revert.staged':
+        this.revertEvents++;
         this.revert = data.revert ?? true;
         break;
       case 'session.revert.cleared':
+        this.revertEvents++;
         this.revert = undefined;
         break;
       case 'session.revert.committed':
+        this.revertEvents++;
         this.revert = undefined;
         void this.open(session.id);
         break;
@@ -1028,7 +1053,7 @@ export class Chat {
       // A refused answer must re-enable its card, or it stays greyed out.
       const formID = (raw as { formID?: unknown } | null)?.formID;
       if (typed?.type === 'formReply' && typeof formID === 'string') {
-        this.error('That answer is too long to send.', formID);
+        this.error('That answer could not be sent.', formID);
       }
       return;
     }
@@ -1072,11 +1097,13 @@ export class Chat {
       case 'removeAttachment':
         this.attachments = this.attachments.filter((entry) => entry.id !== message.id);
         return this.postState();
-      case 'removeQueued':
-        if (!client || !this.session) return;
-        await client.session.inbox.cancel({ sessionID: this.session.id, inboxID: message.id });
-        this.queued.delete(message.id);
-        return this.postState();
+      case 'removeQueued': {
+        const session = this.session;
+        if (!client || !session || !this.queued.has(message.id)) return;
+        await client.session.inbox.cancel({ sessionID: session.id, inboxID: message.id }, within());
+        // Cancelling a message already delivered does nothing, so what is left is read back.
+        return this.sessionID === session.id ? this.open(session.id) : undefined;
+      }
       case 'loadEarlier':
         return this.loadEarlier();
       case 'refreshChat': {
@@ -1105,20 +1132,39 @@ export class Chat {
       // Replies are accepted only for requests this tab is showing, and go to the session
       // OpenCode listed them under, never to one named by the webview.
       case 'permissionReply': {
-        const request = this.state().permissions.find((entry) => entry.id === message.requestID);
+        const shown = () => this.state().permissions.find((entry) => entry.id === message.requestID);
+        const request = shown();
         if (!request || !['once', 'always', 'reject'].includes(message.decision)) return;
+        if (message.decision === 'always') {
+          // Saved rules outlive this request, so they are only offered when known and are confirmed.
+          if (!request.save?.length) {
+            return this.error('OpenCode did not say what "Always allow" would save, so it was not sent.', request.id);
+          }
+          const agreed = await ui.confirm(
+            `Always allow "${request.action}"? OpenCode will save: ${request.save.join(', ')}. It will stop asking for matching requests.`,
+            'Always allow',
+          );
+          if (!agreed) return this.error('Nothing was saved or sent.', request.id);
+          if (!shown()) return;
+        }
         return this.answer(request.id, async (live) => {
-          await live.permission.reply({ sessionID: request.sessionID, requestID: request.id, decision: message.decision });
+          await live.permission.reply(
+            { sessionID: request.sessionID, requestID: request.id, decision: message.decision },
+            within(),
+          );
         });
       }
       case 'formReply':
       case 'formCancel': {
         const form = this.state().forms.find((entry) => entry.id === message.formID);
         if (!form) return;
+        const problem = message.type === 'formReply' ? answerError(form.fields, message.answer) : undefined;
+        if (problem) return this.error(problem, form.id);
         return this.answer(form.id, async (live) => {
           const target = { sessionID: form.sessionID, formID: form.id };
-          if (message.type === 'formReply') await live.session.form.reply({ ...target, answer: message.answer });
-          else await live.session.form.cancel(target);
+          if (message.type === 'formReply') {
+            await live.session.form.reply({ ...target, answer: message.answer }, within());
+          } else await live.session.form.cancel(target, within());
         });
       }
       case 'retry':

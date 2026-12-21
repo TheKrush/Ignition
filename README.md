@@ -4,7 +4,7 @@
 
 # Ignition for OpenCode
 
-An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Visual Studio Code. What the model picker shows is what gets sent.
+An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Visual Studio Code. Ignition sends the model its picker shows, and every reply records the model that ran.
 
 **PromptFuel** — Know how much fuel you have.  
 **Ignition** — Put that fuel to work.
@@ -12,12 +12,12 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 ## Features
 
 - **Chats in editor tabs, history in the sidebar** — every conversation is its own tab. The Ignition sidebar lists the chats for the current folder, with rename and delete.
-- **Truthful model selection** — the picker shows the model that will run and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
+- **Truthful model selection** — the picker shows the model Ignition will send and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
 - **Agents, models and reasoning variants** — searchable pickers, favorites, and remembered choices. Aliases show the upstream model behind them.
 - **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and **Copy response** to take a whole answer as Markdown.
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
 - **Tool activity** — every tool call is an expandable row with its input and output.
-- **Permissions and questions** — answer them in the chat: allow once, always allow or reject.
+- **Permissions and questions** — answer them in the chat: allow once or reject, or always allow after confirming what OpenCode will save.
 - **Stop and queue** — stop a response, or send a follow-up while it is still running.
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
 - **Native look** — follows your VS Code theme.
@@ -58,7 +58,7 @@ For a new chat, the first of these that applies:
 3. The model you last picked (only for agents with no pinned model).
 4. OpenCode's default model.
 
-In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never fills it in differently from what you saw. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
+In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never has to fill it in. The model belongs to the chat rather than to one message, so another OpenCode client can change it between your send and the reply; the reply shows what ran, and a difference is flagged. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
 
 A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up queued during a response is not held back this way: it runs with whatever the chat is using.
 
@@ -81,7 +81,7 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 
 ### What Ignition reads and contacts
 
-- Runs: `opencode serve --service`, only when the background service is not already running. Ignition first looks for a healthy service and uses it. If it has to ask OpenCode's client to start one while a registered service is not answering, the client treats that service as dead, ends it and starts another. Once connected, Ignition waits while the service is slow and asks for a start only after connections are refused or the credentials no longer work. It will not end a hung service itself: if one stays unresponsive, restart OpenCode.
+- Runs: `opencode serve --service`, only when the background service is not already running. Ignition first looks for a healthy service and uses it. If it has to ask OpenCode's client to start one while a registered service is not answering, the client treats that service as dead, ends it and starts another. That risk is at a window's first connection. Once connected, Ignition waits while the service is slow, and asks OpenCode's client to start one only after two connections in a row are refused or rejected. A connected service that merely hangs is left running: restart OpenCode in that case.
 - Reads: OpenCode's service registration file, through the official client, to find the local service.
 - Contacts: that local service over HTTP.
 - Reads and writes: files in the first workspace folder only, when you attach, insert or open them. **File or image from disk** is the way to attach something from elsewhere.

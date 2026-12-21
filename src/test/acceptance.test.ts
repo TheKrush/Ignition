@@ -1,0 +1,257 @@
+// Requirements found unmet by the P0 acceptance audit and the reviews of the fixes.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { redactSecrets, safeErrorText } from '../core/errors';
+import { answerError } from '../core/form';
+import { fromMessage } from '../core/transcript';
+import { fakeClient, readyHub } from './fakes';
+
+const QWEN = { providerID: 'lmstudio', id: 'qwen' };
+const named = (calls: { method: string; input: any }[], method: string) =>
+  calls.filter((call) => call.method === method).map((call) => call.input);
+const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+const errors = (posted: any[]) => posted.filter((message) => message.type === 'error').map((message) => message.text);
+const warnings = (chat: { state(): { selection: { warnings: string[] } } }) => chat.state().selection.warnings.join(' ');
+const revert = { messageID: 'msg_1' };
+
+// --- redaction ------------------------------------------------------------------------
+
+test('secrets written with spaces, flags, headers or escaped JSON are removed', () => {
+  const samples: [string, string][] = [
+    ['curl failed: --token abcXYZ', 'abcXYZ'],
+    ['spawn opencode --password letmein failed', 'letmein'],
+    ['password hunter2 rejected', 'hunter2'],
+    ['Invalid token abc123def456', 'abc123def456'],
+    ['Authorization: Token s3cr3tvalue', 's3cr3tvalue'],
+    ['authorization: basic dXNlcjpwdw==', 'dXNlcjpwdw'],
+    ['body {\\"password\\":\\"hunter5\\"}', 'hunter5'],
+    ['Invalid API key: abcd1234', 'abcd1234'],
+    ['Incorrect key=zzz999', 'zzz999'],
+    ['Cookie: a=1; sid=deadbeef', 'deadbeef'],
+    ['password=ab,cdEF;gh', 'cdEF'],
+    ["cannot open C:\\Users\\O'Brien\\a.txt", 'Brien'],
+    ['cannot open C:\\Users\\Jane Doe', 'Doe'],
+    ['cannot open /c/Users/someone/a.txt', 'someone'],
+  ];
+  for (const [line, secret] of samples) {
+    const text = safeErrorText(new Error(line));
+    assert.ok(!text.includes(secret), `${line} -> ${text}`);
+  }
+});
+
+test('ordinary messages keep their words', () => {
+  for (const line of ['The token expired', 'Unrecognized key "modle"', 'max_tokens: 4096 is too large']) {
+    assert.equal(safeErrorText(new Error(line)), line);
+  }
+});
+
+test('a very long error is handled quickly', () => {
+  const start = Date.now();
+  safeErrorText(new Error(`x ${'A'.repeat(200_000)}`));
+  redactSecrets('A'.repeat(200_000));
+  assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
+});
+
+test('a provider error in the transcript does not show a credential', () => {
+  const item = fromMessage({
+    type: 'assistant',
+    id: 'a1',
+    agent: 'plan',
+    model: QWEN,
+    time: { created: 1, completed: 2 },
+    content: [],
+    error: { message: 'Request failed with Authorization: Bearer abc.def and password=hunter2\nsee the log' },
+  } as never) as { error: string };
+  assert.ok(!item.error.includes('abc.def') && !item.error.includes('hunter2'), item.error);
+  assert.match(item.error, /see the log/, 'the rest of the error is kept');
+});
+
+// --- reverts --------------------------------------------------------------------------
+
+test('a revert reported while the chat is being read is not cleared by the older answer', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  await chat.open('ses_1');
+  const get = client.session.get;
+  client.session.get = async (input: unknown) => {
+    const older = await get(input);
+    chat.onEvent('session.revert.staged', { sessionID: 'ses_1', revert });
+    return older;
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.equal(chat.state().blocked?.kind, 'revert');
+  hub.dispose();
+});
+
+test('a revert staged while the model is being switched stops the send', async () => {
+  const { hub, chat, client, calls } = await readyHub({}, ['opencode/mimo']);
+  await chat.open('ses_1');
+  await chat.pickModel();
+  client.session.switchModel = async () => chat.onEvent('session.revert.staged', { sessionID: 'ses_1', revert });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('a new chat that turns out to carry a revert is not sent to', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  client.session.create = async () => ({ id: 'ses_1', model: QWEN, agent: 'plan', revert, location: { directory: '/work' } });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.equal(chat.state().blocked?.kind, 'revert');
+  hub.dispose();
+});
+
+// --- truthful state -------------------------------------------------------------------
+
+test('the running agent is shown while a response runs', async () => {
+  const { hub, chat, client } = await readyHub();
+  client.session.active = async () => ({ ses_1: {} });
+  await chat.open('ses_1');
+  assert.equal(chat.state().selection.agent, 'plan');
+  chat.onEvent('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'a1', agent: 'free', model: QWEN });
+  assert.equal(chat.state().selection.agent, 'free');
+  hub.dispose();
+});
+
+test('a model list that could not be refreshed is marked stale and stops authorising sends', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  await chat.open('ses_1');
+  client.model.list = async () => {
+    throw new Error('provider down');
+  };
+  await assert.rejects(hub.loadCatalog());
+  assert.match(warnings(chat), /out of date/);
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('a picked agent that disappears blocks the send instead of using another', async () => {
+  const { hub, chat, calls, posted } = await readyHub({}, ['free']);
+  const tab = hub.createChat((message) => posted.push(message));
+  await tab.pickAgent();
+  hub.catalog = { ...hub.catalog!, agents: hub.catalog!.agents.filter((agent) => agent.id !== 'free') };
+  await tab.send('hello');
+  assert.equal(named(calls, 'session.create').length, 0);
+  assert.match(errors(posted).join(' '), /Agent free is not available/);
+  hub.dispose();
+});
+
+// --- recovery -------------------------------------------------------------------------
+
+test('chats and pending requests come back when the running set cannot be read', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const { hub, chat } = await readyHub();
+  await chat.open('ses_1');
+  const next = fakeClient({ permissions: [request] });
+  next.client.session.active = async () => {
+    throw new Error('busy');
+  };
+  hub.onStatus('connecting');
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(next.client);
+  assert.equal(named(next.calls, 'message.list').length, 1, 'the transcript was read');
+  assert.equal(chat.state().permissions.length, 1);
+  assert.equal(chat.state().blocked, undefined);
+  hub.dispose();
+});
+
+test('a turn that ends while the running set is being read is not marked running again', async () => {
+  const { hub, chat } = await readyHub();
+  await chat.open('ses_1');
+  const next = fakeClient();
+  next.client.session.active = async () => {
+    hub.onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } });
+    return { ses_1: {} };
+  };
+  hub.onStatus('connecting');
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(next.client);
+  await settle();
+  assert.equal(chat.state().busy, false);
+  hub.dispose();
+});
+
+test('every read and change sent to OpenCode carries a deadline', async () => {
+  const { hub, chat, client } = await readyHub();
+  const missing: string[] = [];
+  for (const method of ['get', 'create', 'interrupt'] as const) {
+    const original = client.session[method];
+    client.session[method] = async (input: unknown, options?: { signal?: AbortSignal }) => {
+      if (!options?.signal) missing.push(method);
+      return original(input);
+    };
+  }
+  await chat.send('hello');
+  await chat.open('ses_1');
+  await chat.stop();
+  assert.deepEqual(missing, []);
+  hub.dispose();
+});
+
+// --- queued messages and requests -----------------------------------------------------
+
+test('a queued message is only removed once OpenCode no longer lists it', async () => {
+  const { hub, chat, client } = await readyHub();
+  await chat.open('ses_1');
+  const cancelled: string[] = [];
+  client.session.inbox.cancel = async (input: { inboxID: string }) => void cancelled.push(input.inboxID);
+  await chat.handle({ type: 'removeQueued', id: 'msg_unknown' });
+  assert.deepEqual(cancelled, [], 'an id this tab does not list is not passed on');
+  chat.onEvent('session.inbox.enqueued', {
+    sessionID: 'ses_1',
+    inboxID: 'msg_q',
+    item: { type: 'user', payload: { text: 'later' }, delivery: 'queue' },
+  });
+  // Delivered before the cancel arrived, so the chat now has it as a message.
+  client.message.list = async () => ({ data: [{ type: 'user', id: 'msg_q', text: 'later', time: { created: 1 } }], cursor: {} });
+  await chat.handle({ type: 'removeQueued', id: 'msg_q' });
+  assert.deepEqual(cancelled, ['msg_q']);
+  assert.equal(chat.state().queued.length, 0);
+  const items = (chat as unknown as { transcript: { list(): { id: string }[] } }).transcript.list();
+  assert.ok(items.some((item) => item.id === 'msg_q'), 'the delivered message is shown');
+  hub.dispose();
+});
+
+test('"Always allow" needs a known scope and a confirmation', async () => {
+  const bare = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const scoped = { id: 'per_2', sessionID: 'ses_1', action: 'bash', resources: ['ls'], save: ['ls *'] };
+  const { hub, chat, calls, ui } = await readyHub({ permissions: [bare, scoped] });
+  await chat.open('ses_1');
+  const asked: string[] = [];
+  let agree = false;
+  ui.confirm = async (message) => {
+    asked.push(message);
+    return agree;
+  };
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'always' });
+  assert.equal(asked.length, 0);
+  await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
+  assert.match(asked[0], /ls \*/);
+  assert.equal(named(calls, 'permission.reply').length, 0);
+  agree = true;
+  await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
+  assert.equal(named(calls, 'permission.reply').length, 1);
+  hub.dispose();
+});
+
+test('the host checks an answer against the question before sending it', async () => {
+  const fields = [
+    { key: 'colour', type: 'string' as const, required: true, options: [{ value: 'red', label: 'Red' }] },
+    { key: 'why', type: 'string' as const, when: [{ key: 'colour', op: 'eq' as const, value: 'blue' }] },
+  ];
+  assert.equal(answerError(fields, { colour: 'red' }), undefined);
+  assert.match(answerError(fields, {}) ?? '', /required/i);
+  assert.match(answerError(fields, { colour: 'green' }) ?? '', /listed/);
+  assert.match(answerError(fields, { colour: 'red', why: 'x' }) ?? '', /does not match/);
+  const form = { id: 'frm_1', sessionID: 'ses_1', title: 'Pick', fields };
+  const { hub, chat, calls, posted } = await readyHub({ forms: [form] });
+  const tab = hub.createChat((message) => posted.push(message));
+  await tab.open('ses_1');
+  await tab.handle({ type: 'formReply', formID: 'frm_1', answer: { colour: 'green' } });
+  assert.equal(named(calls, 'session.form.reply').length, 0);
+  assert.ok(posted.some((message: any) => message.type === 'error' && message.requestID === 'frm_1'));
+  chat.dispose();
+  hub.dispose();
+});

@@ -125,6 +125,8 @@ export type WebviewMessage =
 
 /** Largest pasted or dropped file, in data-URL characters (about 8 MiB of content). */
 export const MAX_DATA_URL = 11_000_000;
+/** A file or selection is measured before it is encoded. */
+export const MAX_FILE_BYTES = 8_000_000;
 /** Most files and pastes one message can carry, and the most data-URL characters they may add up to. */
 export const MAX_ATTACHMENTS = 20;
 export const MAX_ATTACHMENT_TOTAL = 24_000_000;

@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import * as vscode from 'vscode';
+import { MAX_FILE_BYTES } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
@@ -24,7 +25,14 @@ function currentEditor(): vscode.TextEditor | undefined {
   return vscode.window.visibleTextEditors.find((visible) => visible.document === editor.document) ?? editor;
 }
 
-function textAttachment(name: string, text: string): NewAttachment {
+function tooLarge(name: string): undefined {
+  void vscode.window.showInformationMessage(`Ignition: ${name} is too large to attach (8 MB limit).`);
+  return undefined;
+}
+
+function textAttachment(name: string, text: string): NewAttachment | undefined {
+  // Measured first, so something huge is never copied into base64 just to be refused.
+  if (text.length > MAX_FILE_BYTES || Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) return tooLarge(name);
   return { name, uri: `data:text/plain;base64,${Buffer.from(text, 'utf8').toString('base64')}` };
 }
 
@@ -43,11 +51,19 @@ function outsideNotice(uri: vscode.Uri): void {
   );
 }
 
-function fileAttachment(uri: vscode.Uri): NewAttachment {
+async function fileAttachment(uri: vscode.Uri): Promise<NewAttachment | undefined> {
   const name = vscode.workspace.asRelativePath(uri, false);
   const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
   // Unsaved edits are what the user sees, so send those.
-  return open?.isDirty ? textAttachment(name, open.getText()) : { name, uri: uri.toString() };
+  if (open?.isDirty) return textAttachment(name, open.getText());
+  // OpenCode reads the file itself; one that cannot be measured here is left for it to report.
+  const size = await vscode.workspace.fs.stat(uri).then((stat) => stat.size, () => 0);
+  return size > MAX_FILE_BYTES ? tooLarge(name) : { name, uri: uri.toString() };
+}
+
+async function fileAttachments(uris: readonly vscode.Uri[]): Promise<NewAttachment[]> {
+  const found = await Promise.all(uris.map(fileAttachment));
+  return found.filter((entry): entry is NewAttachment => !!entry);
 }
 
 async function selectionAttachment(announce = false): Promise<NewAttachment | undefined> {
@@ -75,7 +91,7 @@ async function pickWorkspaceFile(): Promise<NewAttachment[]> {
       .sort((a, b) => a.label.localeCompare(b.label)),
     { title: 'Add a workspace file' },
   );
-  return chosen && (await insideWorkspace(chosen.uri)) ? [fileAttachment(chosen.uri)] : [];
+  return chosen && (await insideWorkspace(chosen.uri)) ? fileAttachments([chosen.uri]) : [];
 }
 
 async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachment[]> {
@@ -94,12 +110,12 @@ async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachm
     case 'selection':
       return selection ? [selection] : [];
     case 'current':
-      return [fileAttachment(file!)];
+      return fileAttachments([file!]);
     case 'workspace':
       return pickWorkspaceFile();
     case 'disk': {
       const uris = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Attach' });
-      return (uris ?? []).map(fileAttachment);
+      return fileAttachments(uris ?? []);
     }
     default:
       return [];
@@ -191,9 +207,18 @@ export function activate(context: vscode.ExtensionContext): void {
       if (editor.document.uri.scheme !== 'untitled' && !(await insideWorkspace(editor.document.uri))) {
         return outsideNotice(editor.document.uri);
       }
+      const name = vscode.workspace.asRelativePath(editor.document.uri, false);
+      const visible = vscode.window.visibleTextEditors.some((other) => other.document === editor.document);
+      // Replacing a selection, or writing to a file that is not on screen, is asked about first.
+      if (!editor.selection.isEmpty || !visible) {
+        const question = editor.selection.isEmpty ? `Insert into ${name}?` : `Replace the selected text in ${name}?`;
+        if (!(await ui.confirm(question, editor.selection.isEmpty ? 'Insert' : 'Replace'))) return;
+      }
       const shown = await vscode.window.showTextDocument(editor.document, editor.viewColumn);
-      await shown.edit((edit) => edit.replace(shown.selection, text));
-      vscode.window.setStatusBarMessage(`$(check) Inserted into ${vscode.workspace.asRelativePath(editor.document.uri, false)}`, 3000);
+      if (!(await shown.edit((edit) => edit.replace(shown.selection, text)))) {
+        return void vscode.window.showWarningMessage(`Ignition: The code could not be inserted into ${name}.`);
+      }
+      vscode.window.setStatusBarMessage(`$(check) Inserted into ${name}`, 3000);
     },
     openFile: async (path) => {
       if (!root) return;
@@ -328,6 +353,23 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   };
   const view = vscode.window.createTreeView('ignition.sessions', { treeDataProvider: tree });
+  // With several folders open, the list has to say which one it is for.
+  if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) view.description = folder?.name;
+
+  /**
+   * The chat a global command means: the focused tab, or the only candidate. With several and
+   * none focused, the user says which, rather than the last one being assumed.
+   */
+  const targetChat = async (title: string, candidate: (chat: Chat) => boolean): Promise<Chat | undefined> => {
+    const entries = [...panels].filter(([, chat]) => candidate(chat));
+    const focused = entries.find(([panel]) => panel.active);
+    if (focused || entries.length <= 1) return (focused ?? entries[0])?.[1];
+    const chosen = await vscode.window.showQuickPick(
+      entries.map(([panel, chat]) => ({ label: panel.title, chat })),
+      { title },
+    );
+    return chosen?.chat;
+  };
 
   const setStatus = (status: string) => void vscode.commands.executeCommand('setContext', 'ignition.status', status);
   const updateBadge = () => {
@@ -388,10 +430,13 @@ export function activate(context: vscode.ExtensionContext): void {
       const target = uri ?? currentEditor()?.document.uri;
       if (!target || target.scheme !== 'file') return;
       if (!(await insideWorkspace(target))) return outsideNotice(target);
-      (await currentChat()).addAttachments([fileAttachment(target)]);
+      const attachments = await fileAttachments([target]);
+      if (attachments.length) (await currentChat()).addAttachments(attachments);
     }),
-    command('stop', () => lastPanel && panels.get(lastPanel)?.stop()),
-    command('copyLastResponse', () => lastPanel && panels.get(lastPanel)?.copyResponse()),
+    command('stop', async () => (await targetChat('Stop which chat?', (chat) => chat.state().busy))?.stop()),
+    command('copyLastResponse', async () =>
+      (await targetChat('Copy the last response of which chat?', () => true))?.copyResponse(),
+    ),
     command('reconnect', () => connection.retry()),
     command('showLog', () => output.show(true)),
     command('copyDiagnostics', () =>

@@ -35,9 +35,11 @@ export function PermissionCard({ request }: { request: PermissionView }) {
         <button class="primary" disabled={sent} onClick={() => reply('once')}>
           Allow once
         </button>
-        <button disabled={sent} onClick={() => reply('always')}>
-          Always allow
-        </button>
+        {!!request.save?.length && (
+          <button disabled={sent} onClick={() => reply('always')}>
+            Always allow
+          </button>
+        )}
         <button disabled={sent} onClick={() => reply('reject')}>
           Reject
         </button>

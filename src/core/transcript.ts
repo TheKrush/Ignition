@@ -1,5 +1,9 @@
 // Builds the chat transcript from OpenCode's stored messages and live events.
 import type { ModelRef } from './models';
+import { redactSecrets } from './errors';
+
+// Provider and tool errors can quote a request, credentials included.
+const shownError = (message: string | undefined) => (message === undefined ? undefined : redactSecrets(message));
 
 export type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
 
@@ -93,7 +97,7 @@ export function fromMessage(message: Data): Item | undefined {
             status: state.status === 'streaming' ? 'pending' : state.status,
             input: typeof state.input === 'object' && state.input ? state.input : {},
             output: toolOutput(state.content),
-            error: state.error?.message,
+            error: shownError(state.error?.message),
           };
         }
         const type = part.type as 'text' | 'reasoning';
@@ -105,13 +109,13 @@ export function fromMessage(message: Data): Item | undefined {
         agent: message.agent,
         model: message.model,
         parts,
-        error: message.error?.message,
+        error: shownError(message.error?.message),
         done: message.time?.completed !== undefined,
       };
     }
     case 'idle':
       if (message.outcome === 'failed') {
-        return { kind: 'notice', id: message.id, tone: 'error', text: message.error?.message ?? 'The turn failed.' };
+        return { kind: 'notice', id: message.id, tone: 'error', text: shownError(message.error?.message) ?? 'The turn failed.' };
       }
       return message.outcome === 'interrupted'
         ? { kind: 'notice', id: message.id, tone: 'info', text: 'Stopped.' }
@@ -206,7 +210,7 @@ export class Transcript {
           if (action === 'called') return { ...part, status: 'running', input: data.input ?? {} };
           if (action === 'success') return { ...part, status: 'completed', output: toolOutput(data.content) };
           if (action === 'failed') {
-            return { ...part, status: 'error', error: data.error?.message, output: toolOutput(data.content) };
+            return { ...part, status: 'error', error: shownError(data.error?.message), output: toolOutput(data.content) };
           }
           return part;
         },
@@ -215,7 +219,7 @@ export class Transcript {
       item.done = true;
     } else if (group === 'step' && action === 'failed') {
       item.done = true;
-      item.error = data.error?.message ?? 'The model request failed.';
+      item.error = shownError(data.error?.message) ?? 'The model request failed.';
     } else {
       return undefined;
     }

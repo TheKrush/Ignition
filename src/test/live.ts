@@ -5,6 +5,7 @@
 //   IGNITION_LIVE_MODEL    model for the scripted turns (default: a free OpenCode model)
 //   IGNITION_LIVE_DEFAULT  set to 0 to skip the turn that uses your own default agent
 //   IGNITION_LIVE_ONLY     regular expression; run only the steps whose names match
+//   IGNITION_LIVE_TIMEOUT  milliseconds a step waits for the model (default 90000)
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,7 +58,9 @@ const connection = new Connection(() => findOpenCode(''), {
 const results: { name: string; ok: boolean; detail: string }[] = [];
 const created = new Set<string>();
 
-async function until(what: string, ready: () => boolean, ms = 90_000): Promise<void> {
+const WAIT_MS = Number(process.env.IGNITION_LIVE_TIMEOUT) || 90_000;
+
+async function until(what: string, ready: () => boolean, ms = WAIT_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!ready()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
@@ -292,10 +295,41 @@ async function main(): Promise<void> {
     const other = await client.session.create({ id: newSessionID(), location });
     created.add(other.id);
     const conflict = await client.session.prompt({ ...message, sessionID: other.id }).then(() => undefined, fail);
-    check(isRejection(conflict), `a reused id in another chat gave ${conflict?._tag ?? conflict?.name ?? 'no error'}`);
+    // Not taken as a rejection: the first admission may still be this very message.
+    check(conflict?._tag === 'ConflictError' && !isRejection(conflict), `a reused id in another chat gave ${conflict?._tag ?? conflict?.name ?? 'no error'}`);
     const stopped = await client.session.interrupt({ sessionID: id });
     check(stopped.interrupted === false, 'interrupt reported something running');
     return `one inbox item, ${absent?._tag ?? absent?.name}, ${conflict?._tag ?? conflict?.name}, interrupted=false`;
+  });
+
+  await step('a queued message can be cancelled', async () => {
+    await chat.send('Count from 1 to 60, one number per line. Do not use tools.');
+    await until('the turn to start', () => chat.state().busy);
+    await chat.send('Now reply with exactly the word UNWANTED.');
+    await until('the queue entry', () => chat.state().queued.length === 1, 15_000);
+    await chat.handle({ type: 'removeQueued', id: chat.state().queued[0].id });
+    await until('the turn to end', () => !chat.state().busy && chat.state().queued.length === 0);
+    check(!items(chat).some((item) => item.kind === 'user' && item.text.includes('UNWANTED')), 'it was delivered');
+    return 'cancelled before delivery';
+  });
+
+  await step('a staged revert blocks sending and is left for OpenCode', async () => {
+    const client = hub.client!;
+    const id = chat.sessionID!;
+    const list = async () => (await client.message.list({ sessionID: id, limit: 100, order: 'desc' })).data as any[];
+    const before = await list();
+    const asked = before.find((message) => message.type === 'user');
+    check(asked, 'no message to revert to');
+    // Conversation only: no file in the folder is touched.
+    await client.session.revert.stage({ sessionID: id, messageID: asked.id, files: false });
+    await until('the block', () => chat.state().blocked?.kind === 'revert', 15_000);
+    await chat.send('This must not be sent.');
+    check(!chat.state().busy && chat.state().blocked?.kind === 'revert', 'the send was not blocked');
+    await client.session.revert.clear({ sessionID: id });
+    await until('the block to lift', () => !chat.state().blocked, 15_000);
+    const after = await list();
+    check(after.length === before.length, `messages ${before.length} -> ${after.length}`);
+    return 'send refused while staged; nothing added or removed';
   });
 
   await step('delete removes the chats', async () => {

@@ -119,6 +119,14 @@ export function formErrors(fields: FormFieldView[], values: FormValues): Record<
   return errors;
 }
 
+/** Why OpenCode would refuse this answer: a field that does not apply, or a rule it breaks. */
+export function answerError(fields: FormFieldView[], answer: FormValues): string | undefined {
+  const known = new Set(activeFields(fields, answer).map((field) => field.key));
+  if (Object.keys(answer).some((key) => !known.has(key))) return 'That answer does not match the question.';
+  const [problem] = Object.entries(formErrors(fields, answer));
+  return problem && `${problem[0]}: ${problem[1]}`;
+}
+
 /** The answer to send: active, answered fields only, with numbers as numbers. */
 export function buildAnswer(fields: FormFieldView[], values: FormValues): FormValues {
   const answer: FormValues = {};

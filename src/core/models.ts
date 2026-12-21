@@ -56,6 +56,8 @@ export interface Selection {
   warnings: string[];
   /** Set when an explicit choice (a pick, or the model an agent pins) is not in the catalog. Nothing is substituted. */
   unavailable?: ModelRef;
+  /** Set when the agent the user picked is gone. Another one could carry other permissions. */
+  unavailableAgent?: string;
 }
 
 export function modelKey(ref: ModelRef): string {
@@ -88,6 +90,14 @@ export function cleanRef(catalog: Catalog, ref: ModelRef): ModelRef {
 }
 
 export function resolveSelection(input: SelectionInput): Selection {
+  const selection = resolve(input);
+  const picked = input.pickedAgent;
+  if (!picked || selectableAgents(input.catalog).some((agent) => agent.id === picked)) return selection;
+  selection.warnings.push(`Agent ${picked} is not available. Pick another agent.`);
+  return { ...selection, unavailableAgent: picked };
+}
+
+function resolve(input: SelectionInput): Selection {
   const { catalog, session, pickedModel } = input;
   const warnings: string[] = [];
   const selectable = selectableAgents(catalog);
