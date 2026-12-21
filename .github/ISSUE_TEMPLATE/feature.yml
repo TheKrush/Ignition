@@ -1,0 +1,35 @@
+name: Feature Request
+description: Suggest a new Ignition idea, improvement, or workflow.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      placeholder: What workflow or limitation should Ignition help with?
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-behavior
+    attributes:
+      label: Proposed behavior
+      placeholder: What should Ignition do?
+    validations:
+      required: true
+  - type: dropdown
+    id: affected-area
+    attributes:
+      label: Affected area
+      options:
+        - Chat
+        - Models and agents
+        - Chat history
+        - Attachments and context
+        - Permissions and questions
+        - Connection
+        - Other
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      placeholder: What workaround or different design have you considered?

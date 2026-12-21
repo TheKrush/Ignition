@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug, issue, or broken behavior in Ignition for OpenCode.
+labels: [bug]
+body:
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: "Run \"Ignition: Copy Diagnostics\" and paste the result. It contains no prompts, replies, paths or credentials."
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: opencode-version
+    attributes:
+      label: OpenCode version
+      placeholder: "output of: opencode --version"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy-confirmation
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: I have removed secrets, tokens, API keys, private prompts, responses and paths from this report.
+          required: true

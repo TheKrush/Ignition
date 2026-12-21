@@ -1,0 +1,19 @@
+name: Build Node
+description: Install dependencies, type-check and bundle the extension, and validate the manifest.
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Compile
+      shell: bash
+      run: npm run compile
+
+    - name: Validate manifest and encoding
+      shell: bash
+      run: |
+        npm run validate:manifest
+        npm run validate:encoding

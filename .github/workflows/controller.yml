@@ -1,0 +1,86 @@
+name: Workflow Controller
+
+# Commit-message controlled, as in PromptFuel:
+#   [publish-package]   release from master or release/*
+#   [safety] / [safety:label]   create a restore tag
+#   [skip ci]           do nothing
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_compile: ${{ steps.check.outputs.run_compile }}
+      run_publish_package: ${{ steps.check.outputs.run_publish_package }}
+      run_safety_tag: ${{ steps.check.outputs.run_safety_tag }}
+      safety_label: ${{ steps.check.outputs.safety_label }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Analyze commit message, branch and file changes
+        id: check
+        shell: bash
+        run: |
+          branch="${GITHUB_REF#refs/heads/}"
+          msg="$(git log -1 --pretty=%B)"
+          run_compile=false
+          run_publish=false
+          safety_label=""
+
+          if [[ "$msg" != *"[skip ci]"* ]]; then
+            if [[ "$msg" =~ \[safety:([a-zA-Z0-9 _.-]+)\] ]]; then
+              safety_label="${BASH_REMATCH[1]}"
+            elif [[ "$msg" == *"[safety]"* ]]; then
+              safety_label="$branch"
+            fi
+
+            if git diff --name-only HEAD~1 | grep -qE '^(src/|media/|scripts/|\.github/|package(-lock)?\.json|tsconfig|esbuild)'; then
+              run_compile=true
+            fi
+
+            if [[ "$msg" == *"[publish-package]"* && ( "$branch" == "master" || "$branch" == release/* ) ]]; then
+              run_publish=true
+            fi
+          fi
+
+          safety_label="$(echo "$safety_label" | tr '[:upper:]' '[:lower:]' | tr ' /' '--' | tr -cd 'a-z0-9._-')"
+          {
+            echo "run_compile=$run_compile"
+            echo "run_publish_package=$run_publish"
+            echo "run_safety_tag=$([[ -n "$safety_label" ]] && echo true || echo false)"
+            echo "safety_label=$safety_label"
+          } >> "$GITHUB_OUTPUT"
+
+  safety-tag:
+    name: Safety Tag
+    needs: analyze
+    uses: ./.github/workflows/create-safety-tag.yml
+    with:
+      run: ${{ needs.analyze.outputs.run_safety_tag }}
+      label: ${{ needs.analyze.outputs.safety_label }}
+    secrets: inherit
+
+  compile:
+    name: Compile
+    if: needs.analyze.outputs.run_compile == 'true' || needs.analyze.outputs.run_publish_package == 'true'
+    needs: [analyze, safety-tag]
+    uses: ./.github/workflows/compile.yml
+
+  publish-package:
+    name: Publish Package
+    if: needs.analyze.outputs.run_publish_package == 'true'
+    needs: [analyze, safety-tag, compile]
+    uses: ./.github/workflows/publish-package.yml
+    secrets: inherit

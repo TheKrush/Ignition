@@ -1,0 +1,99 @@
+name: Publish Package
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        description: "Version bump type (major, minor, patch)"
+        required: false
+        default: "patch"
+        type: string
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+jobs:
+  # ----------------------------------------
+  # Publish Package (GitHub Release only; Marketplace upload is manual)
+  # ----------------------------------------
+  publish-package:
+    name: Publish Package
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Configure Git
+        shell: bash
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN || github.token }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Determine Version
+        id: version
+        uses: ./.github/actions/bump-version
+        with:
+          bump: ${{ inputs.bump }}
+
+      - name: Build
+        uses: ./.github/actions/build-node
+
+      - name: Unit tests
+        shell: bash
+        run: npm run test:unit
+
+      - name: Sync Package Version
+        shell: bash
+        run: |
+          TARGET="${{ steps.version.outputs.version }}"
+          CURRENT="$(node -p "require('./package.json').version")"
+
+          if [[ "$CURRENT" != "$TARGET" ]]; then
+            echo "Updating package.json: $CURRENT -> $TARGET"
+            npm version "$TARGET" --no-git-tag-version
+            git add package.json package-lock.json
+            git commit \
+              -m "bump: v${TARGET}" \
+              -m "[skip ci]" \
+              -m "Source: ${GITHUB_REPOSITORY}@${GITHUB_SHA} via ${GITHUB_WORKFLOW} (run ${GITHUB_RUN_NUMBER})"
+          else
+            echo "Version already at ${TARGET}; skipping commit."
+          fi
+
+      - name: Package VSIX
+        shell: bash
+        run: npm run package
+
+      - name: Push version bump
+        shell: bash
+        run: git push origin HEAD:${{ github.ref_name }}
+
+      - name: Tag and Publish Release
+        uses: ./.github/actions/publish-github-release
+        with:
+          version: ${{ steps.version.outputs.version }}
+          gh-token: ${{ secrets.GH_TOKEN || github.token }}
+          files: ignition-opencode-*.vsix
+          title: "${{ github.event.repository.name }}"
