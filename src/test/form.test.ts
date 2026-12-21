@@ -80,5 +80,13 @@ test('the answer holds numbers as numbers and leaves out unanswered fields', () 
     field({ key: 'b', type: 'boolean' }),
     field({ key: 'link', type: 'external', url: 'https://example.com' }),
   ];
-  assert.deepEqual(buildAnswer(fields, { n: '4', s: '', m: [], b: false, link: '' }), { n: 4, b: false });
+  assert.deepEqual(buildAnswer(fields, { n: '4', s: '', m: [], b: false, link: true }), { n: 4, b: false, link: true });
+});
+
+test('a step taken elsewhere must be confirmed before the answer can be sent', () => {
+  const fields = [field({ key: 'link', type: 'external', url: 'https://example.com' })];
+  assert.equal(initialValues(fields).link, false);
+  assert.match(formErrors(fields, initialValues(fields)).link ?? '', /confirm/);
+  assert.deepEqual(formErrors(fields, { link: true }), {});
+  assert.deepEqual(buildAnswer(fields, { link: true }), { link: true });
 });

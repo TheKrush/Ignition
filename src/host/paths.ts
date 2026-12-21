@@ -1,5 +1,5 @@
 // Workspace containment: which files Ignition may read, attach or open for the user.
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** True when `target` is a path strictly below `root`, compared without touching the disk. */
@@ -22,6 +22,8 @@ async function canonical(path: string): Promise<string> {
     return await realpath(full);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    // A link whose target is missing still points somewhere else.
+    if ((await lstat(full).catch(() => undefined))?.isSymbolicLink()) throw error;
     const parent = dirname(full);
     if (parent === full) throw error;
     return join(await canonical(parent), basename(full));

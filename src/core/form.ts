@@ -9,7 +9,8 @@ export type FormValues = Record<string, FormValue>;
 
 export function initialValue(field: FormFieldView): FormValue {
   if (field.default !== undefined) return field.default;
-  if (field.type === 'boolean') return false;
+  // An external field is a step taken elsewhere; OpenCode requires it to be confirmed as `true`.
+  if (field.type === 'boolean' || field.type === 'external') return false;
   if (field.type === 'multiselect') return [];
   return '';
 }
@@ -19,7 +20,8 @@ export function initialValues(fields: FormFieldView[]): FormValues {
 }
 
 function answered(field: FormFieldView | undefined, value: FormValue | undefined): boolean {
-  if (!field || value === undefined || field.type === 'external') return false;
+  if (!field || value === undefined) return false;
+  if (field.type === 'external') return value === true;
   if (Array.isArray(value)) return value.length > 0;
   return value !== '';
 }
@@ -72,7 +74,9 @@ function textError(field: FormFieldView, text: string): string | undefined {
 
 /** Why this field's current value cannot be sent, or undefined when it can. */
 export function fieldError(field: FormFieldView, value: FormValue | undefined): string | undefined {
-  if (field.type === 'external') return undefined;
+  if (field.type === 'external') {
+    return value === true ? undefined : 'Open the link, then confirm you have finished.';
+  }
   if (!answered(field, value)) {
     if (field.type === 'boolean') return undefined;
     return field.required ? 'This answer is required.' : undefined;
@@ -120,7 +124,8 @@ export function buildAnswer(fields: FormFieldView[], values: FormValues): FormVa
   const answer: FormValues = {};
   for (const field of activeFields(fields, values)) {
     const value = values[field.key];
-    if (field.type === 'external' || value === undefined || value === '') continue;
+    if (value === undefined || value === '') continue;
+    if (field.type === 'external' && value !== true) continue;
     if (Array.isArray(value) && !value.length) continue;
     answer[field.key] = field.type === 'number' || field.type === 'integer' ? Number(value) : value;
   }

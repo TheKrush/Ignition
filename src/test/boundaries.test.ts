@@ -63,6 +63,13 @@ test('an over-long message comes back as a draft instead of being lost', async (
   hub.dispose();
 });
 
+test('a refused answer names its question so the card can be used again', async () => {
+  const { hub, chat, posted } = await readyHub();
+  await chat.handle({ type: 'formReply', formID: 'frm_1', answer: { a: 'x'.repeat(2_000_001) } });
+  assert.equal(errorsOf(posted).at(-1).requestID, 'frm_1');
+  hub.dispose();
+});
+
 test('attachments are limited in count and in total size, and the rest is explained', async () => {
   const { hub, chat, posted } = await readyHub();
   chat.addAttachments(Array.from({ length: MAX_ATTACHMENTS + 3 }, (_, index) => ({ name: `f${index}`, uri: 'file:///x' })));

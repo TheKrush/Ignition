@@ -55,9 +55,14 @@ function Field({ field, value, onChange }: { field: FormFieldView; value: Value;
     return (
       <div class="field">
         <span>{label}</span>
+        {field.description && <div class="muted">{field.description}</div>}
         <button type="button" onClick={() => field.url && post({ type: 'openLink', url: field.url })}>
           Open link
         </button>
+        <label class="option">
+          <input type="checkbox" checked={value === true} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
+          <span>I have finished this step</span>
+        </label>
       </div>
     );
   }

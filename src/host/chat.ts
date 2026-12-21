@@ -676,6 +676,12 @@ export class Chat {
           if (moved()) return;
         }
       }
+      // A revert may have been staged while the chat was being switched.
+      if (this.revert) {
+        restore();
+        this.error(`${this.blocked()!.message} Your message was not sent.`);
+        return;
+      }
       if (!queueing) {
         // The chat now carries the choice, so it is the source of truth again.
         // A follow-up leaves a pending pick alone: it did not use it.
@@ -1019,6 +1025,11 @@ export class Chat {
       const typed = (raw as { type?: unknown; text?: unknown } | null);
       if (typed?.type === 'send' && typeof typed.text === 'string') this.post({ type: 'draft', text: typed.text });
       if (typed?.type === 'send') this.error('That message is too long to send.');
+      // A refused answer must re-enable its card, or it stays greyed out.
+      const formID = (raw as { formID?: unknown } | null)?.formID;
+      if (typed?.type === 'formReply' && typeof formID === 'string') {
+        this.error('That answer is too long to send.', formID);
+      }
       return;
     }
     try {

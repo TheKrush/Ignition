@@ -39,6 +39,7 @@ export function sameFolder(a: string, b: string): boolean {
 export const errorText = safeErrorText;
 
 const RELOADS_AT_ONCE = 4;
+const CATALOG_RETRY_MS = 5000;
 
 /** Runs `task` over `items`, `size` at a time. */
 async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
@@ -138,7 +139,11 @@ export class Hub {
       this.active.clear();
       Object.keys(active).forEach((id) => this.active.add(id));
       // One `active` answer serves every tab, and only a few tabs load at a time.
-      await inBatches([...this.chats], RELOADS_AT_ONCE, (chat) => chat.reload(active));
+      await inBatches([...this.chats], RELOADS_AT_ONCE, async (chat) => {
+        if (client !== this.client) return;
+        // Events since the read have kept `this.active` current; an old snapshot could undo them.
+        await chat.reload(Object.fromEntries([...this.active].map((id) => [id, {}])));
+      });
       await this.refreshRequests();
     };
     try {
@@ -161,6 +166,8 @@ export class Hub {
       if (load !== this.catalogLoad) return;
       this.catalogFailed = true;
       this.postAll();
+      // Until the catalog has been read on this connection nothing can be sent, so keep trying.
+      if (!this.catalogFresh && this.client) this.reloadCatalogSoon(CATALOG_RETRY_MS);
       throw error;
     }
   }
@@ -364,13 +371,13 @@ export class Hub {
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
   }
 
-  private reloadCatalogSoon(): void {
+  private reloadCatalogSoon(delay = 500): void {
     clearTimeout(this.catalogTimer);
     this.catalogTimer = setTimeout(() => {
       void this.loadCatalog()
         .then(() => this.postAll())
         .catch((error) => this.ui.log(`could not reload models: ${errorText(error)}`));
-    }, 500);
+    }, delay);
   }
 
   /** Safe to share: no prompts, replies, paths, addresses or credentials. */

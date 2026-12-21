@@ -22,11 +22,17 @@ const BACKOFF = [1000, 2000, 5000, 10000];
 /** How long the service gets to answer `info`, and how long the event stream may stay silent (it pings every 15 s). */
 const INFO_TIMEOUT_MS = 5000;
 const IDLE_MS = 45_000;
+/** A service is taken to be gone only when it refuses this many times in a row. */
+const REFUSALS_BEFORE_START = 2;
+
+class UnsupportedVersion extends Error {}
 
 export type Endpoint = Awaited<ReturnType<typeof Service.ensure>>;
 
 /** What the connection needs from the SDK, so tests can stand in for a real service. */
 export interface ConnectionDeps {
+  /** Read-only: the registered service, when it is there and healthy. Never starts or stops anything. */
+  discover(): Promise<Endpoint | undefined>;
   ensure(options: { command: string[]; env: Record<string, string> }): Promise<Endpoint>;
   make(endpoint: Endpoint): Client;
 }
@@ -38,6 +44,7 @@ export interface ConnectionOptions {
 }
 
 const realDeps: ConnectionDeps = {
+  discover: () => Service.discover(),
   ensure: (options) => Service.ensure(options),
   make: (endpoint) => OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }),
 };
@@ -48,11 +55,12 @@ export class Connection {
   private wake?: () => void;
   private running = false;
   /**
-   * The service this window is attached to. While it exists, reconnecting only probes it:
-   * `Service.ensure` treats three slow answers in a row as a dead service and terminates it,
-   * which would kill a shared service that is merely busy.
+   * The service this window is attached to. While it exists, it is not handed to `Service.ensure`
+   * again: that treats three slow answers in a row as a dead service and terminates it, which
+   * would kill a shared service that is merely busy.
    */
   private endpoint?: Endpoint;
+  private refusals = 0;
 
   constructor(
     private readonly command: () => string,
@@ -82,24 +90,31 @@ export class Connection {
     const signal = AbortSignal.any([stream.signal, AbortSignal.timeout(this.options.infoTimeoutMs ?? INFO_TIMEOUT_MS)]);
     const info = await client.server.info({ signal });
     if (!info.version.startsWith('2.')) {
-      throw new Error(`OpenCode ${info.version} is not supported. Ignition needs OpenCode v2.`);
+      throw new UnsupportedVersion(`OpenCode ${info.version} is not supported. Ignition needs OpenCode v2.`);
     }
     return info;
   }
 
-  /** Reuses the known service when it answers, and starts or finds one only when there is none. */
+  /** Uses the service that is there, and starts one only when there is none to use. */
   private async attach(stream: AbortController) {
+    // A healthy registered service is used as it is, including one that replaced the last.
+    const found = await this.deps.discover().catch(() => undefined);
+    if (this.abort.signal.aborted) throw new Error('disposed');
+    if (found) this.endpoint = found;
     if (this.endpoint) {
       const client = this.deps.make(this.endpoint);
       try {
-        return { client, info: await this.probe(client, stream) };
+        const info = await this.probe(client, stream);
+        this.refusals = 0;
+        return { client, info };
       } catch (error) {
-        if (this.abort.signal.aborted || stream.signal.aborted) throw error;
+        if (error instanceof UnsupportedVersion || this.abort.signal.aborted || stream.signal.aborted) throw error;
         const kind = classifyError(error);
-        // Gone (refused, reset) or replaced (new credentials): look for the new one. Anything else
-        // means it is there but slow, so it is waited for and never replaced.
-        if (kind !== 'unreachable' && kind !== 'unauthorized') {
-          throw new Error(`OpenCode is busy and did not answer; waiting for it. (${safeErrorText(error)})`);
+        const gone = kind === 'unreachable' && ++this.refusals >= REFUSALS_BEFORE_START;
+        // Anything but a repeated refusal or new credentials means it is there but slow or
+        // unwell, so it is waited for and never replaced.
+        if (!gone && kind !== 'unauthorized') {
+          throw new Error(`OpenCode did not answer; waiting for it. (${safeErrorText(error)})`);
         }
         this.endpoint = undefined;
       }
@@ -111,10 +126,11 @@ export class Connection {
       env: { ELECTRON_RUN_AS_NODE: undefined } as unknown as Record<string, string>,
     });
     if (this.abort.signal.aborted) throw new Error('disposed');
-    const client = this.deps.make(endpoint);
-    const info = await this.probe(client, stream);
+    // Kept before it is probed, so a slow first answer does not run `ensure` again.
     this.endpoint = endpoint;
-    return { client, info };
+    this.refusals = 0;
+    const client = this.deps.make(endpoint);
+    return { client, info: await this.probe(client, stream) };
   }
 
   private async loop(): Promise<void> {

@@ -18,10 +18,13 @@ type Script = {
 };
 
 function harness(scripts: Script[], options: ConstructorParameters<typeof Connection>[3] = {}) {
+  /** What the registration file would lead `discover` to. */
+  const registered: { endpoint?: Endpoint } = {};
   const calls: string[] = [];
   const statuses: string[] = [];
   let made = 0;
   const deps: ConnectionDeps = {
+    discover: async () => registered.endpoint,
     ensure: async () => {
       calls.push('ensure');
       return endpoint(`e${calls.length}`);
@@ -56,7 +59,7 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
     deps,
     { backoff: [5], infoTimeoutMs: 30, idleMs: 60, ...options },
   );
-  return { connection, calls, statuses };
+  return { connection, calls, statuses, registered };
 }
 
 const hang = (signal: AbortSignal | undefined) =>
@@ -91,10 +94,42 @@ test('a known service that is gone is looked for again', async () => {
   const refused = async () => {
     throw Object.assign(new Error('fetch failed'), { code: 'ECONNREFUSED' });
   };
-  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: refused }, {}]);
+  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: refused }, { info: refused }, {}]);
   connection.start();
   await until(() => calls.filter((call) => call === 'ensure').length >= 2);
   connection.dispose();
+  // One refusal is not enough: the second probe had to fail too before anything was started.
+  assert.deepEqual(calls.slice(0, 6), ['ensure', 'info', 'ready', 'info', 'info', 'ensure']);
+});
+
+test('a single refused connection does not ask for a new service', async () => {
+  const refused = async () => {
+    throw new Error('Transport: fetch failed');
+  };
+  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: refused }, { subscribe: staysOpen }]);
+  connection.start();
+  await until(() => calls.filter((call) => call === 'ready').length >= 2);
+  connection.dispose();
+  assert.equal(calls.filter((call) => call === 'ensure').length, 1);
+});
+
+test('rejected credentials lead to looking for the service again', async () => {
+  const rejected = async () => {
+    throw Object.assign(new Error('Authentication required'), { name: 'UnauthorizedError', _tag: 'UnauthorizedError' });
+  };
+  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: rejected }, { subscribe: staysOpen }]);
+  connection.start();
+  await until(() => calls.filter((call) => call === 'ensure').length >= 2);
+  connection.dispose();
+});
+
+test('a healthy registered service is used without ensure, on first connect and after it is replaced', async () => {
+  const { connection, calls, registered } = harness([{ subscribe: oneEvent }, { subscribe: staysOpen }]);
+  registered.endpoint = endpoint('registered');
+  connection.start();
+  await until(() => calls.filter((call) => call === 'ready').length >= 2);
+  connection.dispose();
+  assert.ok(!calls.includes('ensure'));
 });
 
 test('a service that never answers info is given up on after the deadline', async () => {
@@ -127,6 +162,23 @@ test('a silent event stream is dropped and reconnected', async () => {
   connection.dispose();
 });
 
+test('a quiet stream that keeps pinging is left alone', async () => {
+  let streams = 0;
+  const pinging = (request: { signal: AbortSignal; onActivity?: () => void }) =>
+    (async function* () {
+      streams++;
+      yield { type: 'server.connected' };
+      const beat = setInterval(() => request.onActivity?.(), 15);
+      await new Promise((resolve) => request.signal.addEventListener('abort', resolve));
+      clearInterval(beat);
+    })();
+  const { connection } = harness([{ subscribe: pinging }]);
+  connection.start();
+  await wait(250);
+  connection.dispose();
+  assert.equal(streams, 1);
+});
+
 test('disposing while the service is being started connects nothing', async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -135,6 +187,7 @@ test('disposing while the service is being started connects nothing', async () =
     () => 'opencode',
     { onStatus: () => {}, onReady: () => void calls.push('ready'), onEvent: () => {} },
     {
+      discover: async () => undefined,
       ensure: async () => {
         await gate;
         return endpoint('late');

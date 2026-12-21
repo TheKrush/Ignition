@@ -40,7 +40,7 @@ const id = (value: unknown): string | undefined => {
 function answerOf(value: unknown): Record<string, string | number | boolean | string[]> | undefined {
   if (!isObject(value)) return undefined;
   const entries = Object.entries(value);
-  if (entries.length > 200) return undefined;
+  if (entries.length > 200 || JSON.stringify(value).length > MAX_TEXT) return undefined;
   const answer: Record<string, string | number | boolean | string[]> = {};
   for (const [key, entry] of entries) {
     if (key.length > 200) return undefined;

@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type HostMessage, type ItemView, type ViewState } from '../core/protocol';
 import { Message } from './messages';
 import { FormCard, PermissionCard } from './requests';
@@ -211,20 +212,7 @@ function App() {
           return next;
         });
       } else if (message.type === 'append') {
-        setItems((current) =>
-          current.map((item) =>
-            item.id !== message.itemID || item.kind !== 'assistant'
-              ? item
-              : {
-                  ...item,
-                  parts: item.parts.map((part) =>
-                    part.key === message.key && (part.type === 'text' || part.type === 'reasoning')
-                      ? { ...part, text: part.text + message.text }
-                      : part,
-                  ),
-                },
-          ),
-        );
+        setItems((current) => current.map((item) => applyAppend(item, message)));
       } else if (message.type === 'error') setError(message.text);
       else if (message.type === 'focus') input.current?.focus();
     };

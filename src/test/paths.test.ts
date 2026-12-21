@@ -35,4 +35,7 @@ test('a link inside the folder cannot lead outside it', async () => {
   assert.ok(await isInsideReal(root, join(root, 'missing.txt')), 'a new file is judged by its parent');
   assert.ok(!(await isInsideReal(root, join(root, 'link', 'new.txt'))), 'a new file behind a link is outside');
   assert.ok(!(await isInsideReal(root, join(root, 'link', 'a', 'b.txt'))));
+  symlinkSync(join(base, 'gone'), join(root, 'dangling'), 'junction');
+  assert.ok(!(await isInsideReal(root, join(root, 'dangling'))), 'a link to nowhere is not inside');
+  assert.ok(!(await isInsideReal(root, join(root, 'dangling', 'x.txt'))));
 });

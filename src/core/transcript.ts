@@ -267,3 +267,16 @@ function sameFields(a: object, b: object): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   return [...keys].every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
 }
+
+/** The webview's side of `appended`: the item with one part's text extended. */
+export function applyAppend<T extends Item>(item: T, addition: { itemID: string; key: string; text: string }): T {
+  if (item.id !== addition.itemID || item.kind !== 'assistant') return item;
+  return {
+    ...item,
+    parts: (item as AssistantItem).parts.map((part) =>
+      part.key === addition.key && (part.type === 'text' || part.type === 'reasoning')
+        ? { ...part, text: part.text + addition.text }
+        : part,
+    ),
+  };
+}

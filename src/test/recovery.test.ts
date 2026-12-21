@@ -1,7 +1,7 @@
 // Reconnects, late answers and streaming updates.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appended, Transcript } from '../core/transcript';
+import { appended, applyAppend, Transcript, type Item } from '../core/transcript';
 import { fakeClient, readyHub } from './fakes';
 
 const named = (calls: { method: string; input: any }[], method: string) =>
@@ -43,6 +43,52 @@ test('nothing is sent until the catalog has been read again after a reconnect', 
   await ready;
   await chat.send('now');
   assert.equal(named(next.calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
+
+test('a catalog that could not be read after a reconnect is tried again', async () => {
+  const { hub, chat } = await readyHub();
+  const next = fakeClient();
+  const models = next.client.model.list;
+  let fail = true;
+  next.client.model.list = async (input: unknown) => {
+    if (fail) throw new Error('not yet');
+    return models(input);
+  };
+  hub.onStatus('connecting');
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(next.client);
+  assert.equal(hub.catalogFresh, false);
+  fail = false;
+  await settle(5300);
+  assert.equal(hub.catalogFresh, true);
+  await chat.send('after the retry');
+  assert.equal(named(next.calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
+
+test('a tab reloaded late in a reconnect is not marked busy again by an old answer', async () => {
+  const { hub, chat } = await readyHub();
+  const tabs = [chat, ...Array.from({ length: 4 }, () => hub.createChat(() => {}))];
+  for (const tab of tabs) await tab.open('ses_1');
+  const next = fakeClient();
+  let running = true;
+  next.client.session.active = async () => (running ? { ses_1: {} } : {});
+  const get = next.client.session.get;
+  let gets = 0;
+  next.client.session.get = async (input: unknown) => {
+    // The turn ends while the first batch of tabs is still loading.
+    if (gets++ === 0) {
+      running = false;
+      hub.onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } });
+    }
+    return get(input);
+  };
+  hub.onStatus('connecting');
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(next.client);
+  await settle();
+  assert.deepEqual(tabs.map((tab) => tab.state().busy), [false, false, false, false, false]);
   hub.dispose();
 });
 
@@ -124,6 +170,32 @@ test('streamed text is sent as additions, not as the whole reply again', async (
   assert.equal(posted.filter((message) => message.type === 'item').length, 0);
   assert.equal(posted.filter((message) => message.type === 'append').length, 100);
   assert.ok(sent.length < 100 * 120, `sent ${sent.length} characters`);
+  hub.dispose();
+});
+
+test('applying what was sent gives the webview exactly the text the host has', async () => {
+  const { hub, chat, posted } = await readyHub();
+  await chat.open('ses_1');
+  posted.length = 0;
+  chat.onEvent('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'a1', agent: 'plan', model });
+  for (const ordinal of [0, 1]) {
+    chat.onEvent('session.text.started', { sessionID: 'ses_1', assistantMessageID: 'a1', ordinal });
+    chat.flush();
+    for (let index = 0; index < 5; index++) {
+      chat.onEvent('session.text.delta', { sessionID: 'ses_1', assistantMessageID: 'a1', ordinal, delta: `${ordinal}.${index} ` });
+      if (index % 2) chat.flush();
+    }
+    chat.flush();
+  }
+  let shown: Item[] = [];
+  for (const message of posted as any[]) {
+    if (message.type === 'item') shown = [...shown.filter((item) => item.id !== message.item.id), message.item];
+    else if (message.type === 'append') shown = shown.map((item) => applyAppend(item, message));
+  }
+  const host = (chat as unknown as { transcript: { list(): Item[] } }).transcript.list();
+  const texts = (items: Item[]) =>
+    items.flatMap((item) => (item.kind === 'assistant' ? item.parts.map((part) => (part as { text: string }).text) : []));
+  assert.deepEqual(texts(shown), texts(host));
   hub.dispose();
 });
 

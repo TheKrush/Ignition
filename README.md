@@ -60,7 +60,7 @@ For a new chat, the first of these that applies:
 
 In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never fills it in differently from what you saw. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
 
-A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again.
+A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up queued during a response is not held back this way: it runs with whatever the chat is using.
 
 Router models (for example an OpenRouter "auto" or "free" route) choose the upstream model on the provider's side. OpenCode records the router, so that is all Ignition can show.
 
@@ -74,14 +74,14 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 
 - **No telemetry.** Ignition sends nothing to its authors.
 - **It talks only to the OpenCode service on your machine.** OpenCode then contacts whichever model providers you configured.
-- **No credentials.** Ignition reads no API keys or sign-in files and provides no sign-in of its own. Use `opencode auth` for that.
+- **No provider credentials.** Ignition reads no API keys or sign-in files and provides no sign-in of its own. Use `opencode auth` for that. To reach the local service it uses that service's password, which OpenCode's official client reads from the registration file; it is held in memory and never logged.
 - **No conversation storage.** Chats live in OpenCode. Ignition stores your favorites, last agent and model choices, and reasoning variants in VS Code's extension state. So that a tab can be restored, VS Code also keeps each open chat tab's unsent draft text and chat id.
 - **The chat view is sandboxed.** It never sees the service address or password, runs no remote scripts, loads no remote images, and shows raw HTML from a model as text.
-- The **Ignition** output channel logs model ids, agent names, session ids and shortened error messages with secrets removed, not prompts or replies.
+- The **Ignition** output channel logs model ids, agent names, session ids and shortened error messages with common credential patterns removed. It does not log prompts or replies, though an error from OpenCode could quote part of one.
 
 ### What Ignition reads and contacts
 
-- Runs: `opencode serve --service`, only when the background service is not already running. OpenCode's client treats a registered service that stops answering while Ignition first connects as dead and replaces it. Once connected, Ignition waits for a slow service instead.
+- Runs: `opencode serve --service`, only when the background service is not already running. Ignition first looks for a healthy service and uses it. If it has to ask OpenCode's client to start one while a registered service is not answering, the client treats that service as dead, ends it and starts another. Once connected, Ignition waits while the service is slow and asks for a start only after connections are refused or the credentials no longer work. It will not end a hung service itself: if one stays unresponsive, restart OpenCode.
 - Reads: OpenCode's service registration file, through the official client, to find the local service.
 - Contacts: that local service over HTTP.
 - Reads and writes: files in the first workspace folder only, when you attach, insert or open them. **File or image from disk** is the way to attach something from elsewhere.
