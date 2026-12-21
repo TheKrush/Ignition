@@ -30,9 +30,11 @@ function tooLarge(name: string): undefined {
   return undefined;
 }
 
-function textAttachment(name: string, text: string): NewAttachment | undefined {
+function textAttachment(name: string, text: string, announce = true): NewAttachment | undefined {
   // Measured first, so something huge is never copied into base64 just to be refused.
-  if (text.length > MAX_FILE_BYTES || Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) return tooLarge(name);
+  if (text.length > MAX_FILE_BYTES || Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) {
+    return announce ? tooLarge(name) : undefined;
+  }
   return { name, uri: `data:text/plain;base64,${Buffer.from(text, 'utf8').toString('base64')}` };
 }
 
@@ -75,7 +77,7 @@ async function selectionAttachment(announce = false): Promise<NewAttachment | un
   }
   const { start, end } = editor.selection;
   const name = `${vscode.workspace.asRelativePath(editor.document.uri, false)}:${start.line + 1}-${end.line + 1}`;
-  return textAttachment(name, editor.document.getText(editor.selection));
+  return textAttachment(name, editor.document.getText(editor.selection), announce);
 }
 
 async function pickWorkspaceFile(): Promise<NewAttachment[]> {
@@ -97,10 +99,11 @@ async function pickWorkspaceFile(): Promise<NewAttachment[]> {
 async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachment[]> {
   if (source === 'mention') return pickWorkspaceFile();
   const editor = currentEditor();
-  const selection = await selectionAttachment();
+  // Listed from what is selected; anything wrong with it is said only if it is chosen.
+  const selection = editor && !editor.selection.isEmpty;
   const file = editor && (await insideWorkspace(editor.document.uri)) ? editor.document.uri : undefined;
   const options = [
-    ...(selection ? [{ label: '$(selection) Editor selection', description: selection.name, id: 'selection' }] : []),
+    ...(selection ? [{ label: '$(selection) Editor selection', description: '', id: 'selection' }] : []),
     ...(file ? [{ label: '$(file) Current file', description: vscode.workspace.asRelativePath(file, false), id: 'current' }] : []),
     { label: '$(search) Workspace file...', description: '', id: 'workspace' },
     { label: '$(folder-opened) File or image from disk...', description: '', id: 'disk' },
@@ -108,7 +111,10 @@ async function chooseAttachments(source: 'menu' | 'mention'): Promise<NewAttachm
   const chosen = await vscode.window.showQuickPick(options, { title: 'Add context' });
   switch (chosen?.id) {
     case 'selection':
-      return selection ? [selection] : [];
+    {
+      const attachment = await selectionAttachment(true);
+      return attachment ? [attachment] : [];
+    }
     case 'current':
       return fileAttachments([file!]);
     case 'workspace':
@@ -209,12 +215,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const name = vscode.workspace.asRelativePath(editor.document.uri, false);
       const visible = vscode.window.visibleTextEditors.some((other) => other.document === editor.document);
-      // Replacing a selection, or writing to a file that is not on screen, is asked about first.
-      if (!editor.selection.isEmpty || !visible) {
-        const question = editor.selection.isEmpty ? `Insert into ${name}?` : `Replace the selected text in ${name}?`;
-        if (!(await ui.confirm(question, editor.selection.isEmpty ? 'Insert' : 'Replace'))) return;
-      }
       const shown = await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+      // Replacing a selection, or writing to a file that was not on screen, is asked about first. The
+      // question is about the selection that will be written to, now that the file is showing.
+      const replaces = !shown.selection.isEmpty;
+      if (replaces || !visible) {
+        const question = replaces ? `Replace the selected text in ${name}?` : `Insert into ${name}?`;
+        if (!(await ui.confirm(question, replaces ? 'Replace' : 'Insert'))) return;
+      }
       if (!(await shown.edit((edit) => edit.replace(shown.selection, text)))) {
         return void vscode.window.showWarningMessage(`Ignition: The code could not be inserted into ${name}.`);
       }

@@ -81,7 +81,7 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 
 ### What Ignition reads and contacts
 
-- Runs: `opencode serve --service`, only when the background service is not already running. Ignition first looks for a healthy service and uses it. If it has to ask OpenCode's client to start one while a registered service is not answering, the client treats that service as dead, ends it and starts another. That risk is at a window's first connection. Once connected, Ignition waits while the service is slow, and asks OpenCode's client to start one only after two connections in a row are refused or rejected. A connected service that merely hangs is left running: restart OpenCode in that case.
+- Runs: `opencode serve --service`, only when the background service is not already running. Ignition first looks for a healthy service and uses it. If it has to ask OpenCode's client to start one while a registered service is not answering, the client treats that service as dead, ends it and starts another. That risk is greatest when a window first connects. Once connected, Ignition waits while the service is slow, and asks OpenCode's client to start one only after two connections in a row are refused or rejected. A connected service that merely hangs is left running: restart OpenCode in that case.
 - Reads: OpenCode's service registration file, through the official client, to find the local service.
 - Contacts: that local service over HTTP.
 - Reads and writes: files in the first workspace folder only, when you attach, insert or open them. **File or image from disk** is the way to attach something from elsewhere.

@@ -157,6 +157,23 @@ test('refusals separated by a slow answer are not in a row', async () => {
   assert.equal(count(calls, 'ensure'), 1);
 });
 
+test('a refusal at one address does not count against the service found at another', async () => {
+  // The replacement is registered as the old address refuses, so the next probe goes to it.
+  const replacedOnRefusal = async (): Promise<never> => {
+    registered.endpoint = endpoint('new');
+    return refused();
+  };
+  const { connection, calls, registered } = harness([
+    { subscribe: oneEvent },
+    { info: replacedOnRefusal },
+    { info: refused },
+    { subscribe: staysOpen },
+  ]);
+  registered.endpoint = endpoint('old');
+  await run(connection, () => count(calls, 'ready') >= 2);
+  assert.equal(count(calls, 'ensure'), 0);
+});
+
 test('a slow first answer after starting a service does not start it again', async () => {
   const { connection, calls } = harness([{ info: hang }, { info: hang }, { subscribe: staysOpen }]);
   await run(connection, () => calls.includes('ready'));

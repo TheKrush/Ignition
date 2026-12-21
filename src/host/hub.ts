@@ -5,7 +5,7 @@ import type { Catalog, ModelRef } from '../core/models';
 import type { FormView, PermissionView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
 import type { Client, ServerEvent } from './connection';
-import { within } from './deadline';
+import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
 
 export interface SessionSummary {
@@ -41,6 +41,8 @@ export const errorText = safeErrorText;
 
 const RELOADS_AT_ONCE = 4;
 const CATALOG_RETRY_MS = 5000;
+const UNSETTLED_RETRY_MS = 30_000;
+const UNSETTLED_RETRIES = 3;
 
 /** Runs `task` over `items`, `size` at a time. */
 async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
@@ -72,6 +74,7 @@ export class Hub {
   catalogFresh = false;
   /** OpenCode never reported the folder as loaded, so the list may be incomplete. */
   catalogUnsettled = false;
+  private unsettledReads = 0;
   /** Runs that started or ended while the running set was being read, which the answer may predate. */
   private activity?: Map<string, boolean>;
   private disposed = false;
@@ -137,6 +140,8 @@ export class Hub {
   async onReady(client: Client): Promise<void> {
     this.client = client;
     this.catalogFresh = false;
+    // What failed on the last connection says nothing about this one.
+    this.catalogFailed = false;
     // Open chats come back without waiting for the folder to finish loading.
     const restore = async () => {
       const activity = (this.activity = new Map<string, boolean>());
@@ -147,11 +152,10 @@ export class Hub {
       });
       // A newer connection has taken over; this one's answers are out of date.
       if (client !== this.client) return;
-      if (active) {
-        this.active.clear();
-        Object.keys(active).forEach((id) => this.active.add(id));
-        activity.forEach((running, id) => (running ? this.active.add(id) : this.active.delete(id)));
-      }
+      // Without an answer, only what has been reported since this connection is known.
+      this.active.clear();
+      Object.keys(active ?? {}).forEach((id) => this.active.add(id));
+      activity.forEach((running, id) => (running ? this.active.add(id) : this.active.delete(id)));
       this.activity = undefined;
       // One `active` answer serves every tab, and only a few tabs load at a time.
       await inBatches([...this.chats], RELOADS_AT_ONCE, async (chat) => {
@@ -240,6 +244,9 @@ export class Hub {
     this.catalogFresh = client === this.client;
     this.catalogFailed = false;
     this.catalogUnsettled = unsettled;
+    this.unsettledReads = unsettled ? this.unsettledReads + 1 : 0;
+    // A folder with no plugins at all never reports as loaded, so this is not tried for ever.
+    if (unsettled && this.unsettledReads <= UNSETTLED_RETRIES) this.reloadCatalogSoon(UNSETTLED_RETRY_MS);
     // Replies already on screen are labelled from the catalog.
     this.chats.forEach((chat) => chat.postTranscript());
   }
@@ -277,9 +284,11 @@ export class Hub {
     this.deleting.add(id);
     try {
       await this.client.session.remove({ sessionID: id }, within());
-    } finally {
-      this.deleting.delete(id);
+    } catch (error) {
+      if (!mayHaveArrived(error)) this.deleting.delete(id);
+      throw error;
     }
+    this.deleting.delete(id);
     this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
     this.sessionsChanged();
     return true;

@@ -147,8 +147,10 @@ test('the running agent is shown while a response runs', async () => {
   hub.dispose();
 });
 
-test('a model list that could not be refreshed is marked stale and stops authorising sends', async () => {
+test('a model list that could not be refreshed is marked stale and stops authorising sends', async (t) => {
   const { hub, chat, client, calls } = await readyHub();
+  // A failed load keeps a retry timer running until the hub is disposed.
+  t.after(() => hub.dispose());
   await chat.open('ses_1');
   client.model.list = async () => {
     throw new Error('provider down');
@@ -175,7 +177,7 @@ test('a picked agent that disappears blocks the send instead of using another', 
 
 test('chats and pending requests come back when the running set cannot be read', async () => {
   const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
-  const { hub, chat } = await readyHub();
+  const { hub, chat, posted } = await readyHub();
   await chat.open('ses_1');
   const next = fakeClient({ permissions: [request] });
   next.client.session.active = async () => {
@@ -187,6 +189,35 @@ test('chats and pending requests come back when the running set cannot be read',
   assert.equal(named(next.calls, 'message.list').length, 1, 'the transcript was read');
   assert.equal(chat.state().permissions.length, 1);
   assert.equal(chat.state().blocked, undefined);
+  assert.match(warnings(chat), /Could not tell whether a response is running/);
+  assert.ok(!errors(posted).some((text) => /open the chat/.test(text)), errors(posted).join(' '));
+  hub.dispose();
+});
+
+test('a turn that could not be seen is found before anything is switched or sent', async () => {
+  const { hub, client, calls, posted } = await readyHub({}, ['opencode/mimo']);
+  const chat = hub.createChat((message) => posted.push(message));
+  const active = client.session.active;
+  client.session.active = async () => {
+    throw new Error('busy');
+  };
+  await chat.open('ses_1');
+  await chat.pickModel();
+  client.session.active = async () => ({ ses_1: {} });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(chat.state().busy, true);
+  client.session.active = async () => {
+    throw new Error('busy');
+  };
+  const idle = hub.createChat(() => {});
+  await idle.open('ses_1');
+  await idle.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0, 'not knowing is not idle');
+  client.session.active = active;
+  await idle.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 1);
   hub.dispose();
 });
 
@@ -207,19 +238,54 @@ test('a turn that ends while the running set is being read is not marked running
 });
 
 test('every read and change sent to OpenCode carries a deadline', async () => {
-  const { hub, chat, client } = await readyHub();
-  const missing: string[] = [];
-  for (const method of ['get', 'create', 'interrupt'] as const) {
-    const original = client.session[method];
-    client.session[method] = async (input: unknown, options?: { signal?: AbortSignal }) => {
-      if (!options?.signal) missing.push(method);
-      return original(input);
-    };
-  }
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const form = { id: 'frm_1', sessionID: 'ses_1', title: 'Pick', fields: [{ key: 'a', type: 'boolean' }] };
+  const { hub, client, ui } = await readyHub({ permissions: [request], forms: [form] }, ['opencode/mimo', 'free']);
+  client.session.inbox.cancel = async () => {};
+  client.session.update = async () => {};
+  client.session.remove = async () => {};
+  const missing = new Set<string>();
+  const seen = new Set<string>();
+  const watch = (target: Record<string, any>, prefix: string) => {
+    for (const [key, value] of Object.entries(target)) {
+      if (typeof value !== 'function') watch(value, `${prefix}${key}.`);
+      else {
+        target[key] = async (...args: any[]) => {
+          const name = `${prefix}${key}`;
+          seen.add(name);
+          // The options come last, after the input when there is one.
+          if (!args.at(-1)?.signal) missing.add(name);
+          return value(...args);
+        };
+      }
+    }
+  };
+  watch(client, '');
+  const chat = hub.createChat(() => {});
   await chat.send('hello');
   await chat.open('ses_1');
+  await chat.pickModel();
+  await chat.pickAgent();
+  await chat.send('again');
   await chat.stop();
-  assert.deepEqual(missing, []);
+  chat.onEvent('session.inbox.enqueued', {
+    sessionID: 'ses_1',
+    inboxID: 'msg_q',
+    item: { type: 'user', payload: { text: 'later' }, delivery: 'queue' },
+  });
+  await chat.handle({ type: 'removeQueued', id: 'msg_q' });
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
+  await chat.handle({ type: 'formReply', formID: 'frm_1', answer: { a: true } });
+  await chat.handle({ type: 'formCancel', formID: 'frm_1' });
+  await hub.loadCatalog();
+  await hub.sessions();
+  ui.input = async () => 'New title';
+  await hub.renameSession('ses_1', 'Chat');
+  await hub.deleteSession('ses_1', 'Chat');
+  assert.deepEqual([...missing], []);
+  for (const name of ['session.switchModel', 'session.switchAgent', 'session.inbox.cancel', 'session.form.reply', 'session.form.cancel', 'permission.reply', 'session.remove', 'model.list']) {
+    assert.ok(seen.has(name), `${name} was not exercised`);
+  }
   hub.dispose();
 });
 
@@ -250,7 +316,8 @@ test('a queued message is only removed once OpenCode no longer lists it', async 
 test('"Always allow" needs a known scope and a confirmation', async () => {
   const bare = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
   const scoped = { id: 'per_2', sessionID: 'ses_1', action: 'bash', resources: ['ls'], save: ['ls *'] };
-  const { hub, chat, calls, ui } = await readyHub({ permissions: [bare, scoped] });
+  const { hub, calls, ui, posted } = await readyHub({ permissions: [bare, scoped] });
+  const chat = hub.createChat((message) => posted.push(message));
   await chat.open('ses_1');
   const asked: string[] = [];
   let agree = false;
@@ -258,11 +325,15 @@ test('"Always allow" needs a known scope and a confirmation', async () => {
     asked.push(message);
     return agree;
   };
+  const refusedFor = () => posted.filter((message: any) => message.type === 'error').map((message: any) => message.requestID);
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'always' });
   assert.equal(asked.length, 0);
+  assert.match(errors(posted).join(' '), /did not say what/);
+  assert.deepEqual(refusedFor(), ['per_1']);
   await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
   assert.match(asked[0], /ls \*/);
   assert.equal(named(calls, 'permission.reply').length, 0);
+  assert.deepEqual(refusedFor(), ['per_1', 'per_2'], 'declining re-enables the card');
   agree = true;
   await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
   assert.equal(named(calls, 'permission.reply').length, 1);

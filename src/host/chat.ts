@@ -26,7 +26,7 @@ import {
 import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
-import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, within } from './deadline';
+import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
 import { errorText, KEY, type Hub } from './hub';
 import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
@@ -66,6 +66,8 @@ export class Chat {
   private pendingID?: string;
   private readonly transcript = new Transcript();
   private busy = false;
+  /** Set when OpenCode could not be asked whether a response is running. */
+  private runUnknown = false;
   private sending = false;
   private pickedAgent?: string;
   private pickedModel?: ModelRef;
@@ -183,6 +185,9 @@ export class Chat {
       this.hub.catalogFailed && !this.hub.catalog
         ? ['Could not load models. Run "Ignition: Reconnect".']
         : [...(selection?.warnings ?? [])];
+    if (this.runUnknown && !this.busy) {
+      warnings.push('Could not tell whether a response is running in this chat. It is checked again before sending.');
+    }
     if (this.hub.catalogFailed && this.hub.catalog) {
       warnings.push('Could not refresh the model list, so what is shown may be out of date.');
     } else if (this.hub.catalogUnsettled) {
@@ -397,6 +402,8 @@ export class Chat {
       this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
       this.busy = active ? id in active : this.hub.active.has(id);
+      this.runUnknown = !active && !this.busy;
+      if (this.runUnknown) this.hub.ui.log(`could not tell whether ${id} is running`);
       if (!this.busy) this.running = undefined;
       this.queued = new Map(
         (inbox as any[])
@@ -591,7 +598,9 @@ export class Chat {
       this.error(
         this.sending
           ? 'The previous message is still being sent. Your message was not sent.'
-          : 'OpenCode is not ready yet. Your message was not sent.',
+          : this.hub.catalogFailed
+            ? 'The model list could not be refreshed, so your message was not sent. It is being retried.'
+            : 'OpenCode is not ready yet. Your message was not sent.',
       );
       return;
     }
@@ -630,7 +639,11 @@ export class Chat {
       if (session) {
         // The chat may have changed in another client since it was last read.
         const reverts = this.revertEvents;
-        const info = await client.session.get({ sessionID: session.id }, within());
+        // A chat shown as idle is asked about too: switching would change a turn that is running.
+        const [info, active] = await Promise.all([
+          client.session.get({ sessionID: session.id }, within()),
+          queueing ? undefined : client.session.active(within()),
+        ]);
         if (moved()) return;
         if (!this.hub.owns(info.location?.directory)) {
           this.blockSession(
@@ -650,6 +663,14 @@ export class Chat {
         }
         if (reverts === this.revertEvents) this.revert = undefined;
         if (!queueing) {
+          this.runUnknown = false;
+          if (active && session.id in active) {
+            this.busy = true;
+            restore();
+            this.postState();
+            this.error('A response is running in this chat. Check it, then send again to queue your message.');
+            return;
+          }
           session.agent = info.agent;
           session.model = info.model;
           const now = this.selection();
@@ -758,7 +779,7 @@ export class Chat {
         if (this.sessionID === id) await this.open(id);
       }
     } catch (error) {
-      this.fail('Could not stop the response', error);
+      this.fail(mayHaveArrived(error) ? 'Could not confirm that the response stopped' : 'Could not stop the response', error);
     }
   }
 
@@ -950,6 +971,7 @@ export class Chat {
         this.busy = true;
         break;
       case 'session.step.started': {
+        this.busy = true;
         this.running = { agent: data.agent, model: data.model };
         const changed = this.transcript.apply(type, data);
         if (changed) this.postItem(changed);
@@ -1180,8 +1202,10 @@ export class Chat {
       await send(client);
     } catch (error) {
       this.hub.ui.log(`reply failed: ${errorText(error)}`);
-      return this.error(`Could not send the reply: ${errorText(error)}`, requestID);
+      const what = mayHaveArrived(error) ? 'The reply may or may not have arrived' : 'Could not send the reply';
+      this.error(`${what}: ${errorText(error)}`, requestID);
     }
+    // OpenCode's list says whether the request is still waiting.
     return this.hub.refreshRequests();
   }
 
