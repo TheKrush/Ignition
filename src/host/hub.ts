@@ -43,6 +43,7 @@ const RELOADS_AT_ONCE = 4;
 const CATALOG_RETRY_MS = 5000;
 const UNSETTLED_RETRY_MS = 30_000;
 const UNSETTLED_RETRIES = 3;
+const DELETE_PENDING_MS = 60_000;
 
 /** Runs `task` over `items`, `size` at a time. */
 async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
@@ -75,6 +76,7 @@ export class Hub {
   /** OpenCode never reported the folder as loaded, so the list may be incomplete. */
   catalogUnsettled = false;
   private unsettledReads = 0;
+  private unsettledTimer?: ReturnType<typeof setTimeout>;
   /** Runs that started or ended while the running set was being read, which the answer may predate. */
   private activity?: Map<string, boolean>;
   private disposed = false;
@@ -142,6 +144,7 @@ export class Hub {
     this.catalogFresh = false;
     // What failed on the last connection says nothing about this one.
     this.catalogFailed = false;
+    this.unsettledReads = 0;
     // Open chats come back without waiting for the folder to finish loading.
     const restore = async () => {
       const activity = (this.activity = new Map<string, boolean>());
@@ -246,7 +249,11 @@ export class Hub {
     this.catalogUnsettled = unsettled;
     this.unsettledReads = unsettled ? this.unsettledReads + 1 : 0;
     // A folder with no plugins at all never reports as loaded, so this is not tried for ever.
-    if (unsettled && this.unsettledReads <= UNSETTLED_RETRIES) this.reloadCatalogSoon(UNSETTLED_RETRY_MS);
+    // On its own timer, so it never pushes back a sooner reload asked for by an event.
+    clearTimeout(this.unsettledTimer);
+    if (unsettled && this.unsettledReads <= UNSETTLED_RETRIES && !this.disposed) {
+      this.unsettledTimer = setTimeout(() => this.reloadCatalogSoon(0), UNSETTLED_RETRY_MS);
+    }
     // Replies already on screen are labelled from the catalog.
     this.chats.forEach((chat) => chat.postTranscript());
   }
@@ -285,8 +292,17 @@ export class Hub {
     try {
       await this.client.session.remove({ sessionID: id }, within());
     } catch (error) {
-      if (!mayHaveArrived(error)) this.deleting.delete(id);
-      throw error;
+      this.ui.log(`could not delete a chat: ${errorText(error)}`);
+      if (mayHaveArrived(error)) {
+        // It may still happen, and would still be this window's doing, for a while.
+        setTimeout(() => this.deleting.delete(id), DELETE_PENDING_MS).unref?.();
+        this.ui.notify('OpenCode did not answer, so the chat may or may not have been deleted.');
+      } else {
+        this.deleting.delete(id);
+        this.ui.notify(`Could not delete the chat: ${errorText(error)}`);
+      }
+      this.sessionsChanged();
+      return false;
     }
     this.deleting.delete(id);
     this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
@@ -423,6 +439,7 @@ export class Hub {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.unsettledTimer);
     clearTimeout(this.requestTimer);
     clearTimeout(this.catalogTimer);
     clearTimeout(this.listTimer);

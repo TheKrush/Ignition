@@ -10,28 +10,32 @@ const MAX_REDACTED = 8000;
 const SECRET_NAME = 'authorization|password|passwd|pwd|token|secret|api[_ -]?key|access[_-]?key|private[_-]?key|cookie|credential';
 /** A secret's name, with any prefix and the usual endings: `DB_PASSWORD`, `secret_key`, `TOKEN_VALUE`. */
 const NAMED = `(?<![\\w-])([\\w-]*(?:${SECRET_NAME})(?:[_-]?(?:key|value))?s?)`;
-const QUOTED = `\\\\?"[^"]*"|'[^']*'`;
-/** Everything after `Authorization:` up to a quote or the end of the line, whatever the scheme. */
-const AUTH_HEADER = /(authorization\\?["']?\s*[:=]\s*\\?["']?)[^"'\\\r\n]+/gi;
+/** A quoted value, including one inside escaped JSON and one with escaped quotes in it. */
+const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
+/** Schemes whose value runs to the end of the line; any other is one word. */
+const AUTH_HEADER =
+  /(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:aws4-[\w-]+|digest|oauth|hawk|apikey)\s+[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+)?[^\s"'\\,]+)/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
-/** `--password value`, `--token=value` and the like. */
-const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|\\s+)(${QUOTED}|\\S+)`, 'gi');
-const USER_FLAG = /((?:^|\s)(?:-u|--user)\s+)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:"']+:\S+)/g;
+/** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
+const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
+/** `curl -u user:password`. Other tools use `-u` for harmless things, so only curl's is taken. */
+const USER_FLAG = /(\bcurl\b[^\r\n]*?\s(?:-u|--user)(?:\s+|=)?)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:"'=]+:\S+)/g;
+const KEY_PROVIDED = /(api key provided:\s*)[^\s"',]+/gi;
 /** A quoted name, as in JSON: an unquoted value ends where the next member begins. */
 const JSON_SECRET = new RegExp(`${NAMED}(\\\\?["']\\s*:\\s*)(${QUOTED}|[^\\s,}\\]]+)`, 'gi');
 /** `name=value`: the value runs to the next space, since a password may hold any punctuation. */
 const ASSIGNED_SECRET = new RegExp(`${NAMED}(\\s*[:=]\\s*)(${QUOTED}|\\S+)`, 'gi');
-const QUERY_SECRET = /([?&](?:key|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential)=)[^&\s"']+/gi;
+const QUERY_SECRET = /([?&](?:key|code|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential)=)[^&\s"']+/gi;
 const BARE_KEY = /(?<![\w-])(key=)\S+/gi;
 const QUOTED_SECRET = new RegExp(`\\b(${SECRET_NAME})(\\s+)(${QUOTED})`, 'gi');
-/** `key "value"`, where the value reads as a credential rather than a setting's name. */
-const QUOTED_KEY = /((?<![A-Za-z])key)(\s+)("[^"\s]*"|'[^'\s]*')/gi;
 /** `password hunter2`: a value that does not read as an ordinary word. */
 const SPACED_SECRET = new RegExp(`\\b((?:${SECRET_NAME})s?)(\\s+)(?=\\S*[0-9!@#$%^&*+=])\\S+`, 'gi');
 const BEARER = /\bbearer\s+\S+/gi;
 const BASIC = /\b[Bb]asic\s+(?=[A-Za-z0-9+/]*[A-Z0-9+/=])[A-Za-z0-9+/=]{6,}/g;
-const KNOWN_KEYS = /\b(?:sk|rk|pk|ghp|gho|ghs|ghu|github_pat|xox[abprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b/g;
-const URL_CREDENTIALS = /(\/\/)[^\s/@"']+@/g;
+const KNOWN_KEYS =
+  /\b(?:sk|rk|pk|ghp|gho|ghs|ghu|github_pat|xox[abprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{2,}\.[\w-]{2,}/g;
+/** A password may hold a quote; a quote that closes a JSON string ends the address instead. */
+const URL_CREDENTIALS = /(\/\/)(?:[^\s/@:"']*:(?:[^\s/@"']|["'](?![,}\]\s]))+|[^\s/@:"'?#]+)@/g;
 const OPAQUE = /[A-Za-z0-9_\-+/=]{32,}/g;
 /** A profile folder name may contain spaces and apostrophes; at the end of a text, a second name is taken too. */
 const WINDOWS_HOME =
@@ -62,7 +66,9 @@ export function classifyError(error: unknown): ErrorKind {
 
 /** A count or a flag under a secret-sounding name, such as `max_tokens: 4096`, is not a secret. */
 function keyed(all: string, name: string, separator: string, value: string): string {
-  const plain = value.replace(/[,;}\]]+$/, '');
+  // Already hidden by an earlier rule; what follows the marker is not part of a secret.
+  if (value.startsWith('[redacted]')) return all;
+  const plain = value.replace(/\W+$/, '');
   if (/^(null|true|false)$/.test(plain) || (/tokens$/i.test(name) && /^\d+$/.test(plain))) return all;
   return `${name}${separator}[redacted]`;
 }
@@ -83,13 +89,11 @@ export function redactSecrets(value: string): string {
     .replace(QUERY_SECRET, '$1[redacted]')
     .replace(USER_FLAG, '$1[redacted]')
     .replace(FLAG_SECRET, '$1$2[redacted]')
+    .replace(KEY_PROVIDED, '$1[redacted]')
     .replace(JSON_SECRET, keyed)
     .replace(ASSIGNED_SECRET, keyed)
     .replace(BARE_KEY, '$1[redacted]')
     .replace(QUOTED_SECRET, '$1$2[redacted]')
-    .replace(QUOTED_KEY, (all, name: string, space: string, quoted: string) =>
-      /\d/.test(quoted) || quoted.length > 14 ? `${name}${space}[redacted]` : all,
-    )
     .replace(SPACED_SECRET, '$1$2[redacted]')
     .replace(KNOWN_KEYS, '[redacted]');
   return value.length > MAX_REDACTED ? `${clean.slice(0, MAX_REDACTED)}...` : clean;

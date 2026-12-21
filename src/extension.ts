@@ -441,7 +441,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const attachments = await fileAttachments([target]);
       if (attachments.length) (await currentChat()).addAttachments(attachments);
     }),
-    command('stop', async () => (await targetChat('Stop which chat?', (chat) => chat.state().busy))?.stop()),
+    command('stop', async () => (await targetChat('Stop which chat?', (chat) => chat.mayBeRunning))?.stop()),
     command('copyLastResponse', async () =>
       (await targetChat('Copy the last response of which chat?', () => true))?.copyResponse(),
     ),

@@ -58,7 +58,6 @@ test('quoted, spaced and less common secret shapes are removed whole', () => {
     ['Authorization: AWS4-HMAC-SHA256 Credential=AB/1, Signature=deadbeef', 'deadbeef'],
     ['GET https://host/x?sig=abcdef&y=1', 'abcdef'],
     ['curl -u someone:letmein https://host', 'letmein'],
-    ['bad key "a1b2c3d4"', 'a1b2c3d4'],
     ['{"password":abc123,"x":1}', 'abc123'],
   ];
   for (const [line, secret] of samples) {
@@ -370,5 +369,125 @@ test('a chat that moved to another folder refreshes the list', async () => {
   hub.onEvent({ type: 'session.moved', data: { sessionID: 'ses_elsewhere' } });
   await settle(400);
   assert.equal(refreshes, 1);
+  hub.dispose();
+});
+
+// --- found by review of the repairs ---------------------------------------------------
+
+test('a turn that starts while the chat is being checked is not switched', async () => {
+  const { hub, client, calls, posted } = await readyHub({}, ['opencode/mimo']);
+  const chat = hub.createChat((message) => posted.push(message));
+  await chat.open('ses_1');
+  await chat.pickModel();
+  const get = client.session.get;
+  client.session.get = async (input: unknown) => {
+    chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+    return get(input);
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('a turn that ends while the chat is being checked does not leave it marked running', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  await chat.open('ses_1');
+  // Once: the event reloads the chat, which asks again.
+  let ended = false;
+  client.session.active = async () => {
+    if (ended) return {};
+    ended = true;
+    chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
+    return { ses_1: {} };
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
+
+test('a new chat does not inherit doubt about the last one', async () => {
+  const { hub, chat, client } = await readyHub();
+  client.session.active = async () => {
+    throw new Error('busy');
+  };
+  await chat.open('ses_1');
+  assert.equal(chat.mayBeRunning, true);
+  chat.reset();
+  assert.equal(chat.mayBeRunning, false);
+  assert.doesNotMatch(warnings(chat), /Could not tell/);
+  hub.dispose();
+});
+
+test('runs that cannot be confirmed after a reconnect are not kept', async () => {
+  const { hub } = await readyHub();
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'ses_old' } });
+  const next = fakeClient();
+  next.client.session.active = async () => {
+    throw new Error('busy');
+  };
+  hub.onStatus('connecting');
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(next.client);
+  assert.equal(hub.active.has('ses_old'), false);
+  hub.dispose();
+});
+
+test('a delete that got no answer is worded as uncertain and is still treated as ours', async () => {
+  const { hub, client, ui } = await readyHub();
+  const notices: string[] = [];
+  ui.notify = (message) => void notices.push(message);
+  client.session.remove = async () => {
+    throw new Error('Transport: The operation was aborted due to timeout');
+  };
+  assert.equal(await hub.deleteSession('ses_1', 'Chat'), false);
+  assert.match(notices.join(' '), /may or may not/);
+  assert.ok(hub.deleting.has('ses_1'));
+  client.session.remove = async () => {
+    throw Object.assign(new Error('no'), { _tag: 'SessionNotFoundError' });
+  };
+  assert.equal(await hub.deleteSession('ses_2', 'Chat'), false);
+  assert.equal(hub.deleting.has('ses_2'), false);
+  hub.dispose();
+});
+
+test('a reply that got no answer is not reported as unsent', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const { hub, client, posted } = await readyHub({ permissions: [request] });
+  const chat = hub.createChat((message) => posted.push(message));
+  await chat.open('ses_1');
+  client.permission.reply = async () => {
+    throw new Error('Transport: fetch failed');
+  };
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
+  assert.match(errors(posted).join(' '), /may or may not have arrived/);
+  hub.dispose();
+});
+
+test('a remembered agent that is gone is named', async () => {
+  const { hub, store } = await readyHub();
+  store.set('lastAgent', 'removed');
+  assert.match(warnings(hub.createChat(() => {})), /last agent removed is not available/);
+  hub.dispose();
+});
+
+test('an unfinished folder is read again, but not for ever', async (t) => {
+  const { hub, client } = await readyHub();
+  let reads = 0;
+  client.plugin.list = async () => ({ data: [] });
+  const models = client.model.list;
+  client.model.list = async (input: unknown) => {
+    reads++;
+    return models(input);
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  void hub.loadCatalog();
+  // Each step lets the pending promises run before the clock moves again.
+  for (let step = 0; step < 1500; step++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(500);
+  }
+  assert.equal(reads, 4, 'the first read and three more');
+  assert.equal(hub.catalogUnsettled, true);
   hub.dispose();
 });

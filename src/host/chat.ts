@@ -68,6 +68,8 @@ export class Chat {
   private busy = false;
   /** Set when OpenCode could not be asked whether a response is running. */
   private runUnknown = false;
+  /** Counts run events, so an older answer about what is running is not believed over them. */
+  private runEvents = 0;
   private sending = false;
   private pickedAgent?: string;
   private pickedModel?: ModelRef;
@@ -321,6 +323,7 @@ export class Chat {
     this.submitted = undefined;
     this.changedElsewhere = undefined;
     this.revert = undefined;
+    this.runUnknown = false;
   }
 
   /** Keeps this tab bound to a chat it must not use, with the reason shown and a way out. */
@@ -639,6 +642,7 @@ export class Chat {
       if (session) {
         // The chat may have changed in another client since it was last read.
         const reverts = this.revertEvents;
+        const runs = this.runEvents;
         // A chat shown as idle is asked about too: switching would change a turn that is running.
         const [info, active] = await Promise.all([
           client.session.get({ sessionID: session.id }, within()),
@@ -664,15 +668,10 @@ export class Chat {
         if (reverts === this.revertEvents) this.revert = undefined;
         if (!queueing) {
           this.runUnknown = false;
-          if (active && session.id in active) {
-            this.busy = true;
-            restore();
-            this.postState();
-            this.error('A response is running in this chat. Check it, then send again to queue your message.');
-            return;
-          }
+          // What is shown follows what OpenCode says, whether or not this is sent.
           session.agent = info.agent;
           session.model = info.model;
+          if (this.busy || (runs === this.runEvents && active && session.id in active)) return this.foundRunning(restore);
           const now = this.selection();
           if (!sameRef(now?.model, model) || now?.agent?.id !== agent) {
             // What the user saw is no longer what would be sent: show the new state and let them decide.
@@ -719,6 +718,8 @@ export class Chat {
           if (moved()) return;
         }
       }
+      // A turn may have started while the chat was being switched.
+      if (!queueing && this.busy) return this.foundRunning(restore);
       // A revert may have been staged while the chat was being switched.
       if (this.revert) {
         restore();
@@ -766,6 +767,19 @@ export class Chat {
       this.postState();
     }
     if (submission) await this.afterSubmit(client, submission);
+  }
+
+  /** A turn this send did not know about: nothing more is changed or sent. */
+  private foundRunning(restore: () => void): void {
+    this.busy = true;
+    restore();
+    this.postState();
+    this.error('A response is running in this chat. Check it, then send again to queue your message.');
+  }
+
+  /** True when a response is running, or might be and OpenCode could not say. */
+  get mayBeRunning(): boolean {
+    return this.busy || this.runUnknown;
   }
 
   async stop(): Promise<void> {
@@ -968,9 +982,11 @@ export class Chat {
     }
     switch (type) {
       case 'session.execution.started':
+        this.runEvents++;
         this.busy = true;
         break;
       case 'session.step.started': {
+        this.runEvents++;
         this.busy = true;
         this.running = { agent: data.agent, model: data.model };
         const changed = this.transcript.apply(type, data);
@@ -997,6 +1013,8 @@ export class Chat {
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':
+        this.runEvents++;
+        this.runUnknown = false;
         this.busy = false;
         this.running = undefined;
         this.submitted = undefined;
