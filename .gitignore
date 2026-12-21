@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# VS Code extension build and test output
+out/
+dist/
+.vscode-test/
+*.vsix
+
+# Test and coverage output
+coverage/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS files
+.DS_Store
