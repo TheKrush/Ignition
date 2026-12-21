@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -17,8 +17,9 @@ test('only paths strictly below the folder are inside it', () => {
   assert.ok(!isInside(root, `${root}-other${process.platform === 'win32' ? '\\' : '/'}a.ts`));
 });
 
-test('a link inside the folder cannot lead outside it', async () => {
+test('a link inside the folder cannot lead outside it', async (t) => {
   const base = mkdtempSync(join(tmpdir(), 'ignition-paths-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, 'root');
   const outside = join(base, 'outside');
   mkdirSync(root);
