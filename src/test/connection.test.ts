@@ -29,7 +29,8 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
       calls.push('ensure');
       return endpoint(`e${calls.length}`);
     },
-    make: () => {
+    make: (target) => {
+      probed.push(target.url);
       const script = scripts[Math.min(made++, scripts.length - 1)];
       const client = {
         server: {
@@ -49,6 +50,7 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
       return client as unknown as Client;
     },
   };
+  const probed: string[] = [];
   const connection = new Connection(
     () => 'opencode',
     {
@@ -59,8 +61,26 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
     deps,
     { backoff: [5], infoTimeoutMs: 30, idleMs: 60, ...options },
   );
-  return { connection, calls, statuses, registered };
+  return { connection, calls, statuses, registered, probed };
 }
+
+/** Runs the connection until `check` holds, and stops it whether or not that happens. */
+async function run(connection: Connection, check: () => boolean): Promise<void> {
+  connection.start();
+  try {
+    await until(check);
+  } finally {
+    connection.dispose();
+  }
+}
+
+const count = (calls: string[], wanted: string) => calls.filter((call) => call === wanted).length;
+const refused = async (): Promise<never> => {
+  throw new Error('Transport: fetch failed');
+};
+const rejected = async (): Promise<never> => {
+  throw Object.assign(new Error('Authentication required'), { name: 'UnauthorizedError', _tag: 'UnauthorizedError' });
+};
 
 const hang = (signal: AbortSignal | undefined) =>
   new Promise<{ version: string }>((_resolve, reject) => {
@@ -113,23 +133,58 @@ test('a single refused connection does not ask for a new service', async () => {
   assert.equal(calls.filter((call) => call === 'ensure').length, 1);
 });
 
-test('rejected credentials lead to looking for the service again', async () => {
-  const rejected = async () => {
-    throw Object.assign(new Error('Authentication required'), { name: 'UnauthorizedError', _tag: 'UnauthorizedError' });
-  };
+test('credentials rejected twice running lead to looking for the service again', async () => {
+  const { connection, calls } = harness([{ subscribe: oneEvent }, { info: rejected }, { info: rejected }, {}]);
+  await run(connection, () => count(calls, 'ensure') >= 2);
+  assert.deepEqual(calls.slice(0, 6), ['ensure', 'info', 'ready', 'info', 'info', 'ensure']);
+});
+
+test('one rejected answer does not ask for a new service', async () => {
   const { connection, calls } = harness([{ subscribe: oneEvent }, { info: rejected }, { subscribe: staysOpen }]);
-  connection.start();
-  await until(() => calls.filter((call) => call === 'ensure').length >= 2);
-  connection.dispose();
+  await run(connection, () => count(calls, 'ready') >= 2);
+  assert.equal(count(calls, 'ensure'), 1);
+});
+
+test('refusals separated by a slow answer are not in a row', async () => {
+  const { connection, calls } = harness([
+    { subscribe: oneEvent },
+    { info: refused },
+    { info: hang },
+    { info: refused },
+    { subscribe: staysOpen },
+  ]);
+  await run(connection, () => count(calls, 'ready') >= 2);
+  assert.equal(count(calls, 'ensure'), 1);
+});
+
+test('a slow first answer after starting a service does not start it again', async () => {
+  const { connection, calls } = harness([{ info: hang }, { info: hang }, { subscribe: staysOpen }]);
+  await run(connection, () => calls.includes('ready'));
+  assert.equal(count(calls, 'ensure'), 1);
+});
+
+test('an unsupported registered service is left alone', async () => {
+  const { connection, calls, statuses, registered } = harness([{ info: async () => ({ version: '1.9.0' }) }]);
+  registered.endpoint = endpoint('old');
+  await run(connection, () => statuses.filter((status) => status === 'error').length >= 3);
+  assert.ok(!calls.includes('ensure'));
 });
 
 test('a healthy registered service is used without ensure, on first connect and after it is replaced', async () => {
-  const { connection, calls, registered } = harness([{ subscribe: oneEvent }, { subscribe: staysOpen }]);
+  const { connection, calls, registered, probed } = harness([
+    {
+      subscribe: async function* () {
+        yield { type: 'server.connected' };
+        // Replaced while this window was connected to it.
+        registered.endpoint = endpoint('replacement');
+      },
+    },
+    { subscribe: staysOpen },
+  ]);
   registered.endpoint = endpoint('registered');
-  connection.start();
-  await until(() => calls.filter((call) => call === 'ready').length >= 2);
-  connection.dispose();
+  await run(connection, () => count(calls, 'ready') >= 2);
   assert.ok(!calls.includes('ensure'));
+  assert.deepEqual(probed, [endpoint('registered').url, endpoint('replacement').url]);
 });
 
 test('a service that never answers info is given up on after the deadline', async () => {

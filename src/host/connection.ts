@@ -22,10 +22,12 @@ const BACKOFF = [1000, 2000, 5000, 10000];
 /** How long the service gets to answer `info`, and how long the event stream may stay silent (it pings every 15 s). */
 const INFO_TIMEOUT_MS = 5000;
 const IDLE_MS = 45_000;
-/** A service is taken to be gone only when it refuses this many times in a row. */
-const REFUSALS_BEFORE_START = 2;
+/** A service is given up on only when this many probes in a row find it gone or refusing us. */
+const STRIKES_BEFORE_START = 2;
 
 class UnsupportedVersion extends Error {}
+/** Already worded for the user. */
+class Waiting extends Error {}
 
 export type Endpoint = Awaited<ReturnType<typeof Service.ensure>>;
 
@@ -60,7 +62,7 @@ export class Connection {
    * would kill a shared service that is merely busy.
    */
   private endpoint?: Endpoint;
-  private refusals = 0;
+  private strikes = 0;
 
   constructor(
     private readonly command: () => string,
@@ -100,21 +102,25 @@ export class Connection {
     // A healthy registered service is used as it is, including one that replaced the last.
     const found = await this.deps.discover().catch(() => undefined);
     if (this.abort.signal.aborted) throw new Error('disposed');
-    if (found) this.endpoint = found;
+    if (found) {
+      // What an earlier service did says nothing about one found at another address.
+      if (found.url !== this.endpoint?.url) this.strikes = 0;
+      this.endpoint = found;
+    }
     if (this.endpoint) {
       const client = this.deps.make(this.endpoint);
       try {
         const info = await this.probe(client, stream);
-        this.refusals = 0;
+        this.strikes = 0;
         return { client, info };
       } catch (error) {
         if (error instanceof UnsupportedVersion || this.abort.signal.aborted || stream.signal.aborted) throw error;
         const kind = classifyError(error);
-        const gone = kind === 'unreachable' && ++this.refusals >= REFUSALS_BEFORE_START;
-        // Anything but a repeated refusal or new credentials means it is there but slow or
-        // unwell, so it is waited for and never replaced.
-        if (!gone && kind !== 'unauthorized') {
-          throw new Error(`OpenCode did not answer; waiting for it. (${safeErrorText(error)})`);
+        // A slow or unwell answer shows it is there, so it starts the count over: such a service
+        // is waited for and never replaced.
+        this.strikes = kind === 'unreachable' || kind === 'unauthorized' ? this.strikes + 1 : 0;
+        if (this.strikes < STRIKES_BEFORE_START) {
+          throw new Waiting(`Waiting for OpenCode. (${safeErrorText(error)})`);
         }
         this.endpoint = undefined;
       }
@@ -128,7 +134,7 @@ export class Connection {
     if (this.abort.signal.aborted) throw new Error('disposed');
     // Kept before it is probed, so a slow first answer does not run `ensure` again.
     this.endpoint = endpoint;
-    this.refusals = 0;
+    this.strikes = 0;
     const client = this.deps.make(endpoint);
     return { client, info: await this.probe(client, stream) };
   }
@@ -162,7 +168,8 @@ export class Connection {
         if (!this.abort.signal.aborted) this.listener.onStatus('connecting', 'The connection closed.');
       } catch (error) {
         if (!this.abort.signal.aborted) {
-          this.listener.onStatus(stream.signal.aborted ? 'connecting' : 'error', safeErrorText(error));
+          const message = error instanceof Waiting ? error.message : safeErrorText(error);
+          this.listener.onStatus(stream.signal.aborted ? 'connecting' : 'error', message);
         }
       } finally {
         clearTimeout(idle);
