@@ -12,6 +12,7 @@ import type { Attachment, PickRequest, Ui } from './host/ui';
 
 const PANEL = 'ignition.chat';
 const NEW_TITLE = 'New chat';
+const UNLISTED = 'ignition.unlisted';
 type NewAttachment = Omit<Attachment, 'id'>;
 
 /** The last real editor. A focused chat tab leaves `activeTextEditor` undefined. */
@@ -301,6 +302,12 @@ export function activate(context: vscode.ExtensionContext): void {
     onDidChangeTreeData: changed.event,
     getTreeItem(session) {
       const item = new vscode.TreeItem(session.title);
+      if (session.id === UNLISTED) {
+        item.description = 'click to retry';
+        item.iconPath = new vscode.ThemeIcon('warning');
+        item.command = { command: 'ignition.refresh', title: 'Retry' };
+        return item;
+      }
       item.id = session.id;
       item.contextValue = 'ignition.chat';
       item.description = session.waiting ? 'needs your answer' : age(session.updated);
@@ -315,7 +322,8 @@ export function activate(context: vscode.ExtensionContext): void {
         return await hub.sessions();
       } catch (error) {
         log(`could not list chats: ${errorText(error)}`);
-        return [];
+        // An empty list would read as "no chats", so the failure is a row of its own.
+        return [{ id: UNLISTED, title: 'Could not load chats', updated: 0, busy: false, waiting: false }];
       }
     },
   };

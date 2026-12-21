@@ -24,7 +24,7 @@ import {
   type WebviewMessage,
 } from '../core/protocol';
 import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
-import { Transcript, userItem, type Item } from '../core/transcript';
+import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { errorText, KEY, type Hub } from './hub';
 import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
@@ -86,6 +86,8 @@ export class Chat {
   private attachments: Attachment[] = [];
   private earlier?: string;
   private dirty = new Set<string>();
+  /** Items as last sent to the webview, to send only what was added. */
+  private readonly sentItems = new Map<string, Item>();
   private flushTimer?: ReturnType<typeof setTimeout>;
   private nextAttachment = 0;
   /** Bumped whenever another session is loaded, so slow loads for the old one are dropped. */
@@ -231,6 +233,8 @@ export class Chat {
 
   postTranscript(): void {
     this.dirty.clear();
+    this.sentItems.clear();
+    for (const item of this.transcript.list()) this.sentItems.set(item.id, item);
     this.post({ type: 'transcript', items: this.transcript.list().map((item) => this.view(item)) });
   }
 
@@ -244,7 +248,12 @@ export class Chat {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     for (const item of this.transcript.list()) {
-      if (this.dirty.has(item.id)) this.post({ type: 'item', item: this.view(item) });
+      if (!this.dirty.has(item.id)) continue;
+      const additions = appended(this.sentItems.get(item.id), item);
+      if (additions) {
+        for (const { key, text } of additions) this.post({ type: 'append', itemID: item.id, key, text });
+      } else this.post({ type: 'item', item: this.view(item) });
+      this.sentItems.set(item.id, item);
     }
     this.dirty.clear();
   }
@@ -317,12 +326,13 @@ export class Chat {
   }
 
   /** Refetches after a (re)connect or a finished turn. */
-  reload(): Promise<void> {
+  reload(active?: Record<string, unknown>): Promise<void> {
     const id = this.sessionID;
-    return id ? this.open(id) : Promise.resolve();
+    return id ? this.open(id, active) : Promise.resolve();
   }
 
-  async open(id: string): Promise<void> {
+  /** `known` is a `session.active` answer read for every tab at once; a retry reads it again. */
+  async open(id: string, known?: Record<string, unknown>): Promise<void> {
     const client = this.hub.client;
     if (!client) {
       this.pendingID = id;
@@ -350,7 +360,7 @@ export class Chat {
         const [page, inbox, active] = await Promise.all([
           client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }),
           client.session.inbox.list({ sessionID: id }),
-          client.session.active(),
+          known && attempt === 1 ? known : client.session.active(),
         ]);
         snapshot = [info, page, inbox, active] as const;
         if (generation !== this.generation) return;
@@ -555,7 +565,7 @@ export class Chat {
       this.error(`${blocked.message} Your message was not sent.`);
       return;
     }
-    if (!client || !selection || this.sending || this.pendingID) {
+    if (!client || !selection || this.sending || this.pendingID || !this.hub.catalogFresh) {
       restore();
       this.error(
         this.sending

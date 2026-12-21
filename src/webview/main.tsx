@@ -210,6 +210,21 @@ function App() {
           next[index] = message.item;
           return next;
         });
+      } else if (message.type === 'append') {
+        setItems((current) =>
+          current.map((item) =>
+            item.id !== message.itemID || item.kind !== 'assistant'
+              ? item
+              : {
+                  ...item,
+                  parts: item.parts.map((part) =>
+                    part.key === message.key && (part.type === 'text' || part.type === 'reasoning')
+                      ? { ...part, text: part.text + message.text }
+                      : part,
+                  ),
+                },
+          ),
+        );
       } else if (message.type === 'error') setError(message.text);
       else if (message.type === 'focus') input.current?.focus();
     };

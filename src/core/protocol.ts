@@ -83,6 +83,8 @@ export type HostMessage =
   | { type: 'state'; state: ViewState }
   | { type: 'transcript'; items: ItemView[] }
   | { type: 'item'; item: ItemView }
+  /** More text for one part of an item already sent, so a streaming reply is not resent whole. */
+  | { type: 'append'; itemID: string; key: string; text: string }
   | { type: 'draft'; text: string }
   /** Text to insert at the cursor. */
   | { type: 'typed'; text: string }

@@ -9,3 +9,4 @@ First release.
 * Streaming Markdown, copy response, code copy and insert.
 * Attachments, expandable tool activity, permission requests and questions.
 * Stop, queued follow-ups and automatic reconnection.
+* A message is never sent twice or silently lost when the connection drops, and a model, chat or folder that changed elsewhere is shown instead of being overwritten.

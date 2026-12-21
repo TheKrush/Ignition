@@ -60,22 +60,31 @@ For a new chat, the first of these that applies:
 
 In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never fills it in differently from what you saw. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
 
+A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again.
+
 Router models (for example an OpenRouter "auto" or "free" route) choose the upstream model on the provider's side. OpenCode records the router, so that is all Ignition can show.
+
+## When something goes wrong
+
+- **No answer to a message.** If the connection drops before OpenCode confirms a message, Ignition says so and does not resend it. **Check status** asks OpenCode whether it has the message; if it has no record you can send it again under the same id, or put it back in the box.
+- **A revert staged elsewhere.** Sending would make it permanent, so Ignition will not send until the revert is resolved in OpenCode.
+- **A chat from another folder, or one that cannot be opened.** The tab keeps that chat and offers to retry or start a new one. It is never silently replaced.
 
 ## Privacy & Data
 
 - **No telemetry.** Ignition sends nothing to its authors.
 - **It talks only to the OpenCode service on your machine.** OpenCode then contacts whichever model providers you configured.
 - **No credentials.** Ignition reads no API keys or sign-in files and provides no sign-in of its own. Use `opencode auth` for that.
-- **No conversation storage.** Chats live in OpenCode. Ignition stores only your favorites, last agent and model choices, and reasoning variants in VS Code's extension state.
+- **No conversation storage.** Chats live in OpenCode. Ignition stores your favorites, last agent and model choices, and reasoning variants in VS Code's extension state. So that a tab can be restored, VS Code also keeps each open chat tab's unsent draft text and chat id.
 - **The chat view is sandboxed.** It never sees the service address or password, runs no remote scripts, loads no remote images, and shows raw HTML from a model as text.
-- The **Ignition** output channel logs model ids, agent names, session ids and error messages, not prompts or replies.
+- The **Ignition** output channel logs model ids, agent names, session ids and shortened error messages with secrets removed, not prompts or replies.
 
 ### What Ignition reads and contacts
 
-- Runs: `opencode serve --service`, only when the background service is not already running.
+- Runs: `opencode serve --service`, only when the background service is not already running. OpenCode's client treats a registered service that stops answering while Ignition first connects as dead and replaces it. Once connected, Ignition waits for a slow service instead.
 - Reads: OpenCode's service registration file, through the official client, to find the local service.
 - Contacts: that local service over HTTP.
+- Reads and writes: files in the first workspace folder only, when you attach, insert or open them. **File or image from disk** is the way to attach something from elsewhere.
 
 Running an agent can read, change and execute things in your folder. OpenCode's permission settings decide what needs your approval.
 
@@ -108,7 +117,8 @@ No keyboard shortcuts are bound by default. In the message box, `Enter` sends, `
 - One workspace folder: the first one in a multi-root workspace.
 - The chat list shows the 100 most recent chats for the folder.
 - No fork, revert, diff review, slash commands, context or cost meter, provider or MCP setup screens. Use the OpenCode terminal app for those.
-- Attachments are limited to 8 MB when pasted or dropped. Dragging from the VS Code Explorer is not supported; use **Add File to Chat**.
+- Attachments are limited to 8 MB each when pasted or dropped, and a message to 20 attachments. Dragging from the VS Code Explorer is not supported; use **Add File to Chat**.
+- Follow-ups sent while a response is running wait for it to finish.
 - Developed and tested on Windows. CI builds and runs unit tests on Windows and Linux; macOS is untested.
 
 ## Development

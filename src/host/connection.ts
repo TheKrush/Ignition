@@ -8,6 +8,7 @@ export type Client = ReturnType<typeof OpenCode.make>;
 export interface ServerEvent {
   type: string;
   data?: any;
+  location?: { directory?: string };
 }
 
 export interface ConnectionListener {

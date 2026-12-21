@@ -38,6 +38,15 @@ export function sameFolder(a: string, b: string): boolean {
 
 export const errorText = safeErrorText;
 
+const RELOADS_AT_ONCE = 4;
+
+/** Runs `task` over `items`, `size` at a time. */
+async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
+  for (let start = 0; start < items.length; start += size) {
+    await Promise.all(items.slice(start, start + size).map(task));
+  }
+}
+
 export class Hub {
   client?: Client;
   catalog?: Catalog;
@@ -57,6 +66,9 @@ export class Hub {
   private catalogLoad = 0;
   /** Set when the last load failed, so tabs stop saying "loading". */
   catalogFailed = false;
+  /** False from a lost connection until the catalog has been read again, so nothing old is sent on. */
+  catalogFresh = false;
+  private requestsLoad = 0;
 
   constructor(
     readonly ui: Ui,
@@ -106,7 +118,10 @@ export class Hub {
   onStatus(status: 'connecting' | 'ready' | 'error', message?: string): void {
     if (status === 'ready') this.ui.log(`connected to OpenCode ${message ?? ''}`);
     else if (message) this.ui.log(`connection ${status}: ${message}`);
-    if (status !== 'ready') this.client = undefined;
+    if (status !== 'ready') {
+      this.client = undefined;
+      this.catalogFresh = false;
+    }
     this.connection = { status, message: status === 'ready' ? undefined : message };
     this.postAll();
     this.sessionsChanged();
@@ -114,12 +129,16 @@ export class Hub {
 
   async onReady(client: Client): Promise<void> {
     this.client = client;
+    this.catalogFresh = false;
     // Open chats come back without waiting for the folder to finish loading.
     const restore = async () => {
       const active = await client.session.active();
+      // A newer connection has taken over; this one's answers are out of date.
+      if (client !== this.client) return;
       this.active.clear();
       Object.keys(active).forEach((id) => this.active.add(id));
-      await Promise.all([...this.chats].map((chat) => chat.reload()));
+      // One `active` answer serves every tab, and only a few tabs load at a time.
+      await inBatches([...this.chats], RELOADS_AT_ONCE, (chat) => chat.reload(active));
       await this.refreshRequests();
     };
     try {
@@ -134,9 +153,12 @@ export class Hub {
 
   async loadCatalog(): Promise<void> {
     this.catalogFailed = false;
+    const load = this.catalogLoad + 1;
     try {
       await this.fetchCatalog();
     } catch (error) {
+      // A load that a newer one has replaced says nothing about the present.
+      if (load !== this.catalogLoad) return;
       this.catalogFailed = true;
       this.postAll();
       throw error;
@@ -190,6 +212,7 @@ export class Hub {
         ? ({ providerID: fallback.data.providerID, id: fallback.data.id } as ModelRef)
         : undefined,
     };
+    this.catalogFresh = client === this.client;
     // Replies already on screen are labelled from the catalog.
     this.chats.forEach((chat) => chat.postTranscript());
   }
@@ -258,11 +281,14 @@ export class Hub {
   async refreshRequests(): Promise<void> {
     const client = this.client;
     if (!client) return;
+    const load = ++this.requestsLoad;
     try {
       const [permissions, forms] = await Promise.all([
         client.permission.request.list(this.location()),
         client.form.list(this.location()),
       ]);
+      // A later read or a new connection has the newer answer.
+      if (load !== this.requestsLoad || client !== this.client) return;
       this.permissions = permissions.data.map((request: any) => ({
         id: request.id,
         sessionID: request.sessionID,
@@ -309,18 +335,18 @@ export class Hub {
   onEvent(event: ServerEvent): void {
     const { type } = event;
     const data = event.data ?? {};
+    // OpenCode unloaded a folder. Ours is read again, which also waits for it to load.
+    if (type === 'location.shutdown') {
+      if (!event.location || this.owns(event.location.directory)) this.reloadCatalogSoon();
+      return;
+    }
     if (type.startsWith('permission.') || type.startsWith('form.')) {
       clearTimeout(this.requestTimer);
       this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
       return;
     }
     if (/^(model|agent|provider|catalog|config|integration|credential)\./.test(type)) {
-      clearTimeout(this.catalogTimer);
-      this.catalogTimer = setTimeout(() => {
-        void this.loadCatalog()
-          .then(() => this.postAll())
-          .catch((error) => this.ui.log(`could not reload models: ${errorText(error)}`));
-      }, 500);
+      this.reloadCatalogSoon();
       return;
     }
     if (type === 'session.created') {
@@ -329,11 +355,22 @@ export class Hub {
     } else if (type === 'session.execution.started') {
       this.active.add(data.sessionID);
       this.sessionsChanged();
-    } else if (/^session\.(execution\.|deleted|renamed)/.test(type)) {
+    } else if (/^session\.(execution\.(succeeded|failed|interrupted)|deleted)$/.test(type)) {
       this.active.delete(data.sessionID);
+      this.sessionsChanged();
+    } else if (type === 'session.renamed') {
       this.sessionsChanged();
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
+  }
+
+  private reloadCatalogSoon(): void {
+    clearTimeout(this.catalogTimer);
+    this.catalogTimer = setTimeout(() => {
+      void this.loadCatalog()
+        .then(() => this.postAll())
+        .catch((error) => this.ui.log(`could not reload models: ${errorText(error)}`));
+    }, 500);
   }
 
   /** Safe to share: no prompts, replies, paths, addresses or credentials. */

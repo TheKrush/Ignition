@@ -237,3 +237,33 @@ export class Transcript {
       .join('\n\n');
   }
 }
+
+/**
+ * The text added to `previous` to make `next`, or undefined when anything else changed and the
+ * whole item has to be sent again.
+ */
+export function appended(previous: Item | undefined, next: Item): { key: string; text: string }[] | undefined {
+  if (previous?.kind !== 'assistant' || next.kind !== 'assistant') return undefined;
+  const { parts: before, ...oldFields } = previous;
+  const { parts: after, ...newFields } = next;
+  if (before.length !== after.length || !sameFields(oldFields, newFields)) return undefined;
+  const additions: { key: string; text: string }[] = [];
+  for (let index = 0; index < after.length; index++) {
+    const old = before[index];
+    const now = after[index];
+    if (old === now) continue;
+    if ((now.type !== 'text' && now.type !== 'reasoning') || now.type !== old.type || now.key !== old.key) {
+      return undefined;
+    }
+    const { text: oldText, ...oldRest } = old as TextPart;
+    const { text: newText, ...newRest } = now as TextPart;
+    if (!newText.startsWith(oldText) || !sameFields(oldRest, newRest)) return undefined;
+    if (newText.length > oldText.length) additions.push({ key: now.key, text: newText.slice(oldText.length) });
+  }
+  return additions;
+}
+
+function sameFields(a: object, b: object): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
+}
