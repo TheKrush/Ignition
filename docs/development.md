@@ -34,3 +34,4 @@ Not in 0.1.0, roughly in the order a daily OpenCode user would miss them:
 5. Subagent activity view, chat search, fork.
 6. Export of a whole chat, "reject with feedback", steering a running turn.
 7. Provider sign-in and MCP server management (the OpenCode terminal app covers these).
+8. Dismissing the `@` file list should replace a selected word, and should stay in place if a failed send restores its text meanwhile.
