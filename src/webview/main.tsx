@@ -260,7 +260,7 @@ function App() {
             Load earlier messages
           </button>
         )}
-        {!items.length && state.connection.status === 'ready' && (
+        {!items.length && !state.blocked && state.connection.status === 'ready' && (
           <div class="empty">
             <h2>Ignition</h2>
             <p>Put that fuel to work.</p>

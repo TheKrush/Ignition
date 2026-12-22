@@ -237,9 +237,12 @@ test('a revert staged since the last event is caught right before sending', asyn
 
 test('a chat from another folder is not shown and cannot be sent to', async () => {
   const { hub, chat, calls } = await readyHub({ info: { location: { directory: '/other' } } });
+  let title: string | undefined;
+  chat.onTitle = (value) => (title = value);
   await chat.open('ses_1');
   assert.equal(chat.state().blocked?.kind, 'foreign');
   assert.equal(chat.sessionID, 'ses_1');
+  assert.equal(title, 'Unavailable chat', 'a blocked tab is not called a new chat');
   await chat.send('hello');
   assert.equal(named(calls, 'session.prompt').length, 0);
   assert.equal(named(calls, 'message.list').length, 0, 'its messages are never loaded');

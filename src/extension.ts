@@ -421,6 +421,7 @@ export function activate(context: vscode.ExtensionContext): void {
     command('focus', async () => {
       const chat = await currentChat();
       void chat.handle({ type: 'ready' });
+      chat.focusInput();
     }),
     command('refresh', () => changed.fire()),
     command('renameChat', (session: SessionSummary) => hub.renameSession(session.id, session.title)),

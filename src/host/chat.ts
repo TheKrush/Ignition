@@ -328,6 +328,11 @@ export class Chat {
     this.runUnknown = false;
   }
 
+  /** Puts the cursor in the message box. */
+  focusInput(): void {
+    this.post({ type: 'focus' });
+  }
+
   /** Keeps this tab bound to a chat it must not use, with the reason shown and a way out. */
   private blockSession(kind: 'foreign' | 'loadError', id: string, message: string): void {
     this.epoch++;
@@ -347,7 +352,7 @@ export class Chat {
     this.queued.clear();
     this.earlier = undefined;
     this.transcript.reset();
-    this.onTitle(undefined);
+    this.onTitle('Unavailable chat');
     this.postTranscript();
     this.postState();
   }
