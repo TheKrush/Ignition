@@ -117,6 +117,8 @@ export type HostMessage =
   /** The user backed out of an answer: the card is usable again, and nothing went wrong. */
   | { type: 'unanswered'; requestID: string }
   | { type: 'focus' }
+  /** Replaces the composer's text, when a chat moves to another view. */
+  | { type: 'setDraft'; text: string }
   | { type: 'prefs'; prefs: Prefs };
 
 export type WebviewMessage =
@@ -126,6 +128,7 @@ export type WebviewMessage =
   | { type: 'retry' }
   | { type: 'openSettings' }
   | { type: 'showLog' }
+  | { type: 'draftChanged'; text: string }
   | { type: 'showChanges' }
   | { type: 'compact' }
   | { type: 'copyDiagnostics' }

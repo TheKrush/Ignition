@@ -37,10 +37,10 @@ function Connection({ state }: { state: ViewState }) {
       <span>
         {status === 'connecting' && 'Connecting to OpenCode...'}
         {status === 'error' && (message || 'Could not connect to OpenCode.')}
-        {status === 'noWorkspace' && 'Open a folder to start a chat.'}
+        {status === 'noWorkspace' && (message || 'Open a folder to start a chat.')}
       </span>
       {status !== 'connecting' && (
-        <button onClick={() => post({ type: 'retry' })}>{status === 'error' ? 'Retry' : 'Open Folder'}</button>
+        <button onClick={() => post({ type: 'retry' })}>{status === 'error' ? 'Retry' : message ? 'Choose Folder' : 'Open Folder'}</button>
       )}
     </div>
   );
@@ -136,6 +136,8 @@ function Composer({
 
   // The session id lets VS Code restore this tab after a window reload.
   useEffect(() => vscode.setState({ draft: text, sessionID: state.sessionID }), [text, state.sessionID]);
+  // The host keeps a copy so the text can follow the chat to another view.
+  useEffect(() => post({ type: 'draftChanged', text }), [text]);
   useLayoutEffect(() => {
     const box = input.current;
     if (!box) return;
@@ -145,7 +147,8 @@ function Composer({
   useEffect(() => {
     const restore = (event: MessageEvent<HostMessage>) => {
       const message = event.data;
-      if (message.type === 'draft') {
+      if (message.type === 'setDraft') setText(message.text);
+      else if (message.type === 'draft') {
         // A message that was not sent goes back in front of whatever was typed since.
         setText((current) => (current ? `${message.text}\n${current}` : message.text));
       } else if (message.type === 'typed') {

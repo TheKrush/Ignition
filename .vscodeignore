@@ -10,3 +10,4 @@
 !media/**
 !out/extension.js
 !out/webview.js
+!out/settings.js

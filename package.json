@@ -69,6 +69,13 @@
         {
           "id": "ignition.sessions",
           "name": "Chats"
+        },
+        {
+          "type": "webview",
+          "id": "ignition.chatView",
+          "name": "Chat",
+          "visibility": "visible",
+          "when": "ignition.sideChat"
         }
       ]
     },
@@ -208,6 +215,36 @@
         "command": "ignition.managePermissions",
         "title": "Manage Saved Permissions",
         "category": "Ignition"
+      },
+      {
+        "command": "ignition.openInSidebar",
+        "title": "Open in Side Bar Chat",
+        "category": "Ignition",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "ignition.popOutChat",
+        "title": "Pop Out to Editor Tab",
+        "category": "Ignition",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "ignition.newSidebarChat",
+        "title": "New Side Bar Chat",
+        "category": "Ignition",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ignition.chooseFolder",
+        "title": "Choose Workspace Folder",
+        "category": "Ignition",
+        "icon": "$(root-folder)"
+      },
+      {
+        "command": "ignition.openSettings",
+        "title": "Open Settings",
+        "category": "Ignition",
+        "icon": "$(settings-gear)"
       }
     ],
     "menus": {
@@ -251,6 +288,26 @@
           "command": "ignition.managePermissions",
           "when": "view == ignition.sessions",
           "group": "other@0"
+        },
+        {
+          "command": "ignition.newSidebarChat",
+          "when": "view == ignition.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ignition.popOutChat",
+          "when": "view == ignition.chatView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ignition.chooseFolder",
+          "when": "view == ignition.sessions && workspaceFolderCount > 1",
+          "group": "other@4"
+        },
+        {
+          "command": "ignition.openSettings",
+          "when": "view == ignition.sessions",
+          "group": "navigation@5"
         }
       ],
       "editor/context": [
@@ -347,11 +404,21 @@
           "command": "ignition.deleteFolder",
           "when": "view == ignition.sessions && viewItem == ignition.folder",
           "group": "3_delete@1"
+        },
+        {
+          "command": "ignition.openInSidebar",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat/",
+          "group": "0_open@1"
         }
       ],
       "editor/title": [
         {
           "command": "ignition.newChat",
+          "when": "activeWebviewPanelId == ignition.chat",
+          "group": "navigation"
+        },
+        {
+          "command": "ignition.openInSidebar",
           "when": "activeWebviewPanelId == ignition.chat",
           "group": "navigation"
         }
@@ -403,6 +470,14 @@
         },
         {
           "command": "ignition.loadOlderChats",
+          "when": "false"
+        },
+        {
+          "command": "ignition.popOutChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.newSidebarChat",
           "when": "false"
         }
       ]
@@ -490,6 +565,11 @@
         "view": "ignition.sessions",
         "contents": "No chats in this folder yet.\n[New Chat](command:ignition.newChat)",
         "when": "workbenchState != empty && ignition.status == ready"
+      },
+      {
+        "view": "ignition.sessions",
+        "contents": "Several folders are open. Ignition works in one of them.\n[Choose Folder](command:ignition.chooseFolder)",
+        "when": "ignition.status == chooseFolder"
       }
     ],
     "keybindings": [

@@ -1,0 +1,295 @@
+// Reads and changes behind the settings page. Everything returned is a display object built field
+// by field: OpenCode's provider, model, agent, skill, integration and config objects can carry
+// headers, environment values, file contents and account labels, so none is passed on whole.
+import { isAbsolute } from 'node:path';
+import { assessCompatibility, TESTED_OPENCODE } from '../core/compatibility';
+import { safeErrorText } from '../core/errors';
+import { modelKey } from '../core/models';
+import type {
+  AgentsData,
+  ConfigRow,
+  McpRow,
+  ModelRow,
+  OverviewData,
+  PermissionRow,
+  ProviderRow,
+} from '../core/settings-protocol';
+import type { Client } from './connection';
+import { PROMPT_TIMEOUT_MS, within } from './deadline';
+import { Hub, KEY } from './hub';
+import { isInside } from './paths';
+import type { Ui } from './ui';
+
+/** What is needed from the hub. */
+export type ManagementHost = Pick<
+  Hub,
+  | 'client'
+  | 'directory'
+  | 'connection'
+  | 'permissions'
+  | 'forms'
+  | 'location'
+  | 'savedPermissions'
+  | 'removeSavedPermission'
+  | 'onDidChangeSessions'
+> & { ui: Pick<Ui, 'confirm' | 'get' | 'set' | 'log'> };
+
+export class Disconnected extends Error {
+  constructor() {
+    super('OpenCode is not connected.');
+  }
+}
+
+const short = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
+const unique = (values: string[]): string[] => [...new Set(values)];
+const byName = <T extends { name: string }>(a: T, b: T): number => a.name.localeCompare(b.name);
+
+export class Management {
+  /** The model keys last listed: the only ones that can be made favorites. */
+  private modelKeys = new Set<string>();
+  /** The files last listed, so the page can ask for one by position and never by path. */
+  private configPaths: (string | undefined)[] = [];
+
+  constructor(private readonly host: ManagementHost) {}
+
+  private client(): Client {
+    if (!this.host.client) throw new Disconnected();
+    return this.host.client;
+  }
+
+  async overview(ignition: string): Promise<OverviewData> {
+    const { status } = this.host.connection;
+    let message = this.host.connection.message && safeErrorText(this.host.connection.message);
+    let version: string | undefined;
+    if (this.host.client) {
+      try {
+        version = (await this.host.client.server.info(within())).version;
+      } catch (error) {
+        message = safeErrorText(error);
+      }
+    } else {
+      // A version the connection refused is still worth naming.
+      version = /OpenCode (\d[\w.-]*) is not supported/.exec(message ?? '')?.[1];
+    }
+    return {
+      version,
+      ignition,
+      tested: TESTED_OPENCODE,
+      compatibility: assessCompatibility(version, ignition),
+      connection: status,
+      message,
+    };
+  }
+
+  // --- providers ----------------------------------------------------------------------
+
+  async providers(): Promise<ProviderRow[]> {
+    const response = await this.client().integration.list(this.host.location(), within());
+    return response.data
+      .map((integration) => ({
+        id: integration.id,
+        name: integration.name || integration.id,
+        connected: integration.connections.length > 0,
+        needsAuth:
+          integration.experimental?.status?.status === 'needs_auth' ||
+          integration.connections.some((connection) => connection.status?.status === 'needs_auth'),
+        // An environment variable is set outside OpenCode, so there is nothing to sign in to.
+        canSignIn: integration.methods.some((method) => method.type !== 'env'),
+        methods: unique(integration.methods.map((method) => method.type)),
+      }))
+      .sort((a, b) => Number(b.connected) - Number(a.connected) || byName(a, b));
+  }
+
+  /** Arguments for the OpenCode sign-in terminal, only for an integration OpenCode lists now. */
+  async signInArgs(id: string): Promise<string[]> {
+    const row = (await this.providers()).find((candidate) => candidate.id === id);
+    // Passed as one argument with no shell; a leading dash would still be read as an option.
+    if (!row?.canSignIn || /^-|[\u0000-\u001f]/.test(id)) {
+      throw new Error('OpenCode does not offer a terminal sign-in for that provider.');
+    }
+    return ['auth', 'login', id];
+  }
+
+  // --- models -------------------------------------------------------------------------
+
+  private favorites(): string[] {
+    return this.host.ui.get<string[]>(KEY.favorites) ?? [];
+  }
+
+  async models(): Promise<ModelRow[]> {
+    const client = this.client();
+    const [models, fallback] = await Promise.all([
+      client.model.list(this.host.location(), within()),
+      client.model.default(this.host.location(), within()),
+    ]);
+    const starred = new Set(this.favorites());
+    const defaultKey = fallback.data ? modelKey(fallback.data) : undefined;
+    const rows: ModelRow[] = models.data.map((model) => ({
+      key: modelKey(model),
+      providerID: model.providerID,
+      id: model.id,
+      modelID: model.modelID,
+      name: model.name,
+      variants: model.variants.map((variant) => variant.id),
+      available: model.enabled,
+      deprecated: model.status === 'deprecated',
+      favorite: starred.has(modelKey(model)),
+      isDefault: modelKey(model) === defaultKey,
+    }));
+    this.modelKeys = new Set(rows.map((row) => row.key));
+    // OpenCode lists only what it can use, so a favorite it has dropped would otherwise vanish.
+    for (const key of starred) {
+      if (this.modelKeys.has(key)) continue;
+      const [providerID, ...id] = key.split('/');
+      rows.push({
+        key,
+        providerID,
+        id: id.join('/'),
+        modelID: '',
+        name: key,
+        variants: [],
+        available: false,
+        deprecated: false,
+        favorite: true,
+        isDefault: false,
+      });
+    }
+    return rows.sort(
+      (a, b) => Number(b.favorite) - Number(a.favorite) || a.providerID.localeCompare(b.providerID) || byName(a, b),
+    );
+  }
+
+  toggleFavorite(key: string): void {
+    const starred = new Set(this.favorites());
+    if (!starred.delete(key)) {
+      if (!this.modelKeys.has(key)) return;
+      starred.add(key);
+    }
+    this.host.ui.set(KEY.favorites, [...starred]);
+  }
+
+  // --- agents, commands, skills -------------------------------------------------------
+
+  async agents(): Promise<AgentsData> {
+    const client = this.client();
+    const [agents, commands, skills] = await Promise.all([
+      client.agent.list(this.host.location(), within()),
+      client.command.list(this.host.location(), within()),
+      client.skill.list(this.host.location(), within()),
+    ]);
+    const named = (entry: { name: string; description?: string }) => ({
+      name: entry.name,
+      description: short(entry.description),
+    });
+    return {
+      agents: agents.data
+        .filter((agent) => !agent.hidden)
+        .map((agent) => ({
+          name: agent.name || agent.id,
+          description: short(agent.description),
+          mode: agent.mode,
+          model: agent.model
+            ? `${modelKey(agent.model)}${agent.model.variant ? `#${agent.model.variant}` : ''}`
+            : undefined,
+        })),
+      commands: commands.data.map(named).sort(byName),
+      skills: skills.data.map(named).sort(byName),
+    };
+  }
+
+  // --- saved permissions --------------------------------------------------------------
+
+  /** This project's rules only; the hub resolves the project and filters by it. */
+  async permissions(): Promise<PermissionRow[]> {
+    this.client();
+    return this.host.savedPermissions();
+  }
+
+  async revoke(id: string): Promise<boolean> {
+    const rule = (await this.permissions()).find((candidate) => candidate.id === id);
+    if (!rule) throw new Error('That rule is no longer saved for this project.');
+    const question =
+      `Revoke the saved permission "${short(rule.action, 100)}: ${short(rule.resource, 300)}"?\n\n` +
+      'It lets matching requests run without asking in every chat of this project, from any OpenCode client, ' +
+      'and it does not expire. After revoking, OpenCode asks again, unless your OpenCode configuration allows it.';
+    if (!(await this.host.ui.confirm(question, 'Revoke'))) return false;
+    await this.host.removeSavedPermission(rule.id);
+    return true;
+  }
+
+  // --- MCP ----------------------------------------------------------------------------
+
+  async mcp(): Promise<McpRow[]> {
+    const response = await this.client().mcp.list(this.host.location(), within());
+    return response.data.map((server) => ({
+      name: server.name,
+      title: server.title,
+      status: server.status.status,
+      error: 'error' in server.status ? safeErrorText(server.status.error) : undefined,
+    }));
+  }
+
+  async setMcp(name: string, connect: boolean): Promise<boolean> {
+    if (!(await this.mcp()).some((server) => server.name === name)) {
+      throw new Error('OpenCode no longer lists that MCP server.');
+    }
+    const action = connect ? 'Connect' : 'Disconnect';
+    const question = `${action} the MCP server "${short(name, 100)}"?\n\nThis changes OpenCode's shared service, so it affects other OpenCode clients and their chats.`;
+    if (!(await this.host.ui.confirm(question, action))) return false;
+    const input = { server: name, ...this.host.location() };
+    const mcp = this.client().experimental.mcp;
+    await (connect ? mcp.connect(input, within(PROMPT_TIMEOUT_MS)) : mcp.disconnect(input, within(PROMPT_TIMEOUT_MS)));
+    return true;
+  }
+
+  // --- config files -------------------------------------------------------------------
+
+  async configFiles(): Promise<ConfigRow[]> {
+    const entries = await this.client().config.get(this.host.location(), within());
+    // Only the type and path are read; `info` can hold keys and is never touched.
+    const rows: ConfigRow[] = entries.map((entry) => ({
+      type: entry.type,
+      path: entry.path,
+      inWorkspace: !!entry.path && isInside(this.host.directory!, entry.path),
+    }));
+    this.configPaths = rows.map((row) =>
+      row.type === 'document' && row.path && isAbsolute(row.path) ? row.path : undefined,
+    );
+    return rows;
+  }
+
+  /** A file OpenCode reported in the last listing, or undefined. */
+  configPath(index: number): string | undefined {
+    return this.configPaths[index];
+  }
+
+  // --- service ------------------------------------------------------------------------
+
+  async reload(): Promise<boolean> {
+    this.client();
+    const waiting = this.host.permissions.length + this.host.forms.length;
+    if (waiting) {
+      throw new Error(`Answer the ${waiting} waiting permission or question request(s) before reloading.`);
+    }
+    const question =
+      'Reload OpenCode Workspace Location?\n\nOpenCode reloads plugins, commands and configuration for every folder it has loaded, ' +
+      'and cancels pending permission and form requests in all of them, including those of other clients.';
+    if (!(await this.host.ui.confirm(question, 'Reload'))) return false;
+    await this.client().location.reload(within(PROMPT_TIMEOUT_MS));
+    return true;
+  }
+
+  /** True when the user agreed to run the update. Refused while OpenCode reports running chats. */
+  async confirmUpdate(): Promise<boolean> {
+    // Not being able to ask (not connected, or no answer) does not stop an update.
+    const running = await this.host.client?.session.active(within()).then(
+      (active) => Object.keys(active).length,
+      () => undefined,
+    );
+    if (running) throw new Error(`OpenCode reports ${running} running chat(s). Update when they have finished.`);
+    return this.host.ui.confirm(
+      'Update OpenCode in a terminal?\n\nThis runs "opencode upgrade". OpenCode is shared, so other clients and their running work may be interrupted.',
+      'Update in Terminal',
+    );
+  }
+}

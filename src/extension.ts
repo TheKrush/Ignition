@@ -2,13 +2,14 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import * as vscode from 'vscode';
-import { MAX_FILE_BYTES, type Prefs } from './core/protocol';
+import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub } from './host/hub';
+import { openSettings } from './settingsPanel';
 import { Sidebar, type Node } from './sidebar';
 import type { Attachment, PickRequest, Ui } from './host/ui';
 
@@ -192,6 +193,8 @@ function preferences(): Prefs {
   };
 }
 
+const FOLDER = 'folder';
+const SIDE_CHAT = 'sideChat';
 const DOCUMENTS = 'ignition-document';
 const documents = new Map<string, string>();
 let documentCount = 0;
@@ -199,7 +202,11 @@ let documentCount = 0;
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Ignition');
   const log = (message: string) => output.appendLine(`${new Date().toISOString()} ${message}`);
-  const folder = vscode.workspace.workspaceFolders?.[0];
+  // With several folders open, which one Ignition works in is the user's choice, never assumed.
+  const folders = (vscode.workspace.workspaceFolders ?? []).filter((candidate) => candidate.uri.scheme === 'file');
+  const several = folders.length > 1;
+  const stored = context.workspaceState.get<string>(FOLDER);
+  const folder = several ? folders.find((candidate) => candidate.uri.toString() === stored) : vscode.workspace.workspaceFolders?.[0];
   workspaceFolder = folder?.uri.scheme === 'file' ? folder : undefined;
   // OpenCode matches folders exactly, and terminals record `D:` where VS Code reports `d:`.
   const root =
@@ -281,61 +288,167 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   });
 
-  const attach = (panel: vscode.WebviewPanel): Chat => {
-    const webview = panel.webview;
+  if (several && !folder) hub.connection = { status: 'noWorkspace', message: 'Choose which folder Ignition works in.' };
+
+  // A chat can move between a tab and the side bar, so what it posts to is looked up each time.
+  const sinks = new Map<Chat, vscode.Webview>();
+  const listeners = new Map<Chat, vscode.Disposable>();
+  const drafts = new Map<Chat, string>();
+  /** Chats whose typed text is to be put into the view they have just moved to. */
+  const moved = new Set<Chat>();
+  let side: { view: vscode.WebviewView; chat: Chat } | undefined;
+  let forSide: Chat | undefined;
+
+  const newChat = (): Chat => {
+    const chat: Chat = hub.createChat((message) => void sinks.get(chat)?.postMessage(message));
+    return chat;
+  };
+
+  const disconnect = (chat: Chat) => {
+    listeners.get(chat)?.dispose();
+    listeners.delete(chat);
+    sinks.delete(chat);
+  };
+
+  const retire = (chat: Chat) => {
+    disconnect(chat);
+    drafts.delete(chat);
+    moved.delete(chat);
+    hub.removeChat(chat);
+  };
+
+  const connect = (webview: vscode.Webview, chat: Chat, setTitle: (title: string) => void) => {
+    disconnect(chat);
     webview.options = { enableScripts: true, localResourceRoots: [out, media] };
-    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'assets', 'icon.png');
-    const chat = hub.createChat((message) => void webview.postMessage(message));
-    chat.onTitle = (title) => {
-      panel.title = title ? (title.length > 40 ? `${title.slice(0, 39)}...` : title) : NEW_TITLE;
-    };
-    panels.set(panel, chat);
-    lastPanel = panel;
-    webview.onDidReceiveMessage((message: unknown) => {
-      if (typeof message !== 'object' || message === null) return;
-      if ((message as { type?: unknown }).type === 'retry') {
-        if (root) connection.retry();
-        else void vscode.commands.executeCommand('vscode.openFolder');
-        return;
-      }
-      const type = (message as { type?: unknown }).type;
-      if (type === 'showLog' || type === 'copyDiagnostics') {
-        void vscode.commands.executeCommand(`ignition.${type}`);
-        return;
-      }
-      if (type === 'openSettings') {
-        void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`);
-        return;
-      }
-      if (type === 'ready') void webview.postMessage({ type: 'prefs', prefs: preferences() });
-      void chat.handle(message);
-    });
-    panel.onDidChangeViewState(() => {
-      if (panel.active) lastPanel = panel;
-    });
-    panel.onDidDispose(() => {
-      hub.removeChat(chat);
-      panels.delete(panel);
-      if (lastPanel === panel) lastPanel = [...panels.keys()].pop();
-    });
+    sinks.set(chat, webview);
+    chat.onTitle = (title) => setTitle(title ? (title.length > 40 ? `${title.slice(0, 39)}...` : title) : NEW_TITLE);
+    chat.onTitle(chat.title);
+    listeners.set(
+      chat,
+      webview.onDidReceiveMessage((message: unknown) => {
+        if (typeof message !== 'object' || message === null) return;
+        const { type, text } = message as { type?: unknown; text?: unknown };
+        if (type === 'retry') {
+          if (root) connection.retry();
+          else void vscode.commands.executeCommand(several ? 'ignition.chooseFolder' : 'vscode.openFolder');
+          return;
+        }
+        if (type === 'draftChanged') {
+          // A view that has just taken over says it is empty before it has been given the text.
+          if (typeof text === 'string' && text.length <= MAX_TEXT && !moved.has(chat)) drafts.set(chat, text);
+          return;
+        }
+        if (type === 'showLog' || type === 'copyDiagnostics') {
+          void vscode.commands.executeCommand(`ignition.${type}`);
+          return;
+        }
+        if (type === 'openSettings') {
+          void vscode.commands.executeCommand('ignition.openSettings');
+          return;
+        }
+        if (type === 'ready') void webview.postMessage({ type: 'prefs', prefs: preferences() });
+        void chat.handle(message);
+        if (type === 'ready' && moved.delete(chat)) void webview.postMessage({ type: 'setDraft', text: drafts.get(chat) ?? '' });
+      }),
+    );
     webview.html = chatHtml({
       cspSource: webview.cspSource,
       nonce: randomBytes(16).toString('base64url'),
       scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(out, 'webview.js')).toString(),
       styleUri: webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.css')).toString(),
     });
+  };
+
+  const attach = (panel: vscode.WebviewPanel, chat = newChat()): Chat => {
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'assets', 'icon.png');
+    panels.set(panel, chat);
+    lastPanel = panel;
+    connect(panel.webview, chat, (title) => (panel.title = title));
+    panel.onDidChangeViewState(() => {
+      if (panel.active) lastPanel = panel;
+    });
+    panel.onDidDispose(() => {
+      // A chat that moved to the side bar is no longer this tab's to end.
+      if (panels.get(panel) === chat) {
+        panels.delete(panel);
+        retire(chat);
+      }
+      if (lastPanel === panel) lastPanel = [...panels.keys()].pop();
+    });
     return chat;
   };
 
-  const createPanel = (): [vscode.WebviewPanel, Chat] => {
+  const createPanel = (chat?: Chat): [vscode.WebviewPanel, Chat] => {
     const column =
       lastPanel?.viewColumn ?? (vscode.window.activeTextEditor ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
     const panel = vscode.window.createWebviewPanel(PANEL, NEW_TITLE, column, { retainContextWhenHidden: true });
-    return [panel, attach(panel)];
+    return [panel, attach(panel, chat)];
   };
 
-  /** Shows the tab for a session, opening one if needed. No id means a new chat. */
+  /** Puts a chat in the side bar. One it replaces keeps anything unsent by moving to a tab. */
+  const showInSide = (view: vscode.WebviewView, chat: Chat) => {
+    const previous = side?.chat;
+    side = { view, chat };
+    connect(view.webview, chat, (title) => (view.description = title));
+    if (!previous || previous === chat) return;
+    if (drafts.get(previous) || previous.state().attachments.length) {
+      disconnect(previous);
+      moved.add(previous);
+      createPanel(previous);
+    } else retire(previous);
+  };
+
+  const sideView: vscode.WebviewViewProvider = {
+    async resolveWebviewView(view, resolved) {
+      const chat = forSide ?? newChat();
+      const restore = forSide ? undefined : (resolved.state as { sessionID?: string } | undefined)?.sessionID;
+      forSide = undefined;
+      showInSide(view, chat);
+      view.onDidDispose(() => {
+        if (side?.view !== view) return;
+        retire(side.chat);
+        side = undefined;
+      });
+      if (restore) await chat.open(restore);
+    },
+  };
+
+  /** Moves a tab's chat to the side bar, so it is only ever in one place. */
+  const moveToSide = async (panel: vscode.WebviewPanel) => {
+    const chat = panels.get(panel);
+    if (!chat) return;
+    panels.delete(panel);
+    disconnect(chat);
+    moved.add(chat);
+    panel.dispose();
+    if (side) {
+      showInSide(side.view, chat);
+      side.view.show();
+    } else {
+      forSide = chat;
+      // The view is contributed only once it is wanted: a second view hides the chat list's title buttons.
+      await context.workspaceState.update(SIDE_CHAT, true);
+      await vscode.commands.executeCommand('setContext', 'ignition.sideChat', true);
+      await vscode.commands.executeCommand('ignition.chatView.focus');
+    }
+  };
+
+  const popOut = () => {
+    if (!side) return;
+    const { view, chat } = side;
+    disconnect(chat);
+    moved.add(chat);
+    side = undefined;
+    createPanel(chat);
+    showInSide(view, newChat());
+  };
+
+  /** Shows the view for a session, opening a tab if needed. No id means a new chat. */
   const openChat = async (sessionID?: string): Promise<Chat> => {
+    if (sessionID && side?.chat.sessionID === sessionID) {
+      side.view.show();
+      return side.chat;
+    }
     const existing = sessionID ? [...panels].find(([, chat]) => chat.sessionID === sessionID) : undefined;
     if (existing) {
       existing[0].reveal();
@@ -346,11 +459,14 @@ export function activate(context: vscode.ExtensionContext): void {
     return chat;
   };
 
-  /** The chat that commands act on: the last focused tab, or a new one. */
+  /** The chat that commands act on: the last focused tab, the side bar's, or a new one. */
   const currentChat = async (): Promise<Chat> => {
-    if (!lastPanel) return openChat();
-    lastPanel.reveal();
-    return panels.get(lastPanel)!;
+    if (lastPanel) {
+      lastPanel.reveal();
+      return panels.get(lastPanel)!;
+    }
+    if (side?.view.visible) return side.chat;
+    return openChat();
   };
 
   // --- session list -----------------------------------------------------------------
@@ -363,18 +479,19 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
   });
   // With several folders open, the list has to say which one it is for.
-  if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) view.description = folder?.name;
+  if (several) view.description = folder?.name;
 
   /**
    * The chat a global command means: the focused tab, or the only candidate. With several and
    * none focused, the user says which, rather than the last one being assumed.
    */
   const targetChat = async (title: string, candidate: (chat: Chat) => boolean): Promise<Chat | undefined> => {
-    const entries = [...panels].filter(([, chat]) => candidate(chat));
-    const focused = entries.find(([panel]) => panel.active);
-    if (focused || entries.length <= 1) return (focused ?? entries[0])?.[1];
+    const entries = [...panels].filter(([, chat]) => candidate(chat)).map(([panel, chat]) => ({ label: panel.title, chat, active: panel.active }));
+    if (side && candidate(side.chat)) entries.push({ label: `${side.view.description ?? NEW_TITLE} (side bar)`, chat: side.chat, active: false });
+    const focused = entries.find((entry) => entry.active);
+    if (focused || entries.length <= 1) return (focused ?? entries[0])?.chat;
     const chosen = await vscode.window.showQuickPick(
-      entries.map(([panel, chat]) => ({ label: panel.title, chat })),
+      entries,
       { title },
     );
     return chosen?.chat;
@@ -445,6 +562,30 @@ export function activate(context: vscode.ExtensionContext): void {
     command('moveFolderDown', (node: Node) => sidebar.moveFolder(node, 1)),
     command('searchChats', () => sidebar.search((sessionID) => openChat(sessionID))),
     command('loadOlderChats', () => hub.loadOlderSessions()),
+    vscode.window.registerWebviewViewProvider('ignition.chatView', sideView, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    command('openInSidebar', async (node?: Node) => {
+      // From the chat list the row is opened first; from a tab's title bar it is that tab.
+      if (node?.type === 'chat') {
+        if (side?.chat.sessionID === node.row.id) return side.view.show();
+        await openChat(node.row.id);
+      }
+      const entry = [...panels].find(([panel, chat]) => (node?.type === 'chat' ? chat.sessionID === node.row.id : panel.active));
+      if (entry) await moveToSide(entry[0]);
+    }),
+    command('popOutChat', () => popOut()),
+    command('newSidebarChat', () => side && showInSide(side.view, newChat())),
+    command('chooseFolder', async () => {
+      const chosen = await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Folder for Ignition to work in' });
+      if (!chosen || chosen.uri.toString() === folder?.uri.toString()) return;
+      if (chosen.uri.scheme !== 'file') return void vscode.window.showWarningMessage('Ignition: Choose a local folder.');
+      const question = `Work in "${chosen.name}"? The window reloads so chats and file access change together.`;
+      if (!(await ui.confirm(question, 'Reload Window'))) return;
+      await context.workspaceState.update(FOLDER, chosen.uri.toString());
+      await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    }),
+    command('openSettings', () => openSettings(context, hub)),
     command('managePermissions', async () => {
       try {
         const rules = await hub.savedPermissions();
@@ -498,16 +639,18 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('ignition.opencodePath')) connection.retry();
       if (['chatWidth', 'density', 'codeWrapDefault', 'followUpDelivery'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
-        for (const panel of panels.keys()) void panel.webview.postMessage({ type: 'prefs', prefs: preferences() });
+        for (const webview of sinks.values()) void webview.postMessage({ type: 'prefs', prefs: preferences() });
       }
     }),
     { dispose: () => (connection.dispose(), hub.dispose()) },
   );
 
+  void vscode.commands.executeCommand('setContext', 'ignition.sideChat', !!context.workspaceState.get(SIDE_CHAT));
+
   if (root) {
     setStatus('connecting');
     connection.start();
-  }
+  } else if (several) setStatus('chooseFolder');
 }
 
 export function deactivate(): void {
