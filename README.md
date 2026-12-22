@@ -20,6 +20,7 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 - **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and **Copy response** to take a whole answer as Markdown.
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
 - **Tool activity** — every tool call is an expandable row with its input and output.
+- **Commands and skills** — type `/` for OpenCode's commands and skills, and Ignition's own `/new`, `/compact`, `/model` and `/agent`. A command comes from OpenCode or the project and can run shell commands or change the agent or model.
 - **Permissions and questions** — answer them in the chat: allow once, allow for this session, always allow in this project (after confirming what OpenCode will save), or deny with an optional note. A notification tells you when a chat that is not open is waiting (`ignition.notifications`).
 - **Stop, steer and queue** — stop a response, or steer a running response with a follow-up, or queue it for afterwards (`ignition.followUpDelivery`; Alt+Enter uses the other way).
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
@@ -125,11 +126,10 @@ No keyboard shortcuts are bound by default. In the message box, `Enter` sends, `
 ## Current Limitations
 
 - OpenCode's v2 API is still marked experimental. Ignition is built and tested against 2.6.4; a later OpenCode release may need an Ignition update.
-- One workspace folder: the first one in a multi-root workspace.
-- The chat list shows the 100 most recent chats for the folder.
-- No fork, revert, diff review, slash commands, context or cost meter, provider or MCP setup screens. Use the OpenCode terminal app for those.
+- One workspace folder at a time, chosen from those open in a multi-root workspace.
+- The chat list shows the 100 most recent chats for the folder first; older ones load on request.
+- No fork, revert, per-change diff review or cost meter. Providers and MCP servers are shown, and MCP servers can be connected and disconnected, but not added or edited. Use the OpenCode terminal app for those.
 - Attachments are limited to 8 MB each when pasted or dropped, and a message to 20 attachments. Dragging from the VS Code Explorer is not supported; use **Add File to Chat**.
-- Follow-ups sent while a response is running wait for it to finish.
 - Developed and tested on Windows. CI builds and runs unit tests on Windows and Linux; macOS is untested.
 
 ## Development
