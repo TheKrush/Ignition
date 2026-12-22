@@ -19,7 +19,7 @@ const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
  */
 const AUTH_HEADER =
   /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:basic|bearer|token|key|splunk|apikey|api-key|bot|ntlm|negotiate|ssws|digest|oauth|hawk|signature|aws4-[\w-]+|hmac-[\w-]+):?[^\S\r\n]*[\\`^]?(?:\r\n?|\n)\s*)?[^\r\n]+(?:(?<=[\\`^])(?:\r\n?|\n)[^\r\n]*)*/gi;
-const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
+const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+(?:(?<=[\\`^])(?:\r\n?|\n)[^\r\n]*)*/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
 /** The rest of a command, including lines it continues onto with `\`, a backtick or `^`. */

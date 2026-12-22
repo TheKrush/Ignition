@@ -63,6 +63,7 @@ const HIDE: [string, string][] = [
   ['curl -H "Authorization: Bearer abc\\\nFAKEsplit0024" https://host', 'FAKEsplit'],
   ['Authorization: AWS4-HMAC-SHA256 Credential=a, \\\n Signature=FAKEsig0025', 'FAKEsig'],
   ['Authorization: Bearer\rFAKEcr0026', 'FAKEcr'],
+  ['curl -H "Cookie: s=1" \\\n  -u admin:letmein https://host', 'letmein'],
   // A command rule must not take the header's name and leave its token.
   ['{"command":"curl https://h -u admin:pw","headers":{"Authorization":"Bearer FAKEjson0027"}}', 'FAKEjson'],
   ['{"cmd":"docker login -u a -p pw","Authorization":"Token FAKEjson0028"}', 'FAKEjson'],
