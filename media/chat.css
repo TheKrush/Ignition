@@ -464,4 +464,6 @@ textarea {
   bottom: 12px;
   transform: translateX(-50%);
   white-space: nowrap;
+  /* It lies over the transcript, so it cannot be see-through in any theme. */
+  background: var(--vscode-editor-background, Canvas);
 }
