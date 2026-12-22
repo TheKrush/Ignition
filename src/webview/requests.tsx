@@ -9,7 +9,8 @@ function useSent(requestID: string): [boolean, (sent: boolean) => void] {
   const [sent, setSent] = useState(false);
   useEffect(() => {
     const listen = (event: MessageEvent) => {
-      if (event.data?.type === 'error' && event.data.requestID === requestID) setSent(false);
+      const { type, requestID: id } = event.data ?? {};
+      if ((type === 'error' || type === 'unanswered') && id === requestID) setSent(false);
     };
     window.addEventListener('message', listen);
     return () => window.removeEventListener('message', listen);

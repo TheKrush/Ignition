@@ -1247,7 +1247,7 @@ export class Chat {
             `Always allow "${request.action}"? OpenCode will save: ${request.save.join(', ')}. It will stop asking for matching requests.`,
             'Always allow',
           );
-          if (!agreed) return this.error('Nothing was saved or sent.', request.id);
+          if (!agreed) return this.post({ type: 'unanswered', requestID: request.id });
           if (!shown()) return;
         }
         return this.answer(request.id, async (live) => {

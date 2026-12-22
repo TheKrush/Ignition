@@ -90,6 +90,8 @@ export type HostMessage =
   | { type: 'typed'; text: string }
   /** `requestID` marks a failed reply to one permission request or question. */
   | { type: 'error'; text: string; requestID?: string }
+  /** The user backed out of an answer: the card is usable again, and nothing went wrong. */
+  | { type: 'unanswered'; requestID: string }
   | { type: 'focus' };
 
 export type WebviewMessage =

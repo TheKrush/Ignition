@@ -332,7 +332,12 @@ test('"Always allow" needs a known scope and a confirmation', async () => {
   await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
   assert.match(asked[0], /ls \*/);
   assert.equal(named(calls, 'permission.reply').length, 0);
-  assert.deepEqual(refusedFor(), ['per_1', 'per_2'], 'declining re-enables the card');
+  assert.deepEqual(refusedFor(), ['per_1'], 'backing out of the confirmation is not an error');
+  assert.deepEqual(
+    posted.filter((message: any) => message.type === 'unanswered').map((message: any) => message.requestID),
+    ['per_2'],
+    'declining re-enables the card',
+  );
   agree = true;
   await chat.handle({ type: 'permissionReply', requestID: 'per_2', decision: 'always' });
   assert.equal(named(calls, 'permission.reply').length, 1);
