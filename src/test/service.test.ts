@@ -1,7 +1,7 @@
 // Starting OpenCode's service: only when nothing can be there, and never by stopping anything.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -71,4 +71,20 @@ test('a program that cannot be run is reported', async () => {
     }),
     /Could not start OpenCode/,
   );
+});
+
+test('a start that is still going is waited for, not repeated', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'ignition-start-'));
+  const marker = join(folder, 'starts');
+  writeFileSync(marker, '');
+  // Each start records itself, then stays alive a moment without ever registering.
+  const script = "require('fs').appendFileSync(process.argv[1],'x');setTimeout(()=>{},1500)";
+  const command = [process.execPath, '-e', script, marker];
+  const options = { discover: async () => undefined, timeoutMs: 500 };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(startService(command, new AbortController().signal, options), /did not start in time/);
+  }
+  assert.equal(readFileSync(marker, 'utf8'), 'x');
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  rmSync(folder, { recursive: true, force: true });
 });

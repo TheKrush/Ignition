@@ -1,7 +1,7 @@
 // Starts OpenCode's shared service without any path that can stop one. The SDK's `Service.ensure`
 // terminates a registered service after three slow answers, so Ignition starts the service itself,
 // and only when no registered process can still be there.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { uptime } from 'node:os';
 import { fallback, Service } from '@opencode/client/service';
@@ -36,6 +36,38 @@ export async function safeToStart(file = fallback(), upSeconds = uptime()): Prom
   }
 }
 
+/** A process that was started and may still become the service. */
+interface Start {
+  command: string;
+  failure?: string;
+  ended: boolean;
+}
+
+let pending: Start | undefined;
+
+function spawnService(command: string[]): Start {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    // The service outlives this window and runs tools, so the editor's channels stay here.
+    if (HOST_ONLY.includes(name) || name.startsWith('VSCODE_')) delete env[name];
+  }
+  const child: ChildProcess = spawn(command[0], command.slice(1), {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env,
+  });
+  const start: Start = { command: command.join('\0'), ended: false };
+  child.once('error', () => (start.failure = 'Could not start OpenCode. Check ignition.opencodePath.'));
+  child.once('exit', (code) => {
+    start.ended = true;
+    // A clean exit means another service won the start.
+    if (code) start.failure = `OpenCode's service stopped while starting (exit code ${code}).`;
+  });
+  child.unref();
+  return start;
+}
+
 export interface StartOptions {
   discover?: () => Promise<Endpoint | undefined>;
   timeoutMs?: number;
@@ -47,21 +79,16 @@ export interface StartOptions {
  */
 export async function startService(command: string[], signal: AbortSignal, options: StartOptions = {}): Promise<Endpoint> {
   const discover = options.discover ?? (() => Service.discover());
-  const env = { ...process.env };
-  for (const name of HOST_ONLY) delete env[name];
-  const child = spawn(command[0], command.slice(1), { detached: true, windowsHide: true, stdio: 'ignore', env });
-  let failure: string | undefined;
-  child.once('error', () => (failure = 'Could not start OpenCode. Check ignition.opencodePath.'));
-  child.once('exit', (code) => {
-    // A clean exit means another service won the start.
-    if (code) failure = `OpenCode's service stopped while starting (exit code ${code}).`;
-  });
-  child.unref();
+  // A start that has not finished is waited for again, so retries never pile processes up.
+  if (!pending || pending.ended || pending.failure || pending.command !== command.join('\0')) {
+    pending = spawnService(command);
+  }
+  const start = pending;
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS);
   while (!signal.aborted && Date.now() < deadline) {
     const found = await discover().catch(() => undefined);
     if (found) return found;
-    if (failure) throw new Error(failure);
+    if (start.failure) throw new Error(start.failure);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
   throw new Error('OpenCode did not start in time.');

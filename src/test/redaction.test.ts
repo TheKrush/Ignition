@@ -32,6 +32,16 @@ const HIDE: [string, string][] = [
   ['docker login -u admin:letmein registry.example', 'letmein'],
   ['docker login -u admin -p letmein registry.example', 'letmein'],
   ['podman login registry.example -u admin -p "let me in"', 'let me in'],
+  ['curl -su admin:letmein https://host', 'letmein'],
+  ['curl -sSu admin:letmein https://host', 'letmein'],
+  ['curl -U admin:letmein https://host', 'letmein'],
+  ['curl --proxy-user admin:letmein https://host', 'letmein'],
+  ["curl -u 'admin':'letmein' https://host", 'letmein'],
+  ['curl -u "$USER":letmein https://host', 'letmein'],
+  ['map[Authorization:[Bearer FAKEbracket0009]]', 'FAKEbracket'],
+  ['Authorization: Token token="FAKErails0010"', 'FAKErails'],
+  ['Authorization: HMAC-SHA256 Credential=x, Signature=FAKEhmac0011', 'FAKEhmac'],
+  ['Authorization: Api.Key FAKEdotted0012', 'FAKEdotted'],
 ];
 
 /** Lines a user needs to read as written. */
@@ -70,6 +80,17 @@ test('what follows an authorization value is kept', () => {
     redactSecrets('Authorization: Bearer abc, request id req_123, status 401'),
     'Authorization: [redacted], request id req_123, status 401',
   );
+});
+
+test('a token wrapped onto the next line is hidden', () => {
+  assert.ok(!redactSecrets('Authorization: Bearer\nFAKEwrap0013').includes('FAKEwrap'));
+});
+
+test('repeated commands with an unfinished quote are handled quickly', () => {
+  const line = `${'curl '.repeat(800)}-u '${':'.repeat(4000)}`;
+  const start = Date.now();
+  redactSecrets(line);
+  assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
 });
 
 test('a secret cut off by the length limit is still recognised', () => {

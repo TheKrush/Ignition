@@ -17,17 +17,20 @@ const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
  * word before it when there are two: an unlisted scheme must never be hidden in place of its secret.
  */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:aws4-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
+  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+(?:(?<==)(?:"[^"]*"|'[^']*'))?)/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
 /** The rest of a command, including lines it continues onto with `\`, a backtick or `^`. */
 const SAME_COMMAND = '(?:[^\\r\\n]|[\\\\`^]\\r?\\n)*?';
 /** A registry sign-in, the other command that takes credentials in short flags. */
-const SIGN_IN = '(?:docker|podman|helm\\s+registry)\\s+login\\b';
+const SIGN_IN = '(?:docker(?:\\.exe)?|podman|nerdctl|helm\\s+registry|az\\s+acr)\\s+login\\b';
 /** `curl -u user:password`. Other tools use `-u` for harmless things, so only these are taken. */
 const USER_FLAG = new RegExp(
-  `(\\b(?:curl\\b|${SIGN_IN})${SAME_COMMAND}\\s(?:-u|--user|--username)(?:\\s+|=)?)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\\s:"'=]+:\\S+)`,
+  // `u` may be bundled with other short flags, as in `-su`; `-U` and `--proxy-user` are the proxy's.
+  `(\\b(?:curl\\b|${SIGN_IN})${SAME_COMMAND}\\s(?:-[A-Za-z#]*?[uU]|--(?:proxy-)?user|--username)(?:\\s+|=)?)` +
+    // A colon is excluded before the separating one, which keeps an unfinished quote from backtracking.
+    `("[^":]*:[^"]*"|'[^':]*:[^']*'|(?:"[^":]*"|'[^':]*'):(?:"[^"]*"|'[^']*'|\\S+)|[^\\s:"'=]+:\\S+)`,
   'g',
 );
 /** `docker login -p password`. */
