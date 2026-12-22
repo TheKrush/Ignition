@@ -50,6 +50,15 @@ const HIDE: [string, string][] = [
   ['{"authorization":{"token":"FAKEnested0018"}}', 'FAKEnested'],
   ['{"Authorization":{"apiKey":"FAKEnested0019"},"id":1}', 'FAKEnested'],
   ['{\\"authorization\\":{\\"token\\":\\"FAKEnested0020\\"}}', 'FAKEnested'],
+  // Nothing on the line after the header is trusted, whatever the scheme looks like.
+  ['Authorization: ["--token FAKElist0021"]', 'FAKElist'],
+  ['Authorization: Custom abc FAKEtrail0022', 'FAKEtrail'],
+  // The header rule may take the line continuation, so the command rules have to run before it.
+  ['curl -H "Authorization: Bearer abc" \\\n  -u admin:letmein https://host', 'letmein'],
+  ['curl -H Authorization:abc \\\n  -u admin:letmein https://host', 'letmein'],
+  ['curl -u admin:letmein \\\n  -H "Authorization: Bearer abc" https://host', 'letmein'],
+  ['docker login -H "Authorization: x" \\\n  -u admin -p letmein registry.example', 'letmein'],
+  ['curl -H "Authorization: Bearer \\\n  FAKEcont0023" https://host', 'FAKEcont'],
   // A closing quote after base64 padding must not be taken for the start of a value.
   ['curl -H "Authorization: Basic dXNlcjpwdw==" -u "admin:letmein" https://host', 'letmein'],
   ['curl -H "Authorization: Basic dXNlcjpwd2Q=" -u "admin:letmein" https://host', 'letmein'],
@@ -86,10 +95,10 @@ test('ordinary errors are left as written', () => {
   for (const line of KEEP) assert.equal(redactSecrets(line), line);
 });
 
-test('what follows an authorization value is kept', () => {
+test('an authorization header hides the rest of its line and nothing after it', () => {
   assert.equal(
-    redactSecrets('Authorization: Bearer abc, request id req_123, status 401'),
-    'Authorization: [redacted], request id req_123, status 401',
+    redactSecrets('Authorization: Bearer abc, request id req_123\nstatus 401'),
+    'Authorization: [redacted]\nstatus 401',
   );
 });
 

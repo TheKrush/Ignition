@@ -13,12 +13,11 @@ const NAMED = `(?<![\\w-])([\\w-]*(?:${SECRET_NAME})(?:[_-]?(?:key|value))?s?)`;
 /** A quoted value, including one inside escaped JSON and one with escaped quotes in it. */
 const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
 /**
- * Some schemes, and any that carries `name="value"` parameters, are hidden to the end of the line.
- * Any other value is one word, together with the word before it when there are two: an unlisted
- * scheme must never be hidden in place of its secret.
+ * Everything after an authorization header's name is hidden to the end of the line: a scheme can
+ * put its secret anywhere in the rest of it. A scheme left alone on its line takes the next one too.
  */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<](?!\s*\\?["'][\w.-]+\\?["']\s*:)\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w.+-]*[ \t]+)?(?=[\w-]+[ \t]*=[ \t]*\\?["'](?![\s,}\])]))[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
+  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:basic|bearer|token|key|splunk|apikey|api-key|bot|ntlm|negotiate|ssws|digest|oauth|hawk|signature|aws4-[\w-]+|hmac-[\w-]+):?[ \t]*[\\`^]?\r?\n\s*)?[^\r\n]+/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
@@ -97,14 +96,15 @@ export function redactSecrets(value: string): string {
   // Searched a little past the cut, so a secret straddling it is still recognised whole.
   const clean = value
     .slice(0, MAX_REDACTED + 500)
+    // Command credentials go first: the header rule can take the `\` that continues a command.
+    .replace(USER_FLAG, '$1[redacted]')
+    .replace(SIGN_IN_PASSWORD, '$1[redacted]')
     .replace(AUTH_HEADER, '$1[redacted]')
     .replace(COOKIE, '$1[redacted]')
     .replace(BEARER, 'Bearer [redacted]')
     .replace(BASIC, 'Basic [redacted]')
     .replace(URL_CREDENTIALS, '$1[redacted]@')
     .replace(QUERY_SECRET, '$1[redacted]')
-    .replace(USER_FLAG, '$1[redacted]')
-    .replace(SIGN_IN_PASSWORD, '$1[redacted]')
     .replace(FLAG_SECRET, '$1$2[redacted]')
     .replace(KEY_PROVIDED, '$1[redacted]')
     .replace(JSON_SECRET, keyed)
