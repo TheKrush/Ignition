@@ -85,6 +85,8 @@ export class Chat {
   private revert?: unknown;
   /** Counts revert events, so an older read cannot clear what an event just reported. */
   private revertEvents = 0;
+  /** Counts changes of agent or model, so an older read never overwrites a newer one. */
+  private selectionEvents = 0;
   /** The chat this tab belongs to when it could not be opened, so it is never silently replaced. */
   private failedID?: string;
   private problem?: BlockedView;
@@ -642,13 +644,28 @@ export class Chat {
       if (session) {
         // The chat may have changed in another client since it was last read.
         const reverts = this.revertEvents;
-        const runs = this.runEvents;
-        // A chat shown as idle is asked about too: switching would change a turn that is running.
-        const [info, active] = await Promise.all([
-          client.session.get({ sessionID: session.id }, within()),
-          queueing ? undefined : client.session.active(within()),
-        ]);
+        const selections = this.selectionEvents;
+        const id = session.id;
+        const read = () =>
+          Promise.all([
+            client.session.get({ sessionID: id }, within()),
+            // A chat shown as idle is asked about too: switching would change a turn that is running.
+            queueing ? undefined : client.session.active(within()),
+          ]);
+        let runs = this.runEvents;
+        let [info, active] = await read();
         if (moved()) return;
+        // A turn started or ended while OpenCode was being asked, so its answer may be out of date.
+        if (!queueing && !this.busy && runs !== this.runEvents) {
+          runs = this.runEvents;
+          [info, active] = await read();
+          if (moved()) return;
+          if (!this.busy && runs !== this.runEvents) {
+            restore();
+            this.error('A response started or ended in this chat while it was being checked. Your message was not sent.');
+            return;
+          }
+        }
         if (!this.hub.owns(info.location?.directory)) {
           this.blockSession(
             'foreign',
@@ -669,9 +686,11 @@ export class Chat {
         if (!queueing) {
           this.runUnknown = false;
           // What is shown follows what OpenCode says, whether or not this is sent.
-          session.agent = info.agent;
-          session.model = info.model;
-          if (this.busy || (runs === this.runEvents && active && session.id in active)) return this.foundRunning(restore);
+          if (selections === this.selectionEvents) {
+            session.agent = info.agent;
+            session.model = info.model;
+          }
+          if (this.busy || (active && session.id in active)) return this.foundRunning(restore);
           const now = this.selection();
           if (!sameRef(now?.model, model) || now?.agent?.id !== agent) {
             // What the user saw is no longer what would be sent: show the new state and let them decide.
@@ -706,20 +725,26 @@ export class Chat {
         this.hub.parents.set(session.id, undefined);
         this.onTitle(session.title);
       }
+      // OpenCode cannot change the model and send in one step, so a turn another client starts in
+      // between cannot be ruled out. Nothing more is changed or sent once one is seen.
+      let switched = false;
       if (!queueing) {
         if (agent && agent !== session.agent) {
           await client.session.switchAgent({ sessionID: session.id, agent }, within());
           session.agent = agent;
+          switched = true;
           if (moved()) return;
+          if (this.busy) return this.foundRunning(restore, switched);
         }
         if (!sameRef(model, session.model)) {
           await client.session.switchModel({ sessionID: session.id, model }, within());
           session.model = model;
+          switched = true;
           if (moved()) return;
         }
+        // A turn may have started while the chat was being switched.
+        if (this.busy) return this.foundRunning(restore, switched);
       }
-      // A turn may have started while the chat was being switched.
-      if (!queueing && this.busy) return this.foundRunning(restore);
       // A revert may have been staged while the chat was being switched.
       if (this.revert) {
         restore();
@@ -754,11 +779,9 @@ export class Chat {
       };
       await this.submit(client, submission);
     } catch (error) {
-      // Nothing was submitted: the failure was before the message itself.
-      if (!queueing) {
-        this.busy = false;
-        this.submitted = undefined;
-      }
+      // Nothing was submitted: the failure was before the message itself. Whether a response is
+      // running is left as the events last said.
+      if (!queueing) this.submitted = undefined;
       this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
       restore();
       this.fail('The message was not sent', error);
@@ -770,11 +793,15 @@ export class Chat {
   }
 
   /** A turn this send did not know about: nothing more is changed or sent. */
-  private foundRunning(restore: () => void): void {
+  private foundRunning(restore: () => void, switched = false): void {
     this.busy = true;
     restore();
     this.postState();
-    this.error('A response is running in this chat. Check it, then send again to queue your message.');
+    this.error(
+      switched
+        ? 'A response started in this chat while its model or agent was being changed, so that response may use the new choice. Your message was not sent.'
+        : 'A response is running in this chat. Check it, then send again to queue your message.',
+    );
   }
 
   /** True when a response is running, or might be and OpenCode could not say. */
@@ -910,9 +937,10 @@ export class Chat {
   private async afterSubmit(client: NonNullable<Hub['client']>, pending: Submission): Promise<void> {
     if (this.unconfirmed !== pending || pending.state !== 'unknown') return;
     // Whether a turn is running is OpenCode's to say, not something to assume from the failure.
+    const runs = this.runEvents;
     const active = await client.session.active(within(READ_TIMEOUT_MS)).catch(() => undefined);
     if (this.unconfirmed !== pending) return;
-    if (active) this.busy = pending.sessionID in active;
+    if (active && runs === this.runEvents) this.busy = pending.sessionID in active;
     await this.checkSubmission();
     // It may still be on its way, so one look is not enough to offer sending it again.
     if (this.unconfirmed === pending && (pending.state as Submission['state']) === 'absent') pending.state = 'unknown';
@@ -929,6 +957,7 @@ export class Chat {
   private async submit(client: NonNullable<Hub['client']>, pending: Submission): Promise<void> {
     this.unconfirmed = pending;
     pending.state = 'sending';
+    const runs = this.runEvents;
     try {
       await client.session.prompt(
         {
@@ -955,7 +984,8 @@ export class Chat {
       if (!pending.queue) this.submitted = undefined;
       if (isRejection(error)) {
         this.unconfirmed = undefined;
-        if (!pending.queue) this.busy = false;
+        // Unless an event has since said that a response is running.
+        if (!pending.queue && runs === this.runEvents) this.busy = false;
         this.giveBack(pending);
         this.fail('The message was not sent', error);
         return;
@@ -1031,11 +1061,13 @@ export class Chat {
         if (!this.hub.deleting.has(session.id)) this.hub.ui.notify('This chat was deleted elsewhere.');
         return;
       case 'session.agent.selected':
+        this.selectionEvents++;
         session.agent = data.agent;
         if (this.pickedAgent === data.agent) this.pickedAgent = undefined;
         else if (this.pickedAgent) this.noteElsewhere(`This chat's agent was changed elsewhere to ${data.agent}.`, 'agent');
         break;
       case 'session.model.selected':
+        this.selectionEvents++;
         session.model = data.model;
         if (sameRef(this.pickedModel, data.model)) this.pickedModel = undefined;
         else if (this.pickedModel) {

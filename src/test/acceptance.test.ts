@@ -491,3 +491,105 @@ test('an unfinished folder is read again, but not for ever', async (t) => {
   assert.equal(hub.catalogUnsettled, true);
   hub.dispose();
 });
+
+// --- switching the model and a turn that starts elsewhere -----------------------------
+
+/** An open chat on `plan`/Qwen with a different model picked, so a send has something to switch. */
+async function readyToSwitch(picks = ['opencode/mimo']) {
+  const ready = await readyHub({}, picks);
+  const posted: unknown[] = [];
+  const chat = ready.hub.createChat((message) => posted.push(message));
+  await chat.open('ses_1');
+  return { ...ready, chat, posted };
+}
+
+test('a turn found running after one ended during the check is not switched', async () => {
+  const { hub, chat, client, calls } = await readyToSwitch();
+  await chat.pickModel();
+  client.session.active = async () => {
+    // The turn that was running ends; the next queued one is already running when OpenCode answers.
+    chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
+    client.session.active = async () => ({ ses_1: {} });
+    return { ses_1: {} };
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.equal(chat.state().busy, true);
+  hub.dispose();
+});
+
+test('a chat whose turns keep changing while it is checked is left alone', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch();
+  await chat.pickModel();
+  // The reload an ended turn starts would ask again, for ever.
+  chat.open = async () => {};
+  client.session.active = async () => {
+    chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
+    return {};
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /while it was being checked/);
+  hub.dispose();
+});
+
+test('a turn that starts while the agent is being switched stops the model switch', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch(['free', 'opencode/mimo']);
+  await chat.pickAgent();
+  await chat.pickModel();
+  client.session.switchAgent = async () => chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /may use the new choice/);
+  hub.dispose();
+});
+
+test('a turn that starts while the model is being switched is disclosed and nothing is sent', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch();
+  await chat.pickModel();
+  client.session.switchModel = async () => chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /may use the new choice/);
+  hub.dispose();
+});
+
+test('a send that fails does not make a running chat look idle', async () => {
+  const { hub, chat, client, posted } = await readyToSwitch();
+  client.session.get = async () => {
+    chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+    throw new Error('timeout');
+  };
+  await chat.send('hello');
+  assert.match(errors(posted).join(' '), /not sent/);
+  assert.equal(chat.state().busy, true);
+  hub.dispose();
+});
+
+test('a refused message does not make a chat idle once a turn has been reported', async () => {
+  const { hub, chat, client } = await readyToSwitch();
+  client.session.prompt = async () => {
+    chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+    throw Object.assign(new Error('rejected'), { _tag: 'InvalidRequestError' });
+  };
+  await chat.send('hello');
+  assert.equal(chat.state().busy, true);
+  hub.dispose();
+});
+
+test('an older read does not overwrite a newer change of model', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch();
+  const get = client.session.get;
+  client.session.get = async (input: unknown) => {
+    const older = await get(input);
+    chat.onEvent('session.model.selected', { sessionID: 'ses_1', model: { providerID: 'opencode', id: 'mimo' } });
+    return older;
+  };
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /changed in another client/);
+  hub.dispose();
+});
