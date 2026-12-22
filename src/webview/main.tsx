@@ -70,18 +70,42 @@ const thousands = (value: number) => (value < 1000 ? String(value) : `${(value /
 
 function Context({ state }: { state: ViewState }) {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  // Escape and a click elsewhere close this, and only this: the key must not also stop a response.
+  useEffect(() => {
+    if (!open) return;
+    panel.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
+    const outside = (event: Event) => {
+      const at = event.target as Node;
+      if (!panel.current?.contains(at) && !button.current?.contains(at)) setOpen(false);
+    };
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('pointerdown', outside, true);
+    return () => {
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('pointerdown', outside, true);
+    };
+  }, [open]);
   const usage = state.context;
   if (!usage) return null;
   const share = Math.min(100, Math.round((usage.measured / usage.limit) * 100));
   const level = share >= 90 ? 'full' : share >= 75 ? 'near' : '';
   return (
-    <span onKeyDown={(event) => event.key === 'Escape' && open && (event.stopPropagation(), setOpen(false))}>
-      <button class={`meter ${level}`} aria-expanded={open} title="Context used" onClick={() => setOpen(!open)}>
+    <span>
+      <button ref={button} class={`meter ${level}`} aria-expanded={open} title="Context used" onClick={() => setOpen(!open)}>
         <progress max={100} value={share} aria-hidden="true" />
         {share}%
       </button>
       {open && (
-        <div class="popover" role="dialog" aria-label="Context window">
+        <div ref={panel} class="popover" role="dialog" aria-label="Context window">
           <b>Context window</b>
           <div>
             {share}% · {thousands(usage.measured)} of {thousands(usage.limit)} tokens at the last measured step
@@ -209,7 +233,7 @@ function Composer({
           if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
             event.preventDefault();
             send(event.altKey ? other : followUp);
-          } else if (event.key === 'Escape' && busy) {
+          } else if (event.key === 'Escape' && busy && !event.isComposing && !event.defaultPrevented) {
             post({ type: 'stop' });
           } else if (event.key === '@') {
             const before = text.slice(0, (event.target as HTMLTextAreaElement).selectionStart);
@@ -273,12 +297,16 @@ function Composer({
 
 /** What the running response is doing, as far as this tab can tell. */
 function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
-  const [seconds, setSeconds] = useState(0);
+  // Counted from the message being answered, so reopening the tab does not start the clock again.
+  const sent = [...items].reverse().find((item) => item.kind === 'user');
+  const mounted = useRef(Date.now());
+  const started = sent?.kind === 'user' && sent.at ? sent.at : mounted.current;
+  const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1000);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+  const seconds = Math.max(0, Math.round((now - started) / 1000));
   const last = items[items.length - 1];
   const parts = last?.kind === 'assistant' && !last.done ? last.parts : [];
   const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
@@ -297,7 +325,9 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
     <div class={`working ${waiting ? 'waiting' : ''}`}>
       {/* Only the phase is announced; a counting clock would never stop talking. */}
       <span role="status">{phase}...</span>
-      <span aria-hidden="true">{elapsed}</span>
+      <span aria-hidden="true" title="Since your last message">
+        {elapsed}
+      </span>
     </div>
   );
 }

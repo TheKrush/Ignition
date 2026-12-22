@@ -376,6 +376,12 @@ summary {
   overflow-wrap: anywhere;
 }
 
+.took {
+  margin-left: auto;
+  padding-left: 6px;
+  white-space: nowrap;
+}
+
 .meter {
   display: inline-flex;
   gap: 4px;

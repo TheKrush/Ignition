@@ -34,6 +34,8 @@ import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
 
 const PAGE = 100;
+/** How far back a copy looks for the start of a response. */
+const COPY_PAGES = 20;
 /** OpenCode answers a prompt once the message is queued; a first one may wait for the folder to load. */
 const FLUSH_MS = 50;
 
@@ -260,8 +262,8 @@ export class Chat {
         files: entry.payload?.files?.length ?? 0,
       })),
       attachments: this.attachments.map((entry) => ({ id: entry.id, name: entry.name })),
-      permissions: id ? this.hub.permissions.filter((request) => this.hub.belongsTo(request.sessionID, id)) : [],
-      forms: id ? this.hub.forms.filter((form) => this.hub.belongsTo(form.sessionID, id)) : [],
+      permissions: id ? this.asked(this.hub.permissions, id) : [],
+      forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
       blocked: this.blocked(),
     };
@@ -1432,8 +1434,36 @@ export class Chat {
     return this.hub.refreshRequests();
   }
 
+  /** This chat's pending requests, each saying when it comes from a subagent rather than the chat. */
+  private asked<T extends { sessionID: string }>(requests: readonly T[], id: string): (T & { subagent?: boolean })[] {
+    return requests
+      .filter((request) => this.hub.belongsTo(request.sessionID, id))
+      .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
+  }
+
   async copyResponse(itemID?: string): Promise<void> {
-    const markdown = this.transcript.responseMarkdown(itemID);
+    let held = this.transcript;
+    // A long response can start on a page that is not loaded. It is fetched for the copy only, so
+    // that nothing on screen moves, and part of a response is never passed off as all of it.
+    if (this.earlier && held.responseCut(itemID)) {
+      const client = this.hub.client;
+      const session = this.session;
+      if (!client || !session) return this.hub.ui.notify('The whole response could not be read, so nothing was copied.');
+      held = Transcript.of(held.list());
+      let cursor: string | undefined = this.earlier;
+      for (let pages = 0; cursor && held.responseCut(itemID) && pages < COPY_PAGES; pages++) {
+        const page: { data: any[]; cursor: { next?: string | null } } = await client.message.list(
+          { sessionID: session.id, limit: PAGE, cursor },
+          within(),
+        );
+        held.prepend([...page.data].reverse());
+        cursor = page.data.length === PAGE ? (page.cursor.next ?? undefined) : undefined;
+      }
+      if (cursor && held.responseCut(itemID)) {
+        return this.hub.ui.notify('This response is too long to copy in one go, so nothing was copied.');
+      }
+    }
+    const markdown = held.responseMarkdown(itemID);
     if (!markdown) return this.hub.ui.notify('There is no response to copy yet.');
     await this.hub.ui.copy(markdown);
   }

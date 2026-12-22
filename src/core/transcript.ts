@@ -11,6 +11,8 @@ export interface TextPart {
   type: 'text' | 'reasoning';
   key: string;
   text: string;
+  /** How long a finished thought took, from OpenCode's record. */
+  ms?: number;
 }
 
 export interface ToolPart {
@@ -21,6 +23,8 @@ export interface ToolPart {
   input: Record<string, unknown>;
   output?: string;
   error?: string;
+  /** How long a finished call ran, from OpenCode's record. */
+  ms?: number;
 }
 
 export type Part = TextPart | ToolPart;
@@ -30,6 +34,8 @@ export interface UserItem {
   id: string;
   text: string;
   files: string[];
+  /** When OpenCode received it. */
+  at?: number;
   /** `provider/model#variant` that Ignition asked for when it sent this message. */
   requested?: string;
 }
@@ -59,6 +65,12 @@ const MAX_OUTPUT = 4000;
 
 type Data = Record<string, any>;
 
+/** The time between two recorded moments, when OpenCode recorded both. */
+function took(time: Data | undefined): { ms?: number } {
+  const from = time?.ran ?? time?.created;
+  return typeof from === 'number' && typeof time?.completed === 'number' && time.completed >= from ? { ms: time.completed - from } : {};
+}
+
 function clip(text: string): string {
   return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n[${text.length - MAX_OUTPUT} more characters]` : text;
 }
@@ -78,6 +90,7 @@ export function userItem(id: string, payload: Data): UserItem {
     id,
     text: String(payload.text ?? ''),
     files: (payload.files ?? []).map((file: Data) => String(file.name ?? file.mime ?? 'attachment')),
+    ...(typeof payload.time?.created === 'number' ? { at: payload.time.created } : {}),
     ...(typeof requested === 'string' ? { requested } : {}),
   };
 }
@@ -100,10 +113,11 @@ export function fromMessage(message: Data): Item | undefined {
             input: typeof state.input === 'object' && state.input ? state.input : {},
             output: toolOutput(state.content),
             error: shownError(state.error?.message),
+            ...took(part.time),
           };
         }
         const type = part.type as 'text' | 'reasoning';
-        return { type, key: `${type}:${counts[type]++}`, text: part.text };
+        return { type, key: `${type}:${counts[type]++}`, text: part.text, ...(type === 'reasoning' ? took(part.time) : {}) };
       });
       return {
         kind: 'assistant',
@@ -226,6 +240,20 @@ export class Transcript {
       return undefined;
     }
     return this.upsert(item);
+  }
+
+  /** A transcript starting from items already built, to add older pages to without showing them. */
+  static of(items: readonly Item[]): Transcript {
+    const copy = new Transcript();
+    copy.items = [...items];
+    return copy;
+  }
+
+  /** True when the response containing `id` may begin before the oldest message held here. */
+  responseCut(id?: string): boolean {
+    let index = id ? this.items.findIndex((item) => item.id === id) : this.items.length - 1;
+    while (index >= 0 && this.items[index].kind !== 'user') index--;
+    return index < 0;
   }
 
   /** Markdown of the whole response containing `id`: every step's text, no reasoning or tools. */

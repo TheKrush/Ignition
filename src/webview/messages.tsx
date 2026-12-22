@@ -63,6 +63,9 @@ export function Markdown({ text, final }: { text: string; final: boolean }) {
   );
 }
 
+const duration = (ms: number) =>
+  ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${String(Math.round((ms % 60_000) / 1000) % 60).padStart(2, '0')}s`;
+
 const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕' } as const;
 
 function Tool({ part }: { part: ToolPart }) {
@@ -77,6 +80,7 @@ function Tool({ part }: { part: ToolPart }) {
         </span>
         <b>{part.name}</b>
         {summary ? <span class="summary">{String(summary)}</span> : null}
+        {part.ms !== undefined && <span class="muted took">{duration(part.ms)}</span>}
       </summary>
       {file && (
         <button class="link" onClick={() => post({ type: 'openFile', path: file })}>
@@ -96,7 +100,7 @@ function AssistantPart({ part, final }: { part: Part; final: boolean }) {
   if (part.type === 'reasoning') {
     return (
       <details class="reasoning">
-        <summary>Thinking</summary>
+        <summary>{part.ms === undefined ? 'Thinking' : `Thought for ${duration(part.ms)}`}</summary>
         <Markdown text={part.text} final={final} />
       </details>
     );

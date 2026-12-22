@@ -30,6 +30,7 @@ export interface FormView {
   sessionID: string;
   title: string;
   fields: FormFieldView[];
+  subagent?: boolean;
 }
 
 export interface PermissionView {
@@ -40,6 +41,8 @@ export interface PermissionView {
   message?: string;
   /** Resource patterns that "Always allow" would save. */
   save?: string[];
+  /** Asked by a subagent working for this chat, not by the chat itself. */
+  subagent?: boolean;
 }
 
 /** An assistant reply's recorded routing, ready to display. */

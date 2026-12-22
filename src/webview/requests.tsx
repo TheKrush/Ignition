@@ -30,6 +30,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       <div class="card-title">
         Allow <b>{request.action}</b>?
       </div>
+      {request.subagent && <div class="muted">Asked by a subagent working for this chat.</div>}
       {request.message && <div class="muted">{request.message}</div>}
       <pre class="resources">{request.resources.join('\n')}</pre>
       {!!request.save?.length && (

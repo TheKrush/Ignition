@@ -240,6 +240,21 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
   hub.dispose();
 });
 
+test('copying a response that starts before the loaded page reads back to its beginning', async () => {
+  const assistant = (n: number) => ({ type: 'assistant', id: `msg_a${n}`, agent: 'build', model: { providerID: 'p', id: 'm' }, content: [{ type: 'text', text: `step ${n}` }], time: { created: n, completed: n } });
+  const newest = Array.from({ length: 100 }, (_, index) => assistant(101 - index));
+  const older = [assistant(1), { type: 'user', id: 'msg_u', text: 'go', time: { created: 0 } }];
+  const { chat, client, copied } = await readyHub();
+  Object.assign(client.message, {
+    list: async (input: { cursor?: string }) =>
+      input.cursor ? { data: older, cursor: {} } : { data: newest, cursor: { next: 'older' } },
+  });
+  await chat.open('ses_1');
+  await chat.copyResponse();
+  assert.ok(copied.at(-1)!.startsWith('step 1\n\nstep 2\n\n'), copied.at(-1)?.slice(0, 40));
+  assert.equal(chat.state().hasEarlier, true, 'the view is left as it was');
+});
+
 test('a card comes back when the automatic reply and the read after it both fail', async () => {
   const requests: any[] = [];
   const { client, hub } = await readyHub({ permissions: requests });
