@@ -46,6 +46,10 @@ const HIDE: [string, string][] = [
   ['{"error":"Authorization: MediaBrowser Token=\\"FAKEmedia0015\\""}', 'FAKEmedia'],
   ['Authorization: Custom token = "FAKEspaced0016"', 'FAKEspaced'],
   ['Authorization: token="FAKEbare0017"', 'FAKEbare'],
+  // A member of an object under the key is left for the rule that knows its name.
+  ['{"authorization":{"token":"FAKEnested0018"}}', 'FAKEnested'],
+  ['{"Authorization":{"apiKey":"FAKEnested0019"},"id":1}', 'FAKEnested'],
+  ['{\\"authorization\\":{\\"token\\":\\"FAKEnested0020\\"}}', 'FAKEnested'],
   // A closing quote after base64 padding must not be taken for the start of a value.
   ['curl -H "Authorization: Basic dXNlcjpwdw==" -u "admin:letmein" https://host', 'letmein'],
   ['curl -H "Authorization: Basic dXNlcjpwd2Q=" -u "admin:letmein" https://host', 'letmein'],

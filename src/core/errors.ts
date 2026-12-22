@@ -18,7 +18,7 @@ const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
  * scheme must never be hidden in place of its secret.
  */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w.+-]*[ \t]+)?(?=[\w-]+[ \t]*=[ \t]*\\?["'](?![\s,}\])]))[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
+  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<](?!\s*\\?["'][\w.-]+\\?["']\s*:)\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w.+-]*[ \t]+)?(?=[\w-]+[ \t]*=[ \t]*\\?["'](?![\s,}\])]))[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
