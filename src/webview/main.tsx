@@ -197,6 +197,23 @@ function App() {
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const [away, setAway] = useState(false);
+
+  /** Follows new text near the bottom; offers a way back once well above it. */
+  const measure = () => {
+    const box = scroller.current!;
+    const below = box.scrollHeight - box.scrollTop - box.clientHeight;
+    follow.current = below < 40;
+    setAway(below > 120);
+  };
+
+  const jumpToLatest = () => {
+    const box = scroller.current!;
+    box.scrollTop = box.scrollHeight;
+    follow.current = true;
+    setAway(false);
+    input.current?.focus();
+  };
 
   useEffect(() => {
     const listen = (event: MessageEvent<HostMessage>) => {
@@ -225,6 +242,8 @@ function App() {
   useLayoutEffect(() => {
     const box = scroller.current;
     if (box && follow.current) box.scrollTop = box.scrollHeight;
+    // Text arriving below does not scroll anything, so the distance is measured here too.
+    if (box) setAway(box.scrollHeight - box.scrollTop - box.clientHeight > 120);
   }, [items, state.permissions.length, state.forms.length, state.queued.length]);
 
   // A focus request can arrive before this view is listening, so a new view starts in the box.
@@ -253,10 +272,7 @@ function App() {
       <div
         class="transcript"
         ref={scroller}
-        onScroll={() => {
-          const box = scroller.current!;
-          follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-        }}
+        onScroll={measure}
       >
         {state.hasEarlier && (
           <button class="link" onClick={() => post({ type: 'loadEarlier' })}>
@@ -279,6 +295,11 @@ function App() {
           </div>
         )}
       </div>
+      {away && (
+        <div class="jump">
+          <button onClick={jumpToLatest}>↓ Jump to latest</button>
+        </div>
+      )}
       <div class="pending">
         {state.permissions.map((request) => (
           <PermissionCard key={request.id} request={request} />

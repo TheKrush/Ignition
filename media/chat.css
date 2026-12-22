@@ -451,3 +451,17 @@ textarea {
 .footer span {
   margin-left: auto;
 }
+
+/* Takes no height, so the pill floats just above the bottom of the transcript. */
+.jump {
+  position: relative;
+  height: 0;
+  text-align: center;
+}
+
+.jump button {
+  position: absolute;
+  bottom: 12px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
