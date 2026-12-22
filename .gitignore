@@ -20,3 +20,7 @@ pnpm-debug.log*
 out-test/
 *.tsbuildinfo
 Thumbs.db
+
+# Local UX design prototypes and scratch artifacts
+.scratch/ux/
+
