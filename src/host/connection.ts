@@ -2,6 +2,9 @@
 import { OpenCode } from '@opencode/client/promise';
 import { Service } from '@opencode/client/service';
 import { classifyError, safeErrorText } from '../core/errors';
+import { safeToStart, startService, type Endpoint } from './service';
+
+export type { Endpoint };
 
 export type Client = ReturnType<typeof OpenCode.make>;
 
@@ -29,13 +32,14 @@ class UnsupportedVersion extends Error {}
 /** Already worded for the user. */
 class Waiting extends Error {}
 
-export type Endpoint = Awaited<ReturnType<typeof Service.ensure>>;
-
 /** What the connection needs from the SDK, so tests can stand in for a real service. */
 export interface ConnectionDeps {
   /** Read-only: the registered service, when it is there and healthy. Never starts or stops anything. */
   discover(): Promise<Endpoint | undefined>;
-  ensure(options: { command: string[]; env: Record<string, string> }): Promise<Endpoint>;
+  /** True only when no registered service process can still be there. */
+  safeToStart(): Promise<boolean>;
+  /** Starts a service and waits for it. Never stops one. */
+  start(command: string[], signal: AbortSignal): Promise<Endpoint>;
   make(endpoint: Endpoint): Client;
 }
 
@@ -47,7 +51,8 @@ export interface ConnectionOptions {
 
 const realDeps: ConnectionDeps = {
   discover: () => Service.discover(),
-  ensure: (options) => Service.ensure(options),
+  safeToStart: () => safeToStart(),
+  start: (command, signal) => startService(command, signal),
   make: (endpoint) => OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }),
 };
 
@@ -56,11 +61,7 @@ export class Connection {
   private stream?: AbortController;
   private wake?: () => void;
   private running = false;
-  /**
-   * The service this window is attached to. While it exists, it is not handed to `Service.ensure`
-   * again: that treats three slow answers in a row as a dead service and terminates it, which
-   * would kill a shared service that is merely busy.
-   */
+  /** The service this window is attached to. It is probed again before anything else is tried. */
   private endpoint?: Endpoint;
   private strikes = 0;
 
@@ -117,7 +118,7 @@ export class Connection {
         if (error instanceof UnsupportedVersion || this.abort.signal.aborted || stream.signal.aborted) throw error;
         const kind = classifyError(error);
         // A slow or unwell answer shows it is there, so it starts the count over: such a service
-        // is waited for and never replaced.
+        // is waited for.
         this.strikes = kind === 'unreachable' || kind === 'unauthorized' ? this.strikes + 1 : 0;
         if (this.strikes < STRIKES_BEFORE_START) {
           throw new Waiting(`Waiting for OpenCode. (${safeErrorText(error)})`);
@@ -125,14 +126,16 @@ export class Connection {
         this.endpoint = undefined;
       }
     }
-    // No `version` option on purpose: with one, `ensure` would replace a running service.
-    const endpoint = await this.deps.ensure({
-      command: [this.command(), 'serve', '--service'],
-      // The extension host runs on Electron; this must not leak into the service.
-      env: { ELECTRON_RUN_AS_NODE: undefined } as unknown as Record<string, string>,
-    });
+    // A failed probe does not show that a service is gone, so the registered process is asked for.
+    if (!(await this.deps.safeToStart())) {
+      throw new Waiting(
+        'OpenCode\'s service is running but not answering yet. Ignition is waiting and will not stop or replace it. If it stays this way, run "opencode service restart" in a terminal.',
+      );
+    }
     if (this.abort.signal.aborted) throw new Error('disposed');
-    // Kept before it is probed, so a slow first answer does not run `ensure` again.
+    const endpoint = await this.deps.start([this.command(), 'serve', '--service'], this.abort.signal);
+    if (this.abort.signal.aborted) throw new Error('disposed');
+    // Kept before it is probed, so a slow first answer does not start another.
     this.endpoint = endpoint;
     this.strikes = 0;
     const client = this.deps.make(endpoint);

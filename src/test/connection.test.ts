@@ -19,14 +19,16 @@ type Script = {
 
 function harness(scripts: Script[], options: ConstructorParameters<typeof Connection>[3] = {}) {
   /** What the registration file would lead `discover` to. */
-  const registered: { endpoint?: Endpoint } = {};
+  const registered: { endpoint?: Endpoint; alive?: boolean } = {};
+  const messages: string[] = [];
   const calls: string[] = [];
   const statuses: string[] = [];
   let made = 0;
   const deps: ConnectionDeps = {
     discover: async () => registered.endpoint,
-    ensure: async () => {
-      calls.push('ensure');
+    safeToStart: async () => !registered.alive,
+    start: async () => {
+      calls.push('start');
       return endpoint(`e${calls.length}`);
     },
     make: (target) => {
@@ -54,14 +56,17 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
   const connection = new Connection(
     () => 'opencode',
     {
-      onStatus: (status) => void statuses.push(status),
+      onStatus: (status, message) => {
+        statuses.push(status);
+        if (message) messages.push(message);
+      },
       onReady: () => void calls.push('ready'),
       onEvent: () => {},
     },
     deps,
     { backoff: [5], infoTimeoutMs: 30, idleMs: 60, ...options },
   );
-  return { connection, calls, statuses, registered, probed };
+  return { connection, calls, statuses, messages, registered, probed };
 }
 
 /** Runs the connection until `check` holds, and stops it whether or not that happens. */
@@ -107,7 +112,7 @@ test('a known service that is slow to answer is waited for and never replaced', 
   connection.start();
   await until(() => calls.filter((call) => call === 'ready').length >= 2);
   connection.dispose();
-  assert.equal(calls.filter((call) => call === 'ensure').length, 1, 'ensure ran once, for the first attach only');
+  assert.equal(calls.filter((call) => call === 'start').length, 1, 'one start, for the first attach only');
 });
 
 test('a known service that is gone is looked for again', async () => {
@@ -116,10 +121,10 @@ test('a known service that is gone is looked for again', async () => {
   };
   const { connection, calls } = harness([{ subscribe: oneEvent }, { info: refused }, { info: refused }, {}]);
   connection.start();
-  await until(() => calls.filter((call) => call === 'ensure').length >= 2);
+  await until(() => calls.filter((call) => call === 'start').length >= 2);
   connection.dispose();
   // One refusal is not enough: the second probe had to fail too before anything was started.
-  assert.deepEqual(calls.slice(0, 6), ['ensure', 'info', 'ready', 'info', 'info', 'ensure']);
+  assert.deepEqual(calls.slice(0, 6), ['start', 'info', 'ready', 'info', 'info', 'start']);
 });
 
 test('a single refused connection does not ask for a new service', async () => {
@@ -130,19 +135,19 @@ test('a single refused connection does not ask for a new service', async () => {
   connection.start();
   await until(() => calls.filter((call) => call === 'ready').length >= 2);
   connection.dispose();
-  assert.equal(calls.filter((call) => call === 'ensure').length, 1);
+  assert.equal(calls.filter((call) => call === 'start').length, 1);
 });
 
 test('credentials rejected twice running lead to looking for the service again', async () => {
   const { connection, calls } = harness([{ subscribe: oneEvent }, { info: rejected }, { info: rejected }, {}]);
-  await run(connection, () => count(calls, 'ensure') >= 2);
-  assert.deepEqual(calls.slice(0, 6), ['ensure', 'info', 'ready', 'info', 'info', 'ensure']);
+  await run(connection, () => count(calls, 'start') >= 2);
+  assert.deepEqual(calls.slice(0, 6), ['start', 'info', 'ready', 'info', 'info', 'start']);
 });
 
 test('one rejected answer does not ask for a new service', async () => {
   const { connection, calls } = harness([{ subscribe: oneEvent }, { info: rejected }, { subscribe: staysOpen }]);
   await run(connection, () => count(calls, 'ready') >= 2);
-  assert.equal(count(calls, 'ensure'), 1);
+  assert.equal(count(calls, 'start'), 1);
 });
 
 test('refusals separated by a slow answer are not in a row', async () => {
@@ -154,7 +159,7 @@ test('refusals separated by a slow answer are not in a row', async () => {
     { subscribe: staysOpen },
   ]);
   await run(connection, () => count(calls, 'ready') >= 2);
-  assert.equal(count(calls, 'ensure'), 1);
+  assert.equal(count(calls, 'start'), 1);
 });
 
 test('a refusal at one address does not count against the service found at another', async () => {
@@ -171,23 +176,23 @@ test('a refusal at one address does not count against the service found at anoth
   ]);
   registered.endpoint = endpoint('old');
   await run(connection, () => count(calls, 'ready') >= 2);
-  assert.equal(count(calls, 'ensure'), 0);
+  assert.equal(count(calls, 'start'), 0);
 });
 
 test('a slow first answer after starting a service does not start it again', async () => {
   const { connection, calls } = harness([{ info: hang }, { info: hang }, { subscribe: staysOpen }]);
   await run(connection, () => calls.includes('ready'));
-  assert.equal(count(calls, 'ensure'), 1);
+  assert.equal(count(calls, 'start'), 1);
 });
 
 test('an unsupported registered service is left alone', async () => {
   const { connection, calls, statuses, registered } = harness([{ info: async () => ({ version: '1.9.0' }) }]);
   registered.endpoint = endpoint('old');
   await run(connection, () => statuses.filter((status) => status === 'error').length >= 3);
-  assert.ok(!calls.includes('ensure'));
+  assert.ok(!calls.includes('start'));
 });
 
-test('a healthy registered service is used without ensure, on first connect and after it is replaced', async () => {
+test('a healthy registered service is used without starting one, on first connect and after it is replaced', async () => {
   const { connection, calls, registered, probed } = harness([
     {
       subscribe: async function* () {
@@ -200,7 +205,7 @@ test('a healthy registered service is used without ensure, on first connect and 
   ]);
   registered.endpoint = endpoint('registered');
   await run(connection, () => count(calls, 'ready') >= 2);
-  assert.ok(!calls.includes('ensure'));
+  assert.ok(!calls.includes('start'));
   assert.deepEqual(probed, [endpoint('registered').url, endpoint('replacement').url]);
 });
 
@@ -209,7 +214,7 @@ test('a service that never answers info is given up on after the deadline', asyn
   connection.start();
   await until(() => statuses.includes('error'));
   connection.dispose();
-  assert.ok(calls.includes('ensure'));
+  assert.ok(calls.includes('start'));
 });
 
 test('an unsupported OpenCode version is reported, not used', async () => {
@@ -260,7 +265,8 @@ test('disposing while the service is being started connects nothing', async () =
     { onStatus: () => {}, onReady: () => void calls.push('ready'), onEvent: () => {} },
     {
       discover: async () => undefined,
-      ensure: async () => {
+      safeToStart: async () => true,
+      start: async () => {
         await gate;
         return endpoint('late');
       },
@@ -277,4 +283,28 @@ test('disposing while the service is being started connects nothing', async () =
   release();
   await wait(30);
   assert.deepEqual(calls, []);
+});
+
+// A failed probe does not show that a service is gone: only the registered process does.
+test('a registered process that is not answering is never started over', async () => {
+  const { connection, calls, statuses, messages, registered } = harness([{}]);
+  registered.alive = true;
+  connection.start();
+  await until(() => statuses.filter((status) => status === 'error').length >= 3);
+  connection.dispose();
+  assert.ok(!calls.includes('start'));
+  assert.match(messages.join(' '), /will not stop or replace it/);
+});
+
+test('refused connections do not start a second service while the registered process is alive', async () => {
+  const refused = async () => {
+    throw new Error('fetch failed: ECONNREFUSED');
+  };
+  const { connection, calls, registered } = harness([{ info: refused }]);
+  registered.endpoint = endpoint('registered');
+  registered.alive = true;
+  connection.start();
+  await until(() => count(calls, 'info') >= 4);
+  connection.dispose();
+  assert.ok(!calls.includes('start'));
 });
