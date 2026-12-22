@@ -20,7 +20,7 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 - **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and **Copy response** to take a whole answer as Markdown.
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
 - **Tool activity** — every tool call is an expandable row with its input and output.
-- **Permissions and questions** — answer them in the chat: allow once, allow for this session, always allow in this project (after confirming what OpenCode will save), or deny with an optional note.
+- **Permissions and questions** — answer them in the chat: allow once, allow for this session, always allow in this project (after confirming what OpenCode will save), or deny with an optional note. A notification tells you when a chat that is not open is waiting (`ignition.notifications`).
 - **Stop, steer and queue** — stop a response, or steer a running response with a follow-up, or queue it for afterwards (`ignition.followUpDelivery`; Alt+Enter uses the other way).
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
 - **Native look** — follows your VS Code theme.

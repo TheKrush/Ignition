@@ -240,6 +240,21 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
   hub.dispose();
 });
 
+test('a request the session allowance answers does not call the user over', async () => {
+  const ask = (id: string, command: string) => ({ id, sessionID: 'ses_1', action: 'shell', resources: [command], save: ['echo *'] });
+  const requests: any[] = [];
+  const { client, hub, unattended } = await readyHub({ permissions: requests });
+  Object.assign(client.permission, { reply: async () => {} });
+  hub.allowForSession('ses_1', 'shell', ['echo *']);
+  requests.push(ask('per_1', 'echo one'));
+  await hub.refreshRequests();
+  assert.deepEqual(unattended, []);
+  requests.splice(0, 1, { ...ask('per_2', 'rm x'), save: ['rm *'] });
+  await hub.refreshRequests();
+  assert.deepEqual(unattended, ['ses_1']);
+  hub.dispose();
+});
+
 test('a session allowance never answers a request OpenCode will not let be remembered', async () => {
   const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
   const requests: any[] = [request];

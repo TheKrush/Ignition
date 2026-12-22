@@ -511,13 +511,14 @@ export class Hub {
           }
         }
       }
+      // First, so that nobody is called over for a request that is about to be answered for them.
+      this.answerAllowed(client);
       for (const request of [...this.permissions, ...this.forms]) {
         if (this.announced.has(request.id)) continue;
         this.announced.add(request.id);
         const root = this.rootOf(request.sessionID);
         if (![...this.chats].some((chat) => chat.shows(root))) this.onUnattended(root);
       }
-      this.answerAllowed(client);
       this.postAll();
       this.sessionsChanged();
     } catch (error) {

@@ -283,6 +283,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
 
   const hub = new Hub(ui, root, (sessionID) => {
+    if (!vscode.workspace.getConfiguration('ignition').get<boolean>('notifications', true)) return;
     void vscode.window.showInformationMessage('Ignition: OpenCode is waiting for your answer.', 'Open chat').then((choice) => {
       if (choice) void openChat(sessionID);
     });

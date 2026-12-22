@@ -530,6 +530,11 @@
           "default": "auto",
           "description": "Whether long lines in code blocks wrap."
         },
+        "ignition.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when OpenCode is waiting for your answer in a chat that is not open."
+        },
         "ignition.followUpDelivery": {
           "type": "string",
           "enum": [
