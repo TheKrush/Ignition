@@ -87,6 +87,11 @@ export function Message({ item, footer, hasText }: { item: ItemView; footer: boo
   if (item.kind === 'user') {
     return (
       <div class="user">
+        {item.text && (
+          <button class="link user-copy" onClick={() => post({ type: 'copy', text: item.text })}>
+            Copy
+          </button>
+        )}
         <div class="user-text">{item.text}</div>
         {item.files.length > 0 && (
           <div class="row">

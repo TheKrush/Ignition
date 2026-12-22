@@ -123,6 +123,24 @@ a:focus-visible {
   border-left: 2px solid var(--accent);
 }
 
+.user-copy {
+  float: right;
+  margin-left: 8px;
+  opacity: 0;
+}
+
+/* Hidden by opacity, so the button stays reachable by keyboard. */
+.user:hover .user-copy,
+.user:focus-within .user-copy {
+  opacity: 1;
+}
+
+@media (max-width: 440px) {
+  .user-copy {
+    opacity: 1;
+  }
+}
+
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
