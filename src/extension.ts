@@ -296,6 +296,10 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const type = (message as { type?: unknown }).type;
+      if (type === 'showLog' || type === 'copyDiagnostics') {
+        void vscode.commands.executeCommand(`ignition.${type}`);
+        return;
+      }
       if (type === 'openSettings') {
         void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`);
         return;

@@ -91,7 +91,25 @@ function AssistantPart({ part, final }: { part: Part; final: boolean }) {
   return <Markdown text={part.text} final={final} />;
 }
 
-export function Message({ item, footer, hasText }: { item: ItemView; footer: boolean; hasText: boolean }) {
+/** A failed turn, with the ways out of it. */
+function Failure({ text, busy }: { text: string; busy: boolean }) {
+  return (
+    <div class="failure" role="group" aria-label="Turn failed">
+      <b>Turn failed</b>
+      <div>{text}</div>
+      <div class="row">
+        <button disabled={busy} onClick={() => post({ type: 'pickModel' })}>
+          Switch Model
+        </button>
+        <button onClick={() => post({ type: 'showLog' })}>Show Log</button>
+        <button onClick={() => post({ type: 'copyDiagnostics' })}>Copy Diagnostics</button>
+      </div>
+    </div>
+  );
+}
+
+export function Message({ item, footer, hasText, busy }: { item: ItemView; footer: boolean; hasText: boolean; busy: boolean }) {
+  if (item.kind === 'notice' && item.outcome === 'failed') return <Failure text={item.text} busy={busy} />;
   if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
   if (item.kind === 'user') {
     return (
@@ -120,7 +138,7 @@ export function Message({ item, footer, hasText }: { item: ItemView; footer: boo
       {item.parts.map((part) => (
         <AssistantPart key={part.key} part={part} final={item.done} />
       ))}
-      {item.error && <div class="notice error">{item.error}</div>}
+      {item.error && <Failure text={item.error} busy={busy} />}
       {item.route?.requested && (
         <div class="notice error">
           Requested {item.route.requested}, but OpenCode ran {item.route.label}.

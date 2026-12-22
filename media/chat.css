@@ -376,6 +376,14 @@ summary {
   overflow-wrap: anywhere;
 }
 
+.failure {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--vscode-errorForeground);
+  background: var(--vscode-inputValidation-errorBackground, var(--code-bg));
+  overflow-wrap: anywhere;
+}
+
 .footer {
   display: flex;
   flex-wrap: wrap;

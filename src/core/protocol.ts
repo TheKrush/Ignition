@@ -109,6 +109,8 @@ export type WebviewMessage =
   | { type: 'stop' }
   | { type: 'retry' }
   | { type: 'openSettings' }
+  | { type: 'showLog' }
+  | { type: 'copyDiagnostics' }
   | { type: 'pickAgent' }
   | { type: 'pickModel' }
   | { type: 'pickVariant' }

@@ -319,7 +319,13 @@ function App() {
           </div>
         )}
         {shown.map((item, index) => (
-          <Message key={item.id} item={item} footer={copyable(index)} hasText={copyable(index) && hasReplyText(shown, index)} />
+          <Message
+            key={item.id}
+            item={item}
+            footer={copyable(index)}
+            hasText={copyable(index) && hasReplyText(shown, index)}
+            busy={state.busy}
+          />
         ))}
         {state.busy && (
           <div class="working" role="status">
