@@ -400,7 +400,10 @@ export class Hub {
     const rules = this.sessionRules();
     if (!rules.length) return;
     this.permissions = this.permissions.filter((request) => {
-      if ((request as { required?: boolean }).required || this.unanswerable.has(request.id)) return true;
+      const { required } = request as { required?: boolean };
+      // No saveable pattern means OpenCode will not let this be remembered: a policy forbids it, or the
+      // command could not be analyzed. A message means something else wants the user to look.
+      if (required || !request.save?.length || request.message || this.unanswerable.has(request.id)) return true;
       if (!covered(rules, this.rootOf(request.sessionID), request.action, request.resources)) return true;
       if (!this.answered.has(request.id)) {
         this.answered.add(request.id);

@@ -55,8 +55,8 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       </div>
       {!!request.save?.length && (
         <div class="muted">
-          For this session: Ignition answers matching requests of this chat for you. Remove it with "Ignition: Manage Saved
-          Permissions".
+          "Allow for this session" covers {request.save.join(', ')} for this chat and its subagents: Ignition answers for you.
+          Remove it with "Ignition: Manage Saved Permissions".
         </div>
       )}
       <input

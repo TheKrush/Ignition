@@ -489,7 +489,7 @@ export class Chat {
       items: () =>
         files.map((entry, index) => ({
           id: String(index),
-          label: entry.file,
+          label: entry.file.replaceAll('$(', '$\u200b('),
           description: `${entry.status}  +${entry.additions} -${entry.deletions}${entry.more ? '  (patch cut short)' : ''}`,
         })),
     });
