@@ -65,10 +65,54 @@ function Blocked({ state }: { state: ViewState }) {
   );
 }
 
+/** Tokens in the thousands, as people say them. */
+const thousands = (value: number) => (value < 1000 ? String(value) : `${(value / 1000).toFixed(value < 100_000 ? 1 : 0)}k`);
+
+function Context({ state }: { state: ViewState }) {
+  const [open, setOpen] = useState(false);
+  const usage = state.context;
+  if (!usage) return null;
+  const share = Math.min(100, Math.round((usage.measured / usage.limit) * 100));
+  const level = share >= 90 ? 'full' : share >= 75 ? 'near' : '';
+  return (
+    <span onKeyDown={(event) => event.key === 'Escape' && open && (event.stopPropagation(), setOpen(false))}>
+      <button class={`meter ${level}`} aria-expanded={open} title="Context used" onClick={() => setOpen(!open)}>
+        <progress max={100} value={share} aria-hidden="true" />
+        {share}%
+      </button>
+      {open && (
+        <div class="popover" role="dialog" aria-label="Context window">
+          <b>Context window</b>
+          <div>
+            {share}% · {thousands(usage.measured)} of {thousands(usage.limit)} tokens at the last measured step
+          </div>
+          {usage.measuredWith && <div class="muted">Measured with {usage.measuredWith}, not the selected model.</div>}
+          {usage.trigger && <div class="muted">OpenCode compacts at about {thousands(usage.trigger)} tokens.</div>}
+          <div class="muted">
+            Session cost: {usage.cost ? `$${usage.cost.toFixed(2)}` : 'not reported'}
+          </div>
+          <div class="row">
+            <button disabled={state.busy || !!state.blocked || state.connection.status !== 'ready'} onClick={() => (post({ type: 'compact' }), setOpen(false))}>
+              Compact conversation
+            </button>
+            <button onClick={() => setOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
   return (
     <header>
       <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
+      <Context state={state} />
+      {!!state.changedFiles && (
+        <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
+          ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
+        </button>
+      )}
       <button class="link" onClick={() => post({ type: 'openSettings' })}>
         Settings
       </button>

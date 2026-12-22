@@ -30,6 +30,8 @@ export interface Attachment {
 }
 
 export interface Ui {
+  /** Opens read-only text, such as a patch. */
+  showDocument(title: string, content: string): Promise<void>;
   pick(request: PickRequest): Promise<string | undefined>;
   input(title: string, value: string): Promise<string | undefined>;
   confirm(message: string, action: string): Promise<boolean>;

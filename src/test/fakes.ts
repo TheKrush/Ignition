@@ -90,6 +90,7 @@ export function fakeUi(picks: Array<string | undefined> = []) {
       return picks.shift();
     },
     input: async () => undefined,
+    showDocument: async () => {},
     confirm: async () => true,
     notify: () => {},
     log: () => {},

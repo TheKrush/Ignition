@@ -69,7 +69,19 @@ export interface Prefs {
   codeWrap: 'off' | 'auto' | 'on';
 }
 
+export interface ContextView {
+  measured: number;
+  limit: number;
+  trigger?: number;
+  /** Set when the reading was taken with another model than the one now selected. */
+  measuredWith?: string;
+  cost?: number;
+}
+
 export interface ViewState {
+  context?: ContextView;
+  /** Files the last turn changed. */
+  changedFiles?: number;
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
   title?: string;
@@ -114,6 +126,8 @@ export type WebviewMessage =
   | { type: 'retry' }
   | { type: 'openSettings' }
   | { type: 'showLog' }
+  | { type: 'showChanges' }
+  | { type: 'compact' }
   | { type: 'copyDiagnostics' }
   | { type: 'pickAgent' }
   | { type: 'pickModel' }

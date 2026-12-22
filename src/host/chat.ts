@@ -29,6 +29,7 @@ import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
 import { errorText, KEY, type Hub } from './hub';
+import { readInsights, type Insights } from './insights';
 import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
 
@@ -112,6 +113,8 @@ export class Chat {
   /** Bumped by every send and live event, so a slow reload cannot undo something newer. */
   private revision = 0;
   onTitle: (title: string | undefined) => void = () => {};
+  /** Kept with the chat it was read for, so another chat never shows it. */
+  private insights?: Insights & { sessionID: string };
 
   constructor(
     private readonly hub: Hub,
@@ -208,7 +211,23 @@ export class Chat {
     }
     const catalog = this.hub.catalog;
     const id = this.session?.id;
+    const insights = id && this.insights?.sessionID === id ? this.insights : undefined;
+    const usage = insights?.context;
     return {
+      ...(usage
+        ? {
+            context: {
+              measured: usage.measured,
+              limit: usage.limit,
+              ...(usage.trigger ? { trigger: usage.trigger } : {}),
+              ...(usage.cost ? { cost: usage.cost } : {}),
+              ...(catalog && ref && usage.model && (usage.model.id !== ref.id || usage.model.providerID !== ref.providerID)
+                ? { measuredWith: modelLabel(catalog, usage.model) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(insights?.files.length ? { changedFiles: insights.files.length } : {}),
       connection: this.hub.connection,
       sessionID: this.sessionID,
       title: this.session?.title,
@@ -439,6 +458,7 @@ export class Chat {
       this.onTitle(info.title);
       this.postTranscript();
       this.postState();
+      void this.refreshInsights(client, id, (info as { cost?: unknown }).cost);
     } catch (error) {
       if (generation !== this.generation) return;
       this.pendingID = undefined;
@@ -448,6 +468,30 @@ export class Chat {
         this.blockSession('loadError', id, `This chat could not be opened: ${errorText(error)}`);
       }
     }
+  }
+
+  private async refreshInsights(client: NonNullable<Hub['client']>, sessionID: string, cost: unknown): Promise<void> {
+    const insights = await readInsights(client, sessionID, cost);
+    if (this.session?.id !== sessionID) return;
+    this.insights = { ...insights, sessionID };
+    this.postState();
+  }
+
+  private async showChanges(): Promise<void> {
+    const files = this.insights && this.insights.sessionID === this.session?.id ? this.insights.files : [];
+    if (!files.length) return this.error('No changes are recorded for the last turn.');
+    const chosen = await this.hub.ui.pick({
+      title: 'Changed in the last turn (as recorded by OpenCode; your files may differ now)',
+      placeholder: 'Choose a file to see its patch',
+      items: () =>
+        files.map((entry, index) => ({
+          id: String(index),
+          label: entry.file,
+          description: `${entry.status}  +${entry.additions} -${entry.deletions}${entry.more ? '  (patch cut short)' : ''}`,
+        })),
+    });
+    const entry = chosen === undefined ? undefined : files[Number(chosen)];
+    if (entry) await this.hub.ui.showDocument(`${entry.file}.diff`, entry.patch || 'OpenCode recorded no patch for this file.');
   }
 
   private async loadEarlier(): Promise<void> {
@@ -504,6 +548,7 @@ export class Chat {
         id: modelKey(model),
         label: `${current && modelKey(current) === modelKey(model) ? '$(check) ' : ''}${model.name}`,
         description: model.modelID === model.id ? modelKey(model) : `${modelKey(model)} -> ${model.modelID}`,
+        detail: model.variants.length ? `${model.providerName} · Reasoning: ${model.variants.join(', ')}` : model.providerName,
         buttons: [
           starred.has(modelKey(model))
             ? { id: 'favorite', icon: 'star-full', tooltip: 'Remove favorite' }
@@ -517,9 +562,18 @@ export class Chat {
         result.push({ id: 'sep:favorites', label: 'Favorites', separator: true });
         result.push(...top.map(entry));
       }
+      // Recently picked, newest first; a favorite is not listed twice.
+      const recent = (ui.get<string[]>(KEY.recent) ?? [])
+        .filter((key) => !starred.has(key))
+        .flatMap((key) => catalog.models.filter((model) => modelKey(model) === key));
+      if (recent.length) {
+        result.push({ id: 'sep:recent', label: 'Recent', separator: true });
+        result.push(...recent.map(entry));
+      }
+      const listed = new Set(recent.map(modelKey));
       const providers = new Map<string, Catalog['models']>();
       for (const model of catalog.models) {
-        if (starred.has(modelKey(model))) continue;
+        if (starred.has(modelKey(model)) || listed.has(modelKey(model))) continue;
         const group = providers.get(model.providerName) ?? [];
         group.push(model);
         providers.set(model.providerName, group);
@@ -550,6 +604,7 @@ export class Chat {
       const variant = ui.get<Record<string, string>>(KEY.variants)?.[chosen];
       this.pickedModel = cleanRef(catalog, { providerID: model.providerID, id: model.id, variant });
       ui.set(KEY.lastModel, this.pickedModel);
+      ui.set(KEY.recent, [chosen, ...(ui.get<string[]>(KEY.recent) ?? []).filter((key) => key !== chosen)].slice(0, 5));
     }
     this.postState();
   }
@@ -1093,6 +1148,10 @@ export class Chat {
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
         void this.open(session.id);
         break;
+      case 'session.compaction.ended':
+        // Compacting outside a turn ends no run, so the reading is refreshed here.
+        if (!this.busy) void this.open(session.id);
+        break;
       case 'session.renamed':
         session.title = data.title;
         this.onTitle(data.title);
@@ -1244,6 +1303,18 @@ export class Chat {
       }
       case 'loadEarlier':
         return this.loadEarlier();
+      case 'showChanges':
+        return this.showChanges();
+      case 'compact': {
+        const session = this.session;
+        if (!client || !session || this.busy || this.blocked()) return;
+        try {
+          await client.session.compact({ sessionID: session.id }, within());
+        } catch (error) {
+          this.fail('Could not compact the chat', error);
+        }
+        return;
+      }
       case 'refreshChat': {
         const id = this.sessionID;
         return id ? this.open(id) : undefined;

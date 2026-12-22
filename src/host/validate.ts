@@ -19,6 +19,8 @@ const NO_FIELDS = new Set([
   'attach',
   'mention',
   'loadEarlier',
+  'showChanges',
+  'compact',
   'refreshChat',
   'startNewChat',
   'checkSubmission',

@@ -134,6 +134,7 @@ function showPicker(request: PickRequest): Promise<string | undefined> {
     picker.title = request.title;
     picker.placeholder = request.placeholder;
     picker.matchOnDescription = true;
+    picker.matchOnDetail = true;
     let settled = false;
     const finish = (value?: string) => {
       if (settled) return;
@@ -191,6 +192,10 @@ function preferences(): Prefs {
   };
 }
 
+const DOCUMENTS = 'ignition-document';
+const documents = new Map<string, string>();
+let documentCount = 0;
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Ignition');
   const log = (message: string) => output.appendLine(`${new Date().toISOString()} ${message}`);
@@ -204,6 +209,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const ui: Ui = {
     pick: showPicker,
     input: async (title, value) => vscode.window.showInputBox({ title, value }),
+    showDocument: async (title, content) => {
+      const uri = vscode.Uri.from({ scheme: DOCUMENTS, path: `/${title}`, query: String(++documentCount) });
+      documents.set(uri.toString(), content);
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
+    },
     confirm: async (message, action) =>
       (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action,
     notify: (message) => void vscode.window.showInformationMessage(`Ignition: ${message}`),
@@ -395,6 +405,10 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     output,
     view,
+    vscode.workspace.registerTextDocumentContentProvider(DOCUMENTS, {
+      provideTextDocumentContent: (uri) => documents.get(uri.toString()) ?? 'This view is no longer available.',
+    }),
+    vscode.workspace.onDidCloseTextDocument((document) => documents.delete(document.uri.toString())),
     vscode.window.registerWebviewPanelSerializer(PANEL, {
       async deserializeWebviewPanel(panel, state: { sessionID?: string } | undefined) {
         const chat = attach(panel);

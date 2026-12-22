@@ -21,6 +21,7 @@ const PAGE = 100;
 
 export const KEY = {
   favorites: 'favorites',
+  recent: 'recentModels',
   variants: 'variants',
   lastModel: 'lastModel',
   lastAgent: 'lastAgent',
