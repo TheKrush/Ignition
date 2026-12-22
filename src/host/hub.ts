@@ -284,9 +284,9 @@ export class Hub {
   }
 
   /** The loaded pages of chats, plus any of `keep` (pinned or filed) that lie further back. */
-  async sessions(keep: readonly string[] = []): Promise<{ rows: SessionSummary[]; more: boolean }> {
+  async sessions(keep: readonly string[] = []): Promise<{ rows: SessionSummary[]; more: boolean; gone: string[] }> {
     const client = this.client;
-    if (!client) return { rows: [], more: false };
+    if (!client) return { rows: [], more: false, gone: [] };
     const found: any[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < this.pages; page++) {
@@ -297,15 +297,21 @@ export class Hub {
       if (!cursor) break;
     }
     const have = new Set(found.map((session) => session.id));
+    const gone: string[] = [];
     const older = await Promise.all(
       [...new Set(keep)]
         .filter((id) => !have.has(id))
-        .slice(0, PAGE)
-        // One that cannot be read is left out of this listing; what is kept about it stays.
-        .map((id) => client.session.get({ sessionID: id }, within()).catch(() => undefined)),
+        .slice(0, 5 * PAGE)
+        .map((id) =>
+          client.session.get({ sessionID: id }, within()).catch((error) => {
+            // Any other failure says nothing about whether it still exists.
+            if ((error as { _tag?: string })?._tag === 'SessionNotFoundError') gone.push(id);
+            return undefined;
+          }),
+        ),
     );
     const sessions = [...found, ...older.filter((session) => !!session)].filter((session) => this.listed(session));
-    return { rows: this.summaries(sessions), more: !!cursor };
+    return { rows: this.summaries(sessions), more: !!cursor, gone };
   }
 
   loadOlderSessions(): void {

@@ -48,8 +48,14 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
     this.refresh();
   }
 
-  private list(): Promise<{ rows: SessionSummary[]; more: boolean }> {
-    return this.hub.sessions([...this.org.pinned, ...Object.keys(this.org.folderOf)]);
+  private async list(): Promise<{ rows: SessionSummary[]; more: boolean }> {
+    const listed = await this.hub.sessions([...this.org.pinned, ...Object.keys(this.org.folderOf)]);
+    // A chat deleted elsewhere is forgotten, so it does not crowd out ones that still exist.
+    if (listed.gone.length) {
+      this.org = listed.gone.reduce(organize.forget, this.org);
+      void this.memory.update(STORE, this.org);
+    }
+    return listed;
   }
 
   async getChildren(element?: Node): Promise<Node[]> {
@@ -165,7 +171,7 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
 
   async deleteFolder(node: Node): Promise<void> {
     if (node.type !== 'group') return;
-    const count = node.group.rows.length;
+    const count = Object.values(this.org.folderOf).filter((id) => id === node.group.id).length;
     const answer = await vscode.window.showWarningMessage(
       `Delete folder "${node.group.name}"? No OpenCode conversations are deleted: ${count} ${count === 1 ? 'chat moves' : 'chats move'} to Ungrouped.`,
       { modal: true },
@@ -213,7 +219,7 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
         if (asked !== latest) return;
         picker.items = rows.map((row) => ({
           id: row.id,
-          label: row.title,
+          label: row.title.replaceAll('$(', '$\u200b('),
           description: row.archived ? 'archived' : age(row.updated),
           // The server did the matching; the picker must not filter its answer again.
           alwaysShow: true,

@@ -1283,18 +1283,24 @@ export class Chat {
           }
         }
         await client.session.inbox.cancel({ sessionID: session.id, inboxID: message.id }, within());
-        // Cancelling a message already delivered does nothing, so what is left is read back.
-        if (this.sessionID !== session.id) return;
-        await this.open(session.id);
-        if (!message.restore || this.sessionID !== session.id) return;
-        if (this.queued.has(message.id) || this.transcript.list().some((item) => item.id === message.id)) {
-          return this.error('That message was already delivered, so it was not put back.');
+        // Cancelling a message already delivered does nothing. It was delivered if it is now a message.
+        const delivered =
+          !!message.restore &&
+          (await client.session.message.get({ sessionID: session.id, messageID: message.id }, within()).then(
+            () => true,
+            // Unless that is known, the text is given back: a repeat is better than losing it.
+            () => false,
+          ));
+        if (message.restore && delivered) this.error('That message was already delivered, so it was not put back.');
+        else if (message.restore) {
+          // Given back even if the tab has moved on, or the only copy would be gone.
+          this.post({ type: 'draft', text: entry.text });
+          const lost = (entry.payload?.files?.length ?? 0) - files.length;
+          if (files.length) this.addAttachments(files);
+          if (lost > 0) this.error(`Attach ${lost === 1 ? 'one file' : `${lost} files`} again: it could not be read back.`);
+          this.post({ type: 'focus' });
         }
-        this.post({ type: 'draft', text: entry.text });
-        const lost = (entry.payload?.files?.length ?? 0) - files.length;
-        if (files.length) this.addAttachments(files);
-        if (lost > 0) this.error(`Attach ${lost === 1 ? 'one file' : `${lost} files`} again: it could not be read back.`);
-        return this.post({ type: 'focus' });
+        return this.sessionID === session.id ? this.open(session.id) : undefined;
       }
       case 'promoteQueued': {
         const session = this.session;
@@ -1351,7 +1357,7 @@ export class Chat {
           }
           const agreed = await ui.confirm(
             `Always allow "${request.action}" in this project? OpenCode will save: ${request.save.join(', ')}. ` +
-              'It will stop asking for matching requests in this and later chats, including other clones and worktrees of this repository, ' +
+              'It will stop asking for matching requests in this and later chats and in other OpenCode clients (for a git repository, its other clones and worktrees too), ' +
               'until you remove the rule with "Ignition: Manage Saved Permissions".',
             'Always allow',
           );

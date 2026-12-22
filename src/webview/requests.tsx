@@ -52,7 +52,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
         type="text"
         class="note"
         aria-label="Note to OpenCode when denying"
-        placeholder="Optional: tell OpenCode why, then Deny"
+        placeholder="Optional note: OpenCode reads it and carries on"
         maxLength={2000}
         value={note}
         onInput={(event) => setNote((event.target as HTMLInputElement).value)}

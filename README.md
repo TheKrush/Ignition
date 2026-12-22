@@ -18,7 +18,7 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
 - **Tool activity** — every tool call is an expandable row with its input and output.
 - **Permissions and questions** — answer them in the chat: allow once or reject, or always allow after confirming what OpenCode will save.
-- **Stop and queue** — stop a response, or send a follow-up while it is still running.
+- **Stop and queue** — stop a response, or steer a running response with a follow-up, or queue it for afterwards (`ignition.followUpDelivery`; Alt+Enter uses the other way).
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
 - **Native look** — follows your VS Code theme.
 
@@ -58,9 +58,9 @@ For a new chat, the first of these that applies:
 3. The model you last picked (only for agents with no pinned model).
 4. OpenCode's default model.
 
-In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never has to fill it in. The model belongs to the chat rather than to one message, so another OpenCode client can change it between your send and the reply; the reply shows what ran, and a difference is flagged. Ignition does not switch the model of a chat while it knows or suspects that a response is running there. OpenCode has no way to switch and send in one step, so a response that another client starts in that instant can still pick up the new choice; Ignition says so when it sees it happen. While a response is running the pickers are locked, and a queued follow-up uses the running chat's model.
+In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never has to fill it in. The model belongs to the chat rather than to one message, so another OpenCode client can change it between your send and the reply; the reply shows what ran, and a difference is flagged. Ignition does not switch the model of a chat while it knows or suspects that a response is running there. OpenCode has no way to switch and send in one step, so a response that another client starts in that instant can still pick up the new choice; Ignition says so when it sees it happen. While a response is running the pickers are locked, and a follow-up uses the running chat's model.
 
-A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up queued during a response is not held back this way: it runs with whatever the chat is using.
+A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up sent during a response is not held back this way: it runs with whatever the chat is using.
 
 Router models (for example an OpenRouter "auto" or "free" route) choose the upstream model on the provider's side. OpenCode records the router, so that is all Ignition can show.
 

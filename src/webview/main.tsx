@@ -308,8 +308,8 @@ function App() {
   const follow = useRef(true);
   const [away, setAway] = useState(false);
   const [prefs, setPrefs] = useState<Prefs>({ followUp: 'steer', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
-  /** Where the view stood, measured from the end, while earlier messages are being fetched. */
-  const anchor = useRef<{ first?: string; fromEnd: number } | undefined>(undefined);
+  /** The message that was at the top, and where it stood, while earlier ones are being fetched. */
+  const anchor = useRef<{ node: Element; top: number } | undefined>(undefined);
 
   /** Follows new text near the bottom; offers a way back once well above it. */
   const measure = () => {
@@ -321,7 +321,8 @@ function App() {
 
   const loadEarlier = () => {
     const box = scroller.current!;
-    anchor.current = { first: items[0]?.id, fromEnd: box.scrollHeight - box.scrollTop };
+    const node = box.querySelector('.user, .assistant, .notice, .failure');
+    anchor.current = node ? { node, top: node.getBoundingClientRect().top } : undefined;
     post({ type: 'loadEarlier' });
   };
 
@@ -361,9 +362,10 @@ function App() {
   useLayoutEffect(() => {
     const box = scroller.current;
     const held = anchor.current;
-    if (box && held && items[0]?.id !== held.first) {
+    const moved = held ? held.node.getBoundingClientRect().top - held.top : 0;
+    if (box && held && held.node !== box.querySelector('.user, .assistant, .notice, .failure')) {
       // Older messages went in above, so what was being read stays where it was.
-      box.scrollTop = box.scrollHeight - held.fromEnd;
+      box.scrollTop += moved;
       follow.current = false;
       anchor.current = undefined;
     } else if (box && follow.current) box.scrollTop = box.scrollHeight;

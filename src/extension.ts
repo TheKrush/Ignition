@@ -428,9 +428,10 @@ export function activate(context: vscode.ExtensionContext): void {
       chat.focusInput();
     }),
     command('refresh', () => sidebar.refresh()),
-    command('renameChat', (node: Node) => node.type === 'chat' && hub.renameSession(node.row.id, node.row.title)),
-    command('deleteChat', async (node: Node) => {
-      if (node.type === 'chat' && (await hub.deleteSession(node.row.id, node.row.title))) sidebar.forget(node.row.id);
+    // A keybinding passes no row, so the selected one is meant.
+    command('renameChat', (node: Node | undefined = view.selection[0]) => node?.type === 'chat' && hub.renameSession(node.row.id, node.row.title)),
+    command('deleteChat', async (node: Node | undefined = view.selection[0]) => {
+      if (node?.type === 'chat' && (await hub.deleteSession(node.row.id, node.row.title))) sidebar.forget(node.row.id);
     }),
     command('archiveChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, true)),
     command('restoreChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, false)),
@@ -451,7 +452,8 @@ export function activate(context: vscode.ExtensionContext): void {
           return void vscode.window.showInformationMessage('Ignition: No "always allow" rules are saved for this project.');
         }
         const chosen = await vscode.window.showQuickPick(
-          rules.map((rule) => ({ label: rule.action, description: rule.resource, rule })),
+          // `$(` would be drawn as an icon and hide part of the rule.
+          rules.map((rule) => ({ label: rule.action, description: rule.resource.replaceAll('$(', '$\u200b('), rule })),
           { title: 'Saved permissions for this project', placeHolder: 'Choose a rule to remove', matchOnDescription: true },
         );
         if (!chosen) return;

@@ -1,5 +1,5 @@
 // Transcript rows.
-import { useMemo } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { ItemView } from '../core/protocol';
 import type { Part, ToolPart } from '../core/transcript';
 import { renderMarkdown } from './markdown';
@@ -45,8 +45,21 @@ function onContentClick(event: MouseEvent) {
 export function Markdown({ text, final }: { text: string; final: boolean }) {
   // Highlighting waits for the finished text so streaming stays cheap.
   const html = useMemo(() => renderMarkdown(text, { highlight: final }), [text, final]);
+  // Each new piece of a streaming reply replaces the HTML, so chosen wrapping is put back.
+  const box = useRef<HTMLDivElement>(null);
+  const wraps = useRef<(string | undefined)[]>([]);
+  useLayoutEffect(() => {
+    box.current?.querySelectorAll<HTMLElement>('.code').forEach((block, index) => {
+      const wrap = wraps.current[index];
+      if (wrap) block.dataset.wrap = wrap;
+    });
+  }, [html]);
+  const click = (event: MouseEvent) => {
+    onContentClick(event);
+    wraps.current = [...(box.current?.querySelectorAll<HTMLElement>('.code') ?? [])].map((block) => block.dataset.wrap);
+  };
   return (
-    <div class="markdown" onClick={onContentClick} onAuxClick={onAuxClick} dangerouslySetInnerHTML={{ __html: html }} />
+    <div ref={box} class="markdown" onClick={click} onAuxClick={onAuxClick} dangerouslySetInnerHTML={{ __html: html }} />
   );
 }
 
