@@ -19,7 +19,16 @@ function onContentClick(event: MouseEvent) {
   const target = event.target as HTMLElement;
   const button = target.closest('button[data-act]') as HTMLButtonElement | null;
   if (button) {
-    const code = button.closest('.code')?.querySelector('pre code')?.textContent ?? '';
+    const block = button.closest('.code') as HTMLElement | null;
+    const pre = block?.querySelector('pre');
+    if (button.dataset.act === 'wrap') {
+      // Flip what is on screen, whatever the default made it.
+      const wrapped = !!pre && getComputedStyle(pre).whiteSpace === 'pre-wrap';
+      if (block) block.dataset.wrap = wrapped ? 'off' : 'on';
+      button.setAttribute('aria-pressed', String(!wrapped));
+      return;
+    }
+    const code = block?.querySelector('pre code')?.textContent ?? '';
     post({ type: button.dataset.act === 'insert' ? 'insert' : 'copy', text: code });
     return;
   }
@@ -87,11 +96,14 @@ export function Message({ item, footer, hasText }: { item: ItemView; footer: boo
   if (item.kind === 'user') {
     return (
       <div class="user">
-        {item.text && (
-          <button class="link user-copy" onClick={() => post({ type: 'copy', text: item.text })}>
-            Copy
-          </button>
-        )}
+        <div class="user-head">
+          <span>You</span>
+          {item.text && (
+            <button class="link user-copy" onClick={() => post({ type: 'copy', text: item.text })}>
+              Copy
+            </button>
+          )}
+        </div>
         <div class="user-text">{item.text}</div>
         {item.files.length > 0 && (
           <div class="row">

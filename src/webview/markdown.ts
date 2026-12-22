@@ -29,6 +29,7 @@ const marked = new Marked({
           : escapeHtml(text);
       return (
         `<div class="code"><div class="code-bar"><span>${escapeHtml(language || 'text')}</span>` +
+        '<button type="button" data-act="wrap">Wrap</button>' +
         '<button type="button" data-act="copy">Copy</button>' +
         '<button type="button" data-act="insert">Insert</button></div>' +
         `<pre><code class="hljs">${body}</code></pre></div>`

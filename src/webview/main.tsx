@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hasReplyText, presentTurns } from '../core/presentation';
 import { applyAppend } from '../core/transcript';
-import { MAX_DATA_URL, type HostMessage, type ItemView, type ViewState } from '../core/protocol';
+import { MAX_DATA_URL, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
 import { Message } from './messages';
 import { FormCard, PermissionCard } from './requests';
 import { post, vscode } from './vscode';
@@ -65,6 +65,17 @@ function Blocked({ state }: { state: ViewState }) {
   );
 }
 
+function Header({ state }: { state: ViewState }) {
+  return (
+    <header>
+      <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
+      <button class="link" onClick={() => post({ type: 'openSettings' })}>
+        Settings
+      </button>
+    </header>
+  );
+}
+
 function Composer({ state, input }: { state: ViewState; input: { current: HTMLTextAreaElement | null } }) {
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
   const { selection, busy, attachments } = state;
@@ -111,6 +122,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
         for (const file of event.dataTransfer?.files ?? []) attachFile(file);
       }}
     >
+      <div class="box">
       {attachments.length > 0 && (
         <div class="row">
           {attachments.map((entry) => (
@@ -183,6 +195,7 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
           {busy ? 'Queue' : 'Send'}
         </button>
       </div>
+      </div>
       {selection.warnings.map((warning) => (
         <div class="warning">{warning}</div>
       ))}
@@ -198,6 +211,9 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
+  const [prefs, setPrefs] = useState<Prefs>({ width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
+  /** Where the view stood, measured from the end, while earlier messages are being fetched. */
+  const anchor = useRef<{ first?: string; fromEnd: number } | undefined>(undefined);
 
   /** Follows new text near the bottom; offers a way back once well above it. */
   const measure = () => {
@@ -205,6 +221,12 @@ function App() {
     const below = box.scrollHeight - box.scrollTop - box.clientHeight;
     follow.current = below < 40;
     setAway(below > 120);
+  };
+
+  const loadEarlier = () => {
+    const box = scroller.current!;
+    anchor.current = { first: items[0]?.id, fromEnd: box.scrollHeight - box.scrollTop };
+    post({ type: 'loadEarlier' });
   };
 
   const jumpToLatest = () => {
@@ -233,6 +255,7 @@ function App() {
         setItems((current) => current.map((item) => applyAppend(item, message)));
       } else if (message.type === 'error') setError(message.text);
       else if (message.type === 'focus') input.current?.focus();
+      else if (message.type === 'prefs') setPrefs(message.prefs);
     };
     window.addEventListener('message', listen);
     post({ type: 'ready' });
@@ -241,7 +264,13 @@ function App() {
 
   useLayoutEffect(() => {
     const box = scroller.current;
-    if (box && follow.current) box.scrollTop = box.scrollHeight;
+    const held = anchor.current;
+    if (box && held && items[0]?.id !== held.first) {
+      // Older messages went in above, so what was being read stays where it was.
+      box.scrollTop = box.scrollHeight - held.fromEnd;
+      follow.current = false;
+      anchor.current = undefined;
+    } else if (box && follow.current) box.scrollTop = box.scrollHeight;
     // Text arriving below does not scroll anything, so the distance is measured here too.
     if (box) setAway(box.scrollHeight - box.scrollTop - box.clientHeight > 120);
   }, [items, state.permissions.length, state.forms.length, state.queued.length]);
@@ -266,16 +295,19 @@ function App() {
   };
 
   return (
-    <main>
+    <main class={`width-${prefs.width} density-${prefs.density} wrap-${prefs.codeWrap}`}>
+      <Header state={state} />
       <Connection state={state} />
       <Blocked state={state} />
       <div
         class="transcript"
         ref={scroller}
         onScroll={measure}
+        tabIndex={0}
+        aria-label="Conversation"
       >
         {state.hasEarlier && (
-          <button class="link" onClick={() => post({ type: 'loadEarlier' })}>
+          <button class="link" onClick={loadEarlier}>
             Load earlier messages
           </button>
         )}

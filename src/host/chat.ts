@@ -208,6 +208,7 @@ export class Chat {
     return {
       connection: this.hub.connection,
       sessionID: this.sessionID,
+      title: this.session?.title,
       busy: this.busy,
       selection: {
         agent: this.shownAgent(selection),

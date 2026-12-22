@@ -58,9 +58,17 @@ export interface BlockedView {
   actions: ('refresh' | 'newChat' | 'check' | 'resend' | 'discard')[];
 }
 
+/** Display preferences from VS Code settings. */
+export interface Prefs {
+  width: 'focused' | 'adaptive' | 'full';
+  density: 'comfortable' | 'compact';
+  codeWrap: 'off' | 'auto' | 'on';
+}
+
 export interface ViewState {
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
+  title?: string;
   busy: boolean;
   selection: {
     agent?: string;
@@ -92,13 +100,15 @@ export type HostMessage =
   | { type: 'error'; text: string; requestID?: string }
   /** The user backed out of an answer: the card is usable again, and nothing went wrong. */
   | { type: 'unanswered'; requestID: string }
-  | { type: 'focus' };
+  | { type: 'focus' }
+  | { type: 'prefs'; prefs: Prefs };
 
 export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'send'; text: string }
   | { type: 'stop' }
   | { type: 'retry' }
+  | { type: 'openSettings' }
   | { type: 'pickAgent' }
   | { type: 'pickModel' }
   | { type: 'pickVariant' }

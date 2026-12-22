@@ -218,6 +218,26 @@
           "default": "",
           "scope": "machine",
           "description": "Full path to the OpenCode v2 executable. Leave empty to find `opencode` on PATH."
+        },
+        "ignition.chatWidth": {
+          "type": "string",
+          "enum": ["focused", "adaptive", "full"],
+          "enumDescriptions": ["A narrow reading column", "Grows with the tab up to a comfortable limit", "Uses the whole tab"],
+          "default": "adaptive",
+          "description": "How wide the conversation column is."
+        },
+        "ignition.density": {
+          "type": "string",
+          "enum": ["comfortable", "compact"],
+          "default": "comfortable",
+          "description": "How much space there is between messages."
+        },
+        "ignition.codeWrapDefault": {
+          "type": "string",
+          "enum": ["off", "auto", "on"],
+          "enumDescriptions": ["Code blocks scroll sideways", "Wrap in narrow tabs only", "Always wrap"],
+          "default": "auto",
+          "description": "Whether long lines in code blocks wrap."
         }
       }
     },

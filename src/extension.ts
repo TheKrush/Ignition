@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import * as vscode from 'vscode';
-import { MAX_FILE_BYTES } from './core/protocol';
+import { MAX_FILE_BYTES, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
@@ -185,6 +185,19 @@ function age(time: number): string {
   return `${Math.floor(minutes / (60 * 24))}d`;
 }
 
+function preferences(): Prefs {
+  const config = vscode.workspace.getConfiguration('ignition');
+  const one = <T extends string>(key: string, allowed: readonly T[], fallback: T): T => {
+    const value = config.get<string>(key) as T;
+    return allowed.includes(value) ? value : fallback;
+  };
+  return {
+    width: one('chatWidth', ['focused', 'adaptive', 'full'], 'adaptive'),
+    density: one('density', ['comfortable', 'compact'], 'comfortable'),
+    codeWrap: one('codeWrapDefault', ['off', 'auto', 'on'], 'auto'),
+  };
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Ignition');
   const log = (message: string) => output.appendLine(`${new Date().toISOString()} ${message}`);
@@ -282,6 +295,12 @@ export function activate(context: vscode.ExtensionContext): void {
         else void vscode.commands.executeCommand('vscode.openFolder');
         return;
       }
+      const type = (message as { type?: unknown }).type;
+      if (type === 'openSettings') {
+        void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`);
+        return;
+      }
+      if (type === 'ready') void webview.postMessage({ type: 'prefs', prefs: preferences() });
       void chat.handle(message);
     });
     panel.onDidChangeViewState(() => {
@@ -458,6 +477,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('ignition.opencodePath')) connection.retry();
+      if (['chatWidth', 'density', 'codeWrapDefault'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
+        for (const panel of panels.keys()) void panel.webview.postMessage({ type: 'prefs', prefs: preferences() });
+      }
     }),
     { dispose: () => (connection.dispose(), hub.dispose()) },
   );
