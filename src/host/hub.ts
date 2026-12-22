@@ -89,8 +89,10 @@ export class Hub {
   private activity?: Map<string, boolean>;
   private disposed = false;
   private requestsLoad = 0;
-  /** Requests answered from a session allowance, so none is answered twice. */
+  /** Session-allowance replies on their way or accepted, so none is sent twice. */
   private readonly answered = new Set<string>();
+  /** Those that failed: the user is asked instead of trying again unseen. */
+  private readonly unanswerable = new Set<string>();
 
   constructor(
     readonly ui: Ui,
@@ -368,10 +370,20 @@ export class Hub {
   }
 
   /** Allows what `resources` cover for this chat and its subagents, until removed. */
-  allowForSession(requestID: string, sessionID: string, action: string, resources: readonly string[]): void {
-    // The tab answers this one itself.
-    this.answered.add(requestID);
+  allowForSession(sessionID: string, action: string, resources: readonly string[]): void {
     this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.rootOf(sessionID), action, resources));
+  }
+
+  /** A tab is sending its own answer to this request. */
+  replying(requestID: string): void {
+    this.answered.add(requestID);
+  }
+
+  /** The answer did not get through, so the card has to come back. */
+  replyFailed(requestID: string): void {
+    this.answered.delete(requestID);
+    this.unanswerable.add(requestID);
+    void this.refreshRequests();
   }
 
   removeSessionRule(remove: SessionRule): void {
@@ -388,7 +400,7 @@ export class Hub {
     const rules = this.sessionRules();
     if (!rules.length) return;
     this.permissions = this.permissions.filter((request) => {
-      if ((request as { required?: boolean }).required) return true;
+      if ((request as { required?: boolean }).required || this.unanswerable.has(request.id)) return true;
       if (!covered(rules, this.rootOf(request.sessionID), request.action, request.resources)) return true;
       if (!this.answered.has(request.id)) {
         this.answered.add(request.id);
@@ -396,9 +408,8 @@ export class Hub {
         client.permission
           .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
           .catch((error: unknown) => {
-            // Not answered after all, so the card comes back on the next read.
-            this.answered.delete(request.id);
             this.ui.log(`could not answer a permission request: ${errorText(error)}`);
+            this.replyFailed(request.id);
           });
       }
       return false;

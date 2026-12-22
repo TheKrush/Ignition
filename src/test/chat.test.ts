@@ -222,3 +222,19 @@ test('allowing for the session replies once and answers the next matching reques
   assert.deepEqual(hub.permissions.map((request) => request.id), ['per_3']);
   hub.dispose();
 });
+
+test('a session allowance whose reply fails leaves the card to answer', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
+  const { chat, client, hub } = await readyHub({ permissions: [request] });
+  Object.assign(client.permission, {
+    reply: async () => {
+      throw new Error('unreachable');
+    },
+  });
+  await chat.open('ses_1');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
+  await hub.refreshRequests();
+  assert.deepEqual(hub.permissions.map((entry) => entry.id), ['per_1']);
+  hub.dispose();
+});

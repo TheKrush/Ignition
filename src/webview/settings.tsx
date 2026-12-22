@@ -459,7 +459,7 @@ function Permissions({ data, act }: Actions & { data: PermissionRow[] }) {
         Rules saved when you choose <strong>Always allow</strong> in a chat. They last until you revoke them here; they do
         not expire with the chat or the session. Each applies to this whole project: every chat, every OpenCode client, and
         other checkouts of the same repository. They answer only what your OpenCode configuration would ask about, and never
-        override a deny. In a pattern, <code>*</code> matches anything.
+        override a deny. In a pattern, <code>*</code> matches anything. Choices made with "Allow for this session" are kept by Ignition, not listed here: see "Ignition: Manage Saved Permissions".
       </div>
       {data.length === 0 ? (
         <Empty>No "Always allow" rules are saved for this project.</Empty>
@@ -528,7 +528,7 @@ function Mcp({ data, act }: Actions & { data: McpRow[] }) {
       ) : (
         <div class="card">
           {data.map((server) => {
-            const [tone, label] = MCP_STATUS[server.status];
+            const [tone, label] = MCP_STATUS[server.status] ?? MCP_STATUS.pending ?? ['', server.status];
             const connected = server.status === 'connected';
             const action = connected ? 'Disconnect' : 'Connect';
             return (

@@ -115,6 +115,7 @@ export class Chat {
   onTitle: (title: string | undefined) => void = () => {};
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
+  private insightReads = 0;
 
   constructor(
     private readonly hub: Hub,
@@ -471,8 +472,10 @@ export class Chat {
   }
 
   private async refreshInsights(client: NonNullable<Hub['client']>, sessionID: string, cost: unknown): Promise<void> {
+    const read = ++this.insightReads;
     const insights = await readInsights(client, sessionID, cost);
-    if (this.session?.id !== sessionID) return;
+    // A later read has the newer answer.
+    if (read !== this.insightReads || this.session?.id !== sessionID) return;
     this.insights = { ...insights, sessionID };
     this.postState();
   }
@@ -1316,6 +1319,7 @@ export class Chat {
         if (!client || !session || this.busy || this.blocked()) return;
         try {
           await client.session.compact({ sessionID: session.id }, within());
+          this.hub.ui.notify('Compacting the conversation. The context reading updates when it finishes.');
         } catch (error) {
           this.fail('Could not compact the chat', error);
         }
@@ -1352,7 +1356,7 @@ export class Chat {
         if (!request || !['once', 'session', 'always', 'reject'].includes(message.decision)) return;
         if (message.decision === 'session') {
           if (!request.save?.length) return this.error('OpenCode did not say what this would cover, so it was not sent.', request.id);
-          this.hub.allowForSession(request.id, request.sessionID, request.action, request.save);
+          this.hub.allowForSession(request.sessionID, request.action, request.save);
         }
         if (message.decision === 'always') {
           // Saved rules outlive this request, so they are only offered when known and are confirmed.
@@ -1369,15 +1373,22 @@ export class Chat {
           if (!shown()) return;
         }
         return this.answer(request.id, async (live) => {
-          await live.permission.reply(
-            {
-              sessionID: request.sessionID,
-              requestID: request.id,
-              decision: message.decision === 'session' ? 'once' : message.decision,
-              ...(message.message ? { message: message.message } : {}),
-            },
-            within(),
-          );
+          const forSession = message.decision === 'session';
+          if (forSession) this.hub.replying(request.id);
+          try {
+            await live.permission.reply(
+              {
+                sessionID: request.sessionID,
+                requestID: request.id,
+                decision: message.decision === 'session' ? 'once' : message.decision,
+                ...(message.message ? { message: message.message } : {}),
+              },
+              within(),
+            );
+          } catch (error) {
+            if (forSession) this.hub.replyFailed(request.id);
+            throw error;
+          }
         });
       }
       case 'formReply':

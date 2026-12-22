@@ -334,6 +334,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         if (type === 'draftChanged') {
+          if (text && side?.chat === chat) lastPanel = undefined;
           // A view that has just taken over says it is empty before it has been given the text.
           if (typeof text === 'string' && text.length <= MAX_TEXT && !moved.has(chat)) drafts.set(chat, text);
           return;
@@ -389,9 +390,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const showInSide = (view: vscode.WebviewView, chat: Chat) => {
     const previous = side?.chat;
     side = { view, chat };
+    // A view keeps the text it held for its last chat, so it is always told what the new one has.
+    if (previous && previous !== chat) moved.add(chat);
     connect(view.webview, chat, (title) => (view.description = title));
     if (!previous || previous === chat) return;
-    if (drafts.get(previous) || previous.state().attachments.length) {
+    // Unsent text, files or a message that may not have arrived are kept in a tab.
+    if (drafts.get(previous) || previous.state().attachments.length || previous.state().blocked) {
       disconnect(previous);
       moved.add(previous);
       createPanel(previous);
@@ -421,6 +425,8 @@ export function activate(context: vscode.ExtensionContext): void {
     disconnect(chat);
     moved.add(chat);
     panel.dispose();
+    // Commands now mean the side bar's chat, until a tab is focused again.
+    lastPanel = undefined;
     if (side) {
       showInSide(side.view, chat);
       side.view.show();
@@ -440,7 +446,9 @@ export function activate(context: vscode.ExtensionContext): void {
     moved.add(chat);
     side = undefined;
     createPanel(chat);
-    showInSide(view, newChat());
+    const fresh = newChat();
+    moved.add(fresh);
+    showInSide(view, fresh);
   };
 
   /** Shows the view for a session, opening a tab if needed. No id means a new chat. */
