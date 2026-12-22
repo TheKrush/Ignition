@@ -8,12 +8,12 @@ import type { Chat } from './host/chat';
 import { Connection } from './host/connection';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
-import { errorText, Hub, type SessionSummary } from './host/hub';
+import { errorText, Hub } from './host/hub';
+import { Sidebar, type Node } from './sidebar';
 import type { Attachment, PickRequest, Ui } from './host/ui';
 
 const PANEL = 'ignition.chat';
 const NEW_TITLE = 'New chat';
-const UNLISTED = 'ignition.unlisted';
 type NewAttachment = Omit<Attachment, 'id'>;
 
 /** The last real editor. A focused chat tab leaves `activeTextEditor` undefined. */
@@ -175,14 +175,6 @@ function showPicker(request: PickRequest): Promise<string | undefined> {
     picker.show();
     void load();
   });
-}
-
-function age(time: number): string {
-  const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / (60 * 24))}d`;
 }
 
 function preferences(): Prefs {
@@ -352,38 +344,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // --- session list -----------------------------------------------------------------
 
-  const changed = new vscode.EventEmitter<void>();
-  hub.onDidChangeSessions(() => changed.fire());
-  const tree: vscode.TreeDataProvider<SessionSummary> = {
-    onDidChangeTreeData: changed.event,
-    getTreeItem(session) {
-      const item = new vscode.TreeItem(session.title);
-      if (session.id === UNLISTED) {
-        item.description = 'click to retry';
-        item.iconPath = new vscode.ThemeIcon('warning');
-        item.command = { command: 'ignition.refresh', title: 'Retry' };
-        return item;
-      }
-      item.id = session.id;
-      item.contextValue = 'ignition.chat';
-      item.description = session.waiting ? 'needs your answer' : age(session.updated);
-      item.tooltip = `${session.title}\n${new Date(session.updated).toLocaleString()}`;
-      item.iconPath = new vscode.ThemeIcon(session.waiting ? 'bell' : session.busy ? 'loading~spin' : 'comment');
-      item.command = { command: 'ignition.openChat', title: 'Open', arguments: [session.id] };
-      return item;
-    },
-    async getChildren(element) {
-      if (element) return [];
-      try {
-        return await hub.sessions();
-      } catch (error) {
-        log(`could not list chats: ${errorText(error)}`);
-        // An empty list would read as "no chats", so the failure is a row of its own.
-        return [{ id: UNLISTED, title: 'Could not load chats', updated: 0, busy: false, waiting: false }];
-      }
-    },
-  };
-  const view = vscode.window.createTreeView('ignition.sessions', { treeDataProvider: tree });
+  const sidebar = new Sidebar(hub, context.workspaceState, log);
+  hub.onDidChangeSessions(() => sidebar.refresh());
+  const view = vscode.window.createTreeView('ignition.sessions', {
+    treeDataProvider: sidebar,
+    dragAndDropController: sidebar,
+    showCollapseAll: true,
+  });
   // With several folders open, the list has to say which one it is for.
   if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) view.description = folder?.name;
 
@@ -427,7 +394,6 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     output,
     view,
-    changed,
     vscode.window.registerWebviewPanelSerializer(PANEL, {
       async deserializeWebviewPanel(panel, state: { sessionID?: string } | undefined) {
         const chat = attach(panel);
@@ -446,9 +412,23 @@ export function activate(context: vscode.ExtensionContext): void {
       void chat.handle({ type: 'ready' });
       chat.focusInput();
     }),
-    command('refresh', () => changed.fire()),
-    command('renameChat', (session: SessionSummary) => hub.renameSession(session.id, session.title)),
-    command('deleteChat', (session: SessionSummary) => hub.deleteSession(session.id, session.title)),
+    command('refresh', () => sidebar.refresh()),
+    command('renameChat', (node: Node) => node.type === 'chat' && hub.renameSession(node.row.id, node.row.title)),
+    command('deleteChat', async (node: Node) => {
+      if (node.type === 'chat' && (await hub.deleteSession(node.row.id, node.row.title))) sidebar.forget(node.row.id);
+    }),
+    command('archiveChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, true)),
+    command('restoreChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, false)),
+    command('pinChat', (node: Node) => sidebar.pin(node, true)),
+    command('unpinChat', (node: Node) => sidebar.pin(node, false)),
+    command('moveChat', (node: Node) => sidebar.moveChat(node)),
+    command('newFolder', () => sidebar.newFolder()),
+    command('renameFolder', (node: Node) => sidebar.renameFolder(node)),
+    command('deleteFolder', (node: Node) => sidebar.deleteFolder(node)),
+    command('moveFolderUp', (node: Node) => sidebar.moveFolder(node, -1)),
+    command('moveFolderDown', (node: Node) => sidebar.moveFolder(node, 1)),
+    command('searchChats', () => sidebar.search((sessionID) => openChat(sessionID))),
+    command('loadOlderChats', () => hub.loadOlderSessions()),
     command('addSelection', async () => {
       const editor = currentEditor();
       if (!editor || editor.selection.isEmpty) {

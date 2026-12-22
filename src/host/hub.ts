@@ -14,7 +14,10 @@ export interface SessionSummary {
   updated: number;
   busy: boolean;
   waiting: boolean;
+  archived?: boolean;
 }
+
+const PAGE = 100;
 
 export const KEY = {
   favorites: 'favorites',
@@ -69,6 +72,8 @@ export class Hub {
   private catalogTimer?: ReturnType<typeof setTimeout>;
   private listTimer?: ReturnType<typeof setTimeout>;
   private catalogLoad = 0;
+  /** How many pages of older chats the list has been asked to show. */
+  private pages = 1;
   /** Set when the last load failed, so tabs stop saying "loading". */
   catalogFailed = false;
   /** False from a lost connection until the catalog has been read again, so nothing old is sent on. */
@@ -260,22 +265,72 @@ export class Hub {
 
   // --- sessions ---------------------------------------------------------------------
 
-  async sessions(): Promise<SessionSummary[]> {
+  /** A chat of this folder, never a subagent's and never another folder's. */
+  private listed(session: any): boolean {
+    return !session.parentID && this.owns(session.location?.directory);
+  }
+
+  private summaries(sessions: any[]): SessionSummary[] {
+    const waiting = [...this.permissions, ...this.forms].map((request) => request.sessionID);
+    return sessions.map((session) => ({
+      id: session.id,
+      title: session.title || 'Untitled chat',
+      updated: session.time.updated,
+      busy: this.active.has(session.id),
+      waiting: waiting.some((id) => this.belongsTo(id, session.id)),
+      archived: !!session.time.archived,
+    }));
+  }
+
+  /** The loaded pages of chats, plus any of `keep` (pinned or filed) that lie further back. */
+  async sessions(keep: readonly string[] = []): Promise<{ rows: SessionSummary[]; more: boolean }> {
+    const client = this.client;
+    if (!client) return { rows: [], more: false };
+    const found: any[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < this.pages; page++) {
+      const query = { directory: this.directory, parentID: null, order: 'desc' as const, limit: PAGE };
+      const response: any = await client.session.list(cursor ? { ...query, cursor } : query, within());
+      found.push(...response.data);
+      cursor = response.data.length === PAGE ? response.cursor?.next : undefined;
+      if (!cursor) break;
+    }
+    const have = new Set(found.map((session) => session.id));
+    const older = await Promise.all(
+      [...new Set(keep)]
+        .filter((id) => !have.has(id))
+        .slice(0, PAGE)
+        // One that cannot be read is left out of this listing; what is kept about it stays.
+        .map((id) => client.session.get({ sessionID: id }, within()).catch(() => undefined)),
+    );
+    const sessions = [...found, ...older.filter((session) => !!session)].filter((session) => this.listed(session));
+    return { rows: this.summaries(sessions), more: !!cursor };
+  }
+
+  loadOlderSessions(): void {
+    this.pages++;
+    this.sessionsChanged();
+  }
+
+  async searchSessions(query: string): Promise<SessionSummary[]> {
     if (!this.client) return [];
-    const response = await this.client.session.list(
-      { directory: this.directory, parentID: null, order: 'desc', limit: 100 },
+    const search = query.trim();
+    const response: any = await this.client.session.list(
+      { directory: this.directory, parentID: null, order: 'desc', limit: PAGE, ...(search ? { search } : {}) },
       within(),
     );
-    const waiting = [...this.permissions, ...this.forms].map((request) => request.sessionID);
-    return response.data
-      .filter((session: any) => !session.time.archived)
-      .map((session: any) => ({
-        id: session.id,
-        title: session.title || 'Untitled chat',
-        updated: session.time.updated,
-        busy: this.active.has(session.id),
-        waiting: waiting.some((id) => this.belongsTo(id, session.id)),
-      }));
+    return this.summaries(response.data.filter((session: any) => this.listed(session)));
+  }
+
+  async setArchived(id: string, archived: boolean): Promise<void> {
+    if (!this.client) return;
+    try {
+      await this.client.session.update({ sessionID: id, archived }, within());
+    } catch (error) {
+      this.ui.log(`could not ${archived ? 'archive' : 'restore'} a chat: ${errorText(error)}`);
+      this.ui.notify(`Could not ${archived ? 'archive' : 'restore'} the chat: ${errorText(error)}`);
+    }
+    this.sessionsChanged();
   }
 
   async renameSession(id: string, current: string): Promise<void> {

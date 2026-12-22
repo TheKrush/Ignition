@@ -251,10 +251,10 @@ async function main(): Promise<void> {
 
   const session = chat.sessionID!;
   await step('history: list, rename and reopen', async () => {
-    check((await hub.sessions()).some((entry) => entry.id === session), 'chat missing from the list');
+    check((await hub.sessions()).rows.some((entry) => entry.id === session), 'chat missing from the list');
     ui.input = async () => 'Ignition live test';
     await hub.renameSession(session, 'old');
-    check((await hub.sessions()).find((entry) => entry.id === session)?.title === 'Ignition live test', 'not renamed');
+    check((await hub.sessions()).rows.find((entry) => entry.id === session)?.title === 'Ignition live test', 'not renamed');
     const again = hub.createChat(() => {});
     await again.open(session);
     check(replies(again).length >= 5, `only ${replies(again).length} replies reloaded`);
@@ -347,7 +347,7 @@ async function main(): Promise<void> {
 
   await step('delete removes the chats', async () => {
     for (const id of created) await hub.deleteSession(id, 'test');
-    const left = (await hub.sessions()).filter((entry) => created.has(entry.id));
+    const left = (await hub.sessions()).rows.filter((entry) => created.has(entry.id));
     check(!left.length, `${left.length} left`);
     return `${created.size} deleted`;
   });

@@ -1,0 +1,245 @@
+// The chat list: attention, pins, user folders and archived chats, over a native tree view.
+import { randomUUID } from 'node:crypto';
+import * as vscode from 'vscode';
+import * as organize from './core/organize';
+import { errorText, type Hub, type SessionSummary } from './host/hub';
+
+const STORE = 'organization';
+const DRAG = 'application/vnd.code.tree.ignition.sessions';
+
+export type Node =
+  | { type: 'group'; group: organize.Group<SessionSummary> }
+  | { type: 'chat'; row: SessionSummary; groupID: string }
+  | { type: 'empty'; groupID: string; text: string }
+  | { type: 'more' }
+  | { type: 'error' };
+
+function age(updated: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - updated) / 60_000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / (60 * 24))}d`;
+}
+
+export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAndDropController<Node> {
+  readonly dragMimeTypes = [DRAG];
+  readonly dropMimeTypes = [DRAG];
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private org: organize.Organization;
+
+  constructor(
+    private readonly hub: Hub,
+    private readonly memory: vscode.Memento,
+    private readonly log: (message: string) => void,
+  ) {
+    this.org = organize.readOrganization(memory.get(STORE));
+  }
+
+  refresh(): void {
+    this.changed.fire();
+  }
+
+  private save(next: organize.Organization): void {
+    if (next === this.org) return;
+    this.org = next;
+    void this.memory.update(STORE, next);
+    this.refresh();
+  }
+
+  private list(): Promise<{ rows: SessionSummary[]; more: boolean }> {
+    return this.hub.sessions([...this.org.pinned, ...Object.keys(this.org.folderOf)]);
+  }
+
+  async getChildren(element?: Node): Promise<Node[]> {
+    if (element) return element.type === 'group' ? this.rows(element.group) : [];
+    try {
+      const { rows, more } = await this.list();
+      const groups = organize.groupChats(this.org, rows);
+      const tail: Node[] = more ? [{ type: 'more' }] : [];
+      // With nothing organized the list stays flat.
+      if (groups.length === 1 && groups[0].kind === 'ungrouped') return [...this.rows(groups[0]), ...tail];
+      return [...groups.map((group): Node => ({ type: 'group', group })), ...tail];
+    } catch (error) {
+      this.log(`could not list chats: ${errorText(error)}`);
+      // An empty list would read as "no chats", so the failure is a row of its own.
+      return [{ type: 'error' }];
+    }
+  }
+
+  private rows(group: organize.Group<SessionSummary>): Node[] {
+    if (!group.rows.length) {
+      const text = group.kind === 'pinned' ? 'Drag a chat here to pin' : 'Empty. Drag chats here';
+      return [{ type: 'empty', groupID: group.id, text }];
+    }
+    return group.rows.map((row) => ({ type: 'chat', row, groupID: group.id }));
+  }
+
+  getTreeItem(node: Node): vscode.TreeItem {
+    if (node.type === 'error' || node.type === 'more') {
+      const retry = node.type === 'error';
+      const item = new vscode.TreeItem(retry ? 'Could not load chats' : 'Load older chats...');
+      if (retry) item.description = 'click to retry';
+      item.iconPath = new vscode.ThemeIcon(retry ? 'warning' : 'history');
+      item.command = { command: retry ? 'ignition.refresh' : 'ignition.loadOlderChats', title: 'Load' };
+      return item;
+    }
+    if (node.type === 'empty') {
+      const item = new vscode.TreeItem('');
+      item.description = node.text;
+      return item;
+    }
+    if (node.type === 'group') {
+      const { group } = node;
+      const collapsed = group.kind === 'archived';
+      const item = new vscode.TreeItem(
+        group.name,
+        collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded,
+      );
+      // A stable id is what lets VS Code remember which groups are open.
+      item.id = `group:${group.id}`;
+      item.contextValue = group.kind === 'folder' ? 'ignition.folder' : 'ignition.group';
+      if (group.kind === 'folder') item.iconPath = new vscode.ThemeIcon('folder');
+      return item;
+    }
+    const { row } = node;
+    const item = new vscode.TreeItem(row.title);
+    // A waiting chat appears twice, and each row needs its own id.
+    item.id = node.groupID === 'attention' ? `attention:${row.id}` : row.id;
+    const pinned = this.org.pinned.includes(row.id);
+    item.contextValue = row.archived ? 'ignition.chat.archived' : pinned ? 'ignition.chat.pinned' : 'ignition.chat';
+    item.description = row.waiting ? 'needs your answer' : row.busy ? 'running' : age(row.updated);
+    item.tooltip = `${row.title}\n${new Date(row.updated).toLocaleString()}`;
+    item.iconPath = row.waiting
+      ? new vscode.ThemeIcon('bell', new vscode.ThemeColor('editorWarning.foreground'))
+      : new vscode.ThemeIcon(row.busy ? 'loading~spin' : pinned ? 'pinned' : 'comment');
+    item.command = { command: 'ignition.openChat', title: 'Open', arguments: [row.id] };
+    return item;
+  }
+
+  // --- drag and drop ----------------------------------------------------------------
+
+  handleDrag(source: readonly Node[], data: vscode.DataTransfer): void {
+    const ids = source.flatMap((node) => (node.type === 'chat' && !node.row.archived ? [node.row.id] : []));
+    if (ids.length) data.set(DRAG, new vscode.DataTransferItem(ids));
+  }
+
+  handleDrop(target: Node | undefined, data: vscode.DataTransfer): void {
+    const ids: unknown = data.get(DRAG)?.value;
+    const groupID = target?.type === 'group' ? target.group.id : target && 'groupID' in target ? target.groupID : undefined;
+    if (!Array.isArray(ids) || !groupID || groupID === 'attention' || groupID === 'archived') return;
+    let next = this.org;
+    for (const id of ids as string[]) {
+      if (groupID === 'pinned') next = organize.pin(next, id);
+      else if (groupID === 'ungrouped') next = organize.ungroup(next, id);
+      else next = organize.moveToFolder(next, id, groupID);
+    }
+    this.save(next);
+  }
+
+  // --- commands ---------------------------------------------------------------------
+
+  pin(node: Node, pinned: boolean): void {
+    if (node.type === 'chat') this.save((pinned ? organize.pin : organize.unpin)(this.org, node.row.id));
+  }
+
+  forget(sessionID: string): void {
+    this.save(organize.forget(this.org, sessionID));
+  }
+
+  private async askName(title: string, value = ''): Promise<string | undefined> {
+    return (await vscode.window.showInputBox({ title, value }))?.trim() || undefined;
+  }
+
+  async newFolder(): Promise<void> {
+    const name = await this.askName('New folder');
+    if (name) this.save(organize.createFolder(this.org, randomUUID(), name));
+  }
+
+  async renameFolder(node: Node): Promise<void> {
+    if (node.type !== 'group') return;
+    const name = await this.askName('Rename folder', node.group.name);
+    if (name) this.save(organize.renameFolder(this.org, node.group.id, name));
+  }
+
+  async deleteFolder(node: Node): Promise<void> {
+    if (node.type !== 'group') return;
+    const count = node.group.rows.length;
+    const answer = await vscode.window.showWarningMessage(
+      `Delete folder "${node.group.name}"? No OpenCode conversations are deleted: ${count} ${count === 1 ? 'chat moves' : 'chats move'} to Ungrouped.`,
+      { modal: true },
+      'Delete Folder',
+    );
+    if (answer) this.save(organize.deleteFolder(this.org, node.group.id));
+  }
+
+  moveFolder(node: Node, delta: -1 | 1): void {
+    if (node.type === 'group') this.save(organize.moveFolder(this.org, node.group.id, delta));
+  }
+
+  async moveChat(node: Node): Promise<void> {
+    if (node.type !== 'chat') return;
+    const current = this.org.folderOf[node.row.id];
+    const choice = await vscode.window.showQuickPick(
+      [
+        { label: 'Ungrouped (no folder)', id: '', description: current ? '' : 'current' },
+        ...this.org.folders.map(({ id, name }) => ({ label: name, id, description: id === current ? 'current' : '' })),
+        { label: '$(add) New folder...', id: undefined, description: '' },
+      ],
+      { title: `Move "${node.row.title}"` },
+    );
+    if (!choice) return;
+    if (choice.id === '') return this.save(organize.ungroup(this.org, node.row.id));
+    if (choice.id) return this.save(organize.moveToFolder(this.org, node.row.id, choice.id));
+    const name = await this.askName('New folder');
+    if (!name) return;
+    const id = randomUUID();
+    this.save(organize.moveToFolder(organize.createFolder(this.org, id, name), node.row.id, id));
+  }
+
+  /** Searches titles on the server, archived chats included. */
+  async search(open: (sessionID: string) => unknown): Promise<void> {
+    const picker = vscode.window.createQuickPick<vscode.QuickPickItem & { id: string }>();
+    picker.title = 'Search Chats';
+    picker.placeholder = 'Type part of a chat title';
+    let latest = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async (query: string) => {
+      const asked = ++latest;
+      picker.busy = true;
+      try {
+        const rows = await this.hub.searchSessions(query);
+        if (asked !== latest) return;
+        picker.items = rows.map((row) => ({
+          id: row.id,
+          label: row.title,
+          description: row.archived ? 'archived' : age(row.updated),
+          // The server did the matching; the picker must not filter its answer again.
+          alwaysShow: true,
+        }));
+      } catch (error) {
+        this.log(`could not search chats: ${errorText(error)}`);
+        if (asked === latest) picker.items = [];
+        picker.placeholder = 'Search failed. See Ignition: Show Log';
+      }
+      if (asked === latest) picker.busy = false;
+    };
+    picker.onDidChangeValue((value) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void run(value), 200);
+    });
+    picker.onDidAccept(() => {
+      const chosen = picker.selectedItems[0];
+      picker.hide();
+      if (chosen) void open(chosen.id);
+    });
+    picker.onDidHide(() => {
+      latest++;
+      clearTimeout(timer);
+      picker.dispose();
+    });
+    picker.show();
+    await run('');
+  }
+}

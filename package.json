@@ -136,6 +136,73 @@
         "command": "ignition.copyDiagnostics",
         "title": "Copy Diagnostics",
         "category": "Ignition"
+      },
+      {
+        "command": "ignition.newFolder",
+        "title": "New Folder",
+        "category": "Ignition",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "ignition.searchChats",
+        "title": "Search Chats",
+        "category": "Ignition",
+        "icon": "$(search)"
+      },
+      {
+        "command": "ignition.pinChat",
+        "title": "Pin to Top",
+        "category": "Ignition",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "ignition.unpinChat",
+        "title": "Unpin",
+        "category": "Ignition",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "ignition.moveChat",
+        "title": "Move to Folder...",
+        "category": "Ignition",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "ignition.archiveChat",
+        "title": "Archive Chat",
+        "category": "Ignition",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "ignition.restoreChat",
+        "title": "Restore from Archive",
+        "category": "Ignition",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ignition.renameFolder",
+        "title": "Rename Folder",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.deleteFolder",
+        "title": "Delete Folder",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.moveFolderUp",
+        "title": "Move Folder Up",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.moveFolderDown",
+        "title": "Move Folder Down",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.loadOlderChats",
+        "title": "Load Older Chats",
+        "category": "Ignition"
       }
     ],
     "menus": {
@@ -146,9 +213,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "ignition.refresh",
+          "command": "ignition.newFolder",
           "when": "view == ignition.sessions",
           "group": "navigation@2"
+        },
+        {
+          "command": "ignition.searchChats",
+          "when": "view == ignition.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "ignition.refresh",
+          "when": "view == ignition.sessions",
+          "group": "navigation@4"
         },
         {
           "command": "ignition.reconnect",
@@ -182,14 +259,84 @@
       ],
       "view/item/context": [
         {
-          "command": "ignition.renameChat",
+          "command": "ignition.pinChat",
           "when": "view == ignition.sessions && viewItem == ignition.chat",
           "group": "inline@1"
         },
         {
-          "command": "ignition.deleteChat",
-          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "command": "ignition.unpinChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat.pinned",
+          "group": "inline@1"
+        },
+        {
+          "command": "ignition.moveChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
           "group": "inline@2"
+        },
+        {
+          "command": "ignition.renameChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat/",
+          "group": "inline@3"
+        },
+        {
+          "command": "ignition.restoreChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat.archived",
+          "group": "inline@1"
+        },
+        {
+          "command": "ignition.pinChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "group": "1_organize@1"
+        },
+        {
+          "command": "ignition.unpinChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat.pinned",
+          "group": "1_organize@1"
+        },
+        {
+          "command": "ignition.moveChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
+          "group": "1_organize@2"
+        },
+        {
+          "command": "ignition.renameChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat/",
+          "group": "1_organize@3"
+        },
+        {
+          "command": "ignition.archiveChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
+          "group": "2_state@1"
+        },
+        {
+          "command": "ignition.restoreChat",
+          "when": "view == ignition.sessions && viewItem == ignition.chat.archived",
+          "group": "2_state@1"
+        },
+        {
+          "command": "ignition.deleteChat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat/",
+          "group": "3_delete@1"
+        },
+        {
+          "command": "ignition.renameFolder",
+          "when": "view == ignition.sessions && viewItem == ignition.folder",
+          "group": "1_folder@1"
+        },
+        {
+          "command": "ignition.moveFolderUp",
+          "when": "view == ignition.sessions && viewItem == ignition.folder",
+          "group": "1_folder@2"
+        },
+        {
+          "command": "ignition.moveFolderDown",
+          "when": "view == ignition.sessions && viewItem == ignition.folder",
+          "group": "1_folder@3"
+        },
+        {
+          "command": "ignition.deleteFolder",
+          "when": "view == ignition.sessions && viewItem == ignition.folder",
+          "group": "3_delete@1"
         }
       ],
       "editor/title": [
@@ -207,6 +354,46 @@
         {
           "command": "ignition.deleteChat",
           "when": "false"
+        },
+        {
+          "command": "ignition.pinChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.unpinChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.moveChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.archiveChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.restoreChat",
+          "when": "false"
+        },
+        {
+          "command": "ignition.renameFolder",
+          "when": "false"
+        },
+        {
+          "command": "ignition.deleteFolder",
+          "when": "false"
+        },
+        {
+          "command": "ignition.moveFolderUp",
+          "when": "false"
+        },
+        {
+          "command": "ignition.moveFolderDown",
+          "when": "false"
+        },
+        {
+          "command": "ignition.loadOlderChats",
+          "when": "false"
         }
       ]
     },
@@ -221,21 +408,40 @@
         },
         "ignition.chatWidth": {
           "type": "string",
-          "enum": ["focused", "adaptive", "full"],
-          "enumDescriptions": ["A narrow reading column", "Grows with the tab up to a comfortable limit", "Uses the whole tab"],
+          "enum": [
+            "focused",
+            "adaptive",
+            "full"
+          ],
+          "enumDescriptions": [
+            "A narrow reading column",
+            "Grows with the tab up to a comfortable limit",
+            "Uses the whole tab"
+          ],
           "default": "adaptive",
           "description": "How wide the conversation column is."
         },
         "ignition.density": {
           "type": "string",
-          "enum": ["comfortable", "compact"],
+          "enum": [
+            "comfortable",
+            "compact"
+          ],
           "default": "comfortable",
           "description": "How much space there is between messages."
         },
         "ignition.codeWrapDefault": {
           "type": "string",
-          "enum": ["off", "auto", "on"],
-          "enumDescriptions": ["Code blocks scroll sideways", "Wrap in narrow tabs only", "Always wrap"],
+          "enum": [
+            "off",
+            "auto",
+            "on"
+          ],
+          "enumDescriptions": [
+            "Code blocks scroll sideways",
+            "Wrap in narrow tabs only",
+            "Always wrap"
+          ],
           "default": "auto",
           "description": "Whether long lines in code blocks wrap."
         }
@@ -261,6 +467,18 @@
         "view": "ignition.sessions",
         "contents": "No chats in this folder yet.\n[New Chat](command:ignition.newChat)",
         "when": "workbenchState != empty && ignition.status == ready"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "ignition.renameChat",
+        "key": "f2",
+        "when": "focusedView == ignition.sessions"
+      },
+      {
+        "command": "ignition.deleteChat",
+        "key": "delete",
+        "when": "focusedView == ignition.sessions"
       }
     ]
   },
