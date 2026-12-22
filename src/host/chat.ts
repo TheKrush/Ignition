@@ -699,6 +699,11 @@ export class Chat {
         this.error(`/${slash.entry.name} works between responses. Wait for this one to finish, or stop it.`);
         return;
       }
+      if (slash.entry.name === 'compact' && (!this.hub.client || !this.session || this.blocked())) {
+        restore();
+        this.error(this.blocked()?.message ?? 'There is nothing to compact yet.');
+        return;
+      }
       return this.act(slash.entry.name);
     }
     const client = this.hub.client;
