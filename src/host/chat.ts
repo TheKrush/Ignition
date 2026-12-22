@@ -75,6 +75,11 @@ export class Chat {
   /** Counts run events, so an older answer about what is running is not believed over them. */
   private runEvents = 0;
   private sending = false;
+
+  /** A message is still on its way, so its text could yet have to be given back. */
+  get inFlight(): boolean {
+    return this.sending;
+  }
   private pickedAgent?: string;
   private pickedModel?: ModelRef;
   /** What new-chat choices start from. Fixed per tab, so another tab's picks never move this one. */
@@ -1355,8 +1360,9 @@ export class Chat {
         const request = shown();
         if (!request || !['once', 'session', 'always', 'reject'].includes(message.decision)) return;
         if (message.decision === 'session') {
-          if (!request.save?.length) return this.error('OpenCode did not say what this would cover, so it was not sent.', request.id);
-          this.hub.allowForSession(request.sessionID, request.action, request.save);
+          if (!request.save?.length || request.message) {
+            return this.error('This request cannot be allowed for the session, so it was not sent.', request.id);
+          }
         }
         if (message.decision === 'always') {
           // Saved rules outlive this request, so they are only offered when known and are confirmed.
@@ -1385,6 +1391,8 @@ export class Chat {
               },
               within(),
             );
+            // Stored only once OpenCode has the answer, so a failed reply grants nothing.
+            if (forSession) this.hub.allowForSession(request.sessionID, request.action, request.save!);
           } catch (error) {
             if (forSession) this.hub.replyFailed(request.id);
             throw error;

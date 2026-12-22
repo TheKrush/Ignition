@@ -70,7 +70,7 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 ## What the permission choices mean
 
 - **Allow once** covers this request.
-- **Allow for this session** covers matching requests in this chat and its subagents. OpenCode has no such reply, so Ignition remembers it and answers for you while it is running; other OpenCode clients still ask. Anything an agent denies stays denied.
+- **Allow for this session** covers matching requests in this chat and its subagents. OpenCode has no such reply, so Ignition remembers it and answers for you while it is running; other OpenCode clients still ask. Anything an agent denies stays denied. A plugin that forces a prompt without giving a reason looks like any other request, so it is answered too.
 - **Always allow in this project** is saved by OpenCode, applies to every chat and client of the project, and lasts until you remove it.
 
 **Ignition: Manage Saved Permissions** lists and removes both.

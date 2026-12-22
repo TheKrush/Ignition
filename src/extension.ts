@@ -395,7 +395,7 @@ export function activate(context: vscode.ExtensionContext): void {
     connect(view.webview, chat, (title) => (view.description = title));
     if (!previous || previous === chat) return;
     // Unsent text, files or a message that may not have arrived are kept in a tab.
-    if (drafts.get(previous) || previous.state().attachments.length || previous.state().blocked) {
+    if (drafts.get(previous) || previous.state().attachments.length || previous.state().blocked || previous.inFlight) {
       disconnect(previous);
       moved.add(previous);
       createPanel(previous);

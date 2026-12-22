@@ -39,7 +39,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
         <button class="primary" disabled={sent} onClick={() => reply('once')}>
           Allow once
         </button>
-        {!!request.save?.length && (
+        {!!request.save?.length && !request.message && (
           <button disabled={sent} title="This chat only, while you keep it" onClick={() => reply('session')}>
             Allow for this session
           </button>
@@ -53,7 +53,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Deny
         </button>
       </div>
-      {!!request.save?.length && (
+      {!!request.save?.length && !request.message && (
         <div class="muted">
           "Allow for this session" covers {request.save.join(', ')} for this chat and its subagents: Ignition answers for you.
           Remove it with "Ignition: Manage Saved Permissions".
