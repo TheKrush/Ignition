@@ -1,4 +1,5 @@
 // One chat tab: its session, transcript, model selection and sending.
+import { versionNote } from '../core/compatibility';
 import { parseSlash } from '../core/slash';
 import {
   cleanRef,
@@ -276,6 +277,7 @@ export class Chat {
       forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
       slash: this.hub.slash,
+      versionNote: versionNote(this.hub.version),
       blocked: this.blocked(),
     };
   }

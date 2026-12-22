@@ -1,4 +1,5 @@
 // The settings page's host side: only listed fields leave it, and nothing is changed unasked.
+import { versionNote } from '../core/compatibility';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessCompatibility } from '../core/compatibility';
@@ -266,4 +267,14 @@ test('without a connection, OpenCode sections say so and the overview still answ
   ]) {
     await assert.rejects(read(), Disconnected);
   }
+});
+
+test('a chat mentions only an OpenCode newer than what was tested, or one it cannot use', () => {
+  assert.equal(versionNote('2.6.4'), undefined);
+  assert.equal(versionNote('2.6.1'), undefined);
+  assert.equal(versionNote('2.5.0'), undefined);
+  assert.equal(versionNote(undefined), undefined);
+  assert.equal(versionNote('2.6.9')?.tone, 'info');
+  assert.equal(versionNote('2.7.0')?.tone, 'warning');
+  assert.match(versionNote('3.0.0')!.text, /not supported/);
 });

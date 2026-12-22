@@ -94,6 +94,8 @@ export class Hub {
   private readonly answered = new Set<string>();
   /** Those that failed: the user is asked instead of trying again unseen. */
   private readonly unanswerable = new Set<string>();
+  /** The running OpenCode's version, once connected. */
+  version: string | undefined;
   /** What typing `/` offers in this folder. */
   slash: SlashEntry[] = slashEntries([], []);
 
@@ -150,6 +152,7 @@ export class Hub {
       this.catalogFresh = false;
     }
     this.connection = { status, message: status === 'ready' ? undefined : message };
+    if (status === 'ready') this.version = message;
     this.postAll();
     this.sessionsChanged();
   }

@@ -121,6 +121,11 @@ a:focus-visible {
   background: var(--code-bg);
 }
 
+.banner.warning {
+  background: var(--vscode-inputValidation-warningBackground, var(--code-bg));
+  border-bottom: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground));
+}
+
 .banner.error {
   background: var(--vscode-inputValidation-errorBackground, var(--code-bg));
   border-bottom: 1px solid var(--vscode-errorForeground);

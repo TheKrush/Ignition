@@ -104,6 +104,8 @@ export interface ViewState {
   permissions: PermissionView[];
   forms: FormView[];
   hasEarlier: boolean;
+  /** Set when the running OpenCode is newer than what Ignition was tested with. */
+  versionNote?: { tone: 'info' | 'warning'; text: string };
   /** What typing `/` offers. */
   slash?: SlashEntry[];
   blocked?: BlockedView;

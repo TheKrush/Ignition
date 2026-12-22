@@ -47,6 +47,24 @@ function Connection({ state }: { state: ViewState }) {
   );
 }
 
+/** Said once per view; Settings keeps the detail. */
+function VersionNote({ state }: { state: ViewState }) {
+  const [dismissed, setDismissed] = useState('');
+  const note = state.versionNote;
+  if (!note || state.connection.status !== 'ready' || dismissed === note.text) return null;
+  return (
+    <div class={`banner ${note.tone === 'warning' ? 'warning' : ''}`} role="status">
+      <span>{note.text}</span>
+      <span class="actions">
+        <button onClick={() => post({ type: 'openSettings' })}>Details</button>
+        <button aria-label="Dismiss" title="Dismiss" onClick={() => setDismissed(note.text)}>
+          ×
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function Blocked({ state }: { state: ViewState }) {
   const { blocked } = state;
   if (!blocked) return null;
@@ -602,6 +620,7 @@ function App() {
     <main class={`width-${prefs.width} density-${prefs.density} wrap-${prefs.codeWrap}`}>
       <Header state={state} />
       <Connection state={state} />
+      <VersionNote state={state} />
       <Blocked state={state} />
       <div
         class="transcript"

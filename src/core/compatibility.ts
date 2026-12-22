@@ -60,3 +60,18 @@ export function assessCompatibility(version: string | undefined, ignition: strin
     body: `Connection continues normally; some features have not been verified against ${version}.`,
   };
 }
+
+/** What a chat says when the running OpenCode is newer than what was tested, or cannot be used. */
+export function versionNote(version: string | undefined): { tone: 'info' | 'warning'; text: string } | undefined {
+  const running = version ? parts(version) : undefined;
+  if (!version || !running) return undefined;
+  const tested = parts(TESTED_OPENCODE)!;
+  const { state } = assessCompatibility(version, '');
+  if (state === 'unsupported') return { tone: 'warning', text: `OpenCode ${version} is not supported. Ignition needs OpenCode v2.` };
+  const newerPatch = state === 'sameLine' && running[2] > tested[2];
+  if (state !== 'newer' && !newerPatch) return undefined;
+  return {
+    tone: newerPatch ? 'info' : 'warning',
+    text: `OpenCode ${version} is newer than the ${TESTED_OPENCODE} Ignition was tested with.`,
+  };
+}
