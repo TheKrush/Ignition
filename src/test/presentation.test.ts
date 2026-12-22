@@ -33,6 +33,14 @@ test('a stopped turn shows a plain notice and no error, and earlier errors stay'
   assert.deepEqual(shown([reply('a', { ...declined, ...cut }), stopped]), ['', 'Tool declined · turn stopped.']);
 });
 
+test('a real error is never taken for the interruption, in this turn or a later one', () => {
+  const stopped = { type: 'idle', id: 'i', outcome: 'interrupted' };
+  const timeout = 'The operation was aborted due to timeout';
+  assert.deepEqual(shown([reply('a', { error: { message: timeout } }), stopped]), [timeout, 'Stopped.']);
+  const failed = (id: string) => ({ type: 'idle', id, outcome: 'failed', error: { message: 'boom' } });
+  assert.deepEqual(shown([reply('a', { error: { message: 'boom' } }), failed('i1'), failed('i2')]), ['boom', 'boom']);
+});
+
 test('a reply without text offers nothing to copy', () => {
   const user = { type: 'user', id: 'u', text: 'hi' };
   assert.equal(hasReplyText(read([user, reply('a')]), 1), false);

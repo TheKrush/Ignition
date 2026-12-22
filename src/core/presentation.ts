@@ -2,8 +2,8 @@
 import type { Item } from './transcript';
 
 /** An error that only says the step was cut short, not that something went wrong. */
-const CUT_SHORT = /\b(interrupted|aborted)\b/i;
-const DECLINED = /\bdeclined\b/i;
+const CUT_SHORT = /^step (interrupted|aborted)\.?$/i;
+const DECLINED = /\buser declined\b/i;
 
 /**
  * Says each ending once: a failure the reply already shows is not repeated under it, and a turn the
@@ -21,9 +21,12 @@ export function presentTurns<T extends Item>(items: readonly T[]): T[] {
         return reply.kind === 'assistant' && reply.error === item.text;
       });
       if (repeated) shown[index] = undefined;
+      // The turn is over, even if the next one starts without a message of the user's.
+      turn = [];
     } else if (item.outcome === 'interrupted' && turn.length) {
       const at = turn[turn.length - 1];
       const reply = items[at];
+      turn = [];
       if (reply.kind !== 'assistant') return;
       if (reply.error && CUT_SHORT.test(reply.error)) shown[at] = { ...reply, error: undefined };
       if (reply.parts.some((part) => part.type === 'tool' && part.error && DECLINED.test(part.error))) {

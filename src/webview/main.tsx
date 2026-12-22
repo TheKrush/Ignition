@@ -227,6 +227,9 @@ function App() {
     if (box && follow.current) box.scrollTop = box.scrollHeight;
   }, [items, state.permissions.length, state.forms.length, state.queued.length]);
 
+  // A focus request can arrive before this view is listening, so a new view starts in the box.
+  useEffect(() => input.current?.focus(), []);
+
   useEffect(() => {
     if (state.busy) setError('');
   }, [state.busy]);
@@ -268,7 +271,7 @@ function App() {
           </div>
         )}
         {shown.map((item, index) => (
-          <Message key={item.id} item={item} footer={copyable(index)} hasText={hasReplyText(shown, index)} />
+          <Message key={item.id} item={item} footer={copyable(index)} hasText={copyable(index) && hasReplyText(shown, index)} />
         ))}
         {state.busy && (
           <div class="working" role="status">
