@@ -744,21 +744,21 @@ export class Chat {
           this.error('This chat was changed in another client. Check the model and agent, then send again.');
         };
         if (agent && agentDiffers) {
-          const selections = this.selectionEvents;
+          const before = session.agent;
           await client.session.switchAgent({ sessionID: session.id, agent }, within());
           switched = true;
           if (moved()) return;
-          // An event that arrived meanwhile is newer than what was asked for.
-          if (selections === this.selectionEvents) session.agent = agent;
+          // A change reported meanwhile is newer than what was asked for.
+          if (session.agent === before) session.agent = agent;
           if (this.busy) return this.foundRunning(restore, switched);
           if (session.agent !== agent) return changedElsewhere();
         }
         if (!sameRef(model, session.model)) {
-          const selections = this.selectionEvents;
+          const before = session.model;
           await client.session.switchModel({ sessionID: session.id, model }, within());
           switched = true;
           if (moved()) return;
-          if (selections === this.selectionEvents) session.model = model;
+          if (session.model === before) session.model = model;
           if (this.busy) return this.foundRunning(restore, switched);
           if (!sameRef(session.model, model)) return changedElsewhere();
         }
@@ -929,12 +929,13 @@ export class Chat {
       this.error(why);
     };
     try {
+      const runs = this.runEvents;
       const info = await client.session.get({ sessionID: pending.sessionID }, within(READ_TIMEOUT_MS));
       const active = await client.session.active(within(READ_TIMEOUT_MS));
       if (this.unconfirmed !== pending) return;
       if (!this.hub.owns(info.location?.directory) || info.revert || this.revert) {
         refuse('This chat changed and cannot take the message as it was. Put it back and check the chat.');
-      } else if (!pending.queue && (this.busy || pending.sessionID in active)) {
+      } else if (!pending.queue && (pending.sessionID in active || (this.busy && runs !== this.runEvents))) {
         refuse('A response is running in this chat. Send the message again when it has finished.');
       } else if (
         !pending.queue &&

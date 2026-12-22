@@ -44,6 +44,11 @@ const HIDE: [string, string][] = [
   ['Authorization: Api.Key FAKEdotted0012', 'FAKEdotted'],
   ['Authorization: Snowflake Token="FAKEsnow0014"', 'FAKEsnow'],
   ['{"error":"Authorization: MediaBrowser Token=\\"FAKEmedia0015\\""}', 'FAKEmedia'],
+  ['Authorization: Custom token = "FAKEspaced0016"', 'FAKEspaced'],
+  ['Authorization: token="FAKEbare0017"', 'FAKEbare'],
+  // A closing quote after base64 padding must not be taken for the start of a value.
+  ['curl -H "Authorization: Basic dXNlcjpwdw==" -u "admin:letmein" https://host', 'letmein'],
+  ['curl -H "Authorization: Basic dXNlcjpwd2Q=" -u "admin:letmein" https://host', 'letmein'],
 ];
 
 /** Lines a user needs to read as written. */
@@ -89,9 +94,9 @@ test('a token wrapped onto the next line is hidden', () => {
 });
 
 test('repeated commands with an unfinished quote are handled quickly', () => {
-  const line = `${'curl '.repeat(800)}-u '${':'.repeat(4000)}`;
   const start = Date.now();
-  redactSecrets(line);
+  redactSecrets(`${'curl '.repeat(800)}-u '${':'.repeat(4000)}`);
+  redactSecrets(`${'curl '.repeat(800)}-${'u'.repeat(4000)}`);
   assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
 });
 

@@ -13,11 +13,12 @@ const NAMED = `(?<![\\w-])([\\w-]*(?:${SECRET_NAME})(?:[_-]?(?:key|value))?s?)`;
 /** A quoted value, including one inside escaped JSON and one with escaped quotes in it. */
 const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
 /**
- * Schemes whose value runs to the end of the line. Any other value is one word, together with the
- * word before it when there are two: an unlisted scheme must never be hidden in place of its secret.
+ * Some schemes, and any that carries `name="value"` parameters, are hidden to the end of the line.
+ * Any other value is one word, together with the word before it when there are two: an unlisted
+ * scheme must never be hidden in place of its secret.
  */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+(?:(?<==)(?:\\"[^"]*"|"[^"]*"|'[^']*'))?)/gi;
+  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:aws4-[\w-]+|hmac-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w.+-]*[ \t]+)?(?=[\w-]+[ \t]*=[ \t]*\\?["'](?![\s,}\])]))[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+|[a-z][\w.-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
@@ -28,7 +29,7 @@ const SIGN_IN = '(?:docker(?:\\.exe)?|podman|nerdctl|helm\\s+registry|az\\s+acr)
 /** `curl -u user:password`. Other tools use `-u` for harmless things, so only these are taken. */
 const USER_FLAG = new RegExp(
   // `u` may be bundled with other short flags, as in `-su`; `-U` and `--proxy-user` are the proxy's.
-  `(\\b(?:curl\\b|${SIGN_IN})${SAME_COMMAND}\\s(?:-[A-Za-z#]*?[uU]|--(?:proxy-)?user|--username)(?:\\s+|=)?)` +
+  `(\\b(?:curl\\b|${SIGN_IN})${SAME_COMMAND}\\s(?:-[A-Za-z#]{0,10}?[uU]|--(?:proxy-)?user|--username)(?:\\s+|=)?)` +
     // A colon is excluded before the separating one, which keeps an unfinished quote from backtracking.
     `("[^":]*:[^"]*"|'[^':]*:[^']*'|(?:"[^":]*"|'[^':]*'):(?:"[^"]*"|'[^']*'|\\S+)|[^\\s:"'=]+:\\S+)`,
   'g',

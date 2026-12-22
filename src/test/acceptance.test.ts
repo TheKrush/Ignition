@@ -648,3 +648,33 @@ test('an unconfirmed message is not resent into a response that an event reporte
   assert.match(errors(posted).join(' '), /response is running/);
   hub.dispose();
 });
+
+test('the echo of our own agent change does not stop the model change that follows', async () => {
+  const { hub, chat, client, calls } = await readyToSwitch(['free', 'opencode/mimo']);
+  await chat.pickAgent();
+  await chat.pickModel();
+  client.session.switchAgent = async () => {};
+  client.session.switchModel = async () => chat.onEvent('session.agent.selected', { sessionID: 'ses_1', agent: 'free' });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
+
+test('a response that nothing has reported since does not stop a resend', async () => {
+  const { hub, chat, client, calls } = await readyToSwitch();
+  const prompt = client.session.prompt;
+  const active = client.session.active;
+  client.session.prompt = async () => {
+    client.session.active = async () => {
+      throw new Error('fetch failed');
+    };
+    throw new Error('fetch failed');
+  };
+  await chat.send('hello');
+  client.session.prompt = prompt;
+  client.session.active = active;
+  await chat.checkSubmission();
+  await chat.resendSubmission();
+  assert.equal(named(calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
