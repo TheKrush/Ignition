@@ -82,7 +82,7 @@ function AssistantPart({ part, final }: { part: Part; final: boolean }) {
   return <Markdown text={part.text} final={final} />;
 }
 
-export function Message({ item, copyable }: { item: ItemView; copyable: boolean }) {
+export function Message({ item, footer, hasText }: { item: ItemView; footer: boolean; hasText: boolean }) {
   if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
   if (item.kind === 'user') {
     return (
@@ -109,11 +109,13 @@ export function Message({ item, copyable }: { item: ItemView; copyable: boolean 
           Requested {item.route.requested}, but OpenCode ran {item.route.label}.
         </div>
       )}
-      {copyable && (
+      {footer && (
         <div class="footer">
-          <button class="link" onClick={() => post({ type: 'copyResponse', itemID: item.id })}>
-            Copy response
-          </button>
+          {hasText && (
+            <button class="link" onClick={() => post({ type: 'copyResponse', itemID: item.id })}>
+              Copy response
+            </button>
+          )}
           <span title={`${item.model.providerID}/${item.model.id}`}>
             {item.route?.label} · {item.agent}
           </span>

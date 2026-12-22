@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { hasReplyText, presentTurns } from '../core/presentation';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type HostMessage, type ItemView, type ViewState } from '../core/protocol';
 import { Message } from './messages';
@@ -230,11 +231,12 @@ function App() {
     if (state.busy) setError('');
   }, [state.busy]);
 
-  // A response gets one Copy button, under its last step, once it has stopped.
+  const shown = presentTurns(items);
+  // A response gets one footer, under its last step, once it has stopped.
   const copyable = (index: number) => {
-    const item = items[index];
+    const item = shown[index];
     if (item.kind !== 'assistant') return false;
-    const rest = items.slice(index + 1);
+    const rest = shown.slice(index + 1);
     const nextUser = rest.findIndex((other) => other.kind === 'user');
     const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
     if (sameTurn.some((other) => other.kind === 'assistant')) return false;
@@ -265,8 +267,8 @@ function App() {
             <p class="muted">Type a message, add context with + or @, or right-click a selection in the editor.</p>
           </div>
         )}
-        {items.map((item, index) => (
-          <Message key={item.id} item={item} copyable={copyable(index)} />
+        {shown.map((item, index) => (
+          <Message key={item.id} item={item} footer={copyable(index)} hasText={hasReplyText(shown, index)} />
         ))}
         {state.busy && (
           <div class="working" role="status">

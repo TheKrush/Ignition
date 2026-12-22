@@ -49,6 +49,8 @@ export interface NoticeItem {
   id: string;
   text: string;
   tone: 'info' | 'error';
+  /** Set on the notice that records how a turn ended. */
+  outcome?: 'failed' | 'interrupted';
 }
 
 export type Item = UserItem | AssistantItem | NoticeItem;
@@ -115,10 +117,10 @@ export function fromMessage(message: Data): Item | undefined {
     }
     case 'idle':
       if (message.outcome === 'failed') {
-        return { kind: 'notice', id: message.id, tone: 'error', text: shownError(message.error?.message) ?? 'The turn failed.' };
+        return { kind: 'notice', id: message.id, tone: 'error', outcome: 'failed', text: shownError(message.error?.message) ?? 'The turn failed.' };
       }
       return message.outcome === 'interrupted'
-        ? { kind: 'notice', id: message.id, tone: 'info', text: 'Stopped.' }
+        ? { kind: 'notice', id: message.id, tone: 'info', outcome: 'interrupted', text: 'Stopped.' }
         : undefined;
     case 'compaction':
       return { kind: 'notice', id: message.id, tone: 'info', text: 'Earlier messages were compacted.' };
