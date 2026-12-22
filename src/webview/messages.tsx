@@ -63,8 +63,11 @@ export function Markdown({ text, final }: { text: string; final: boolean }) {
   );
 }
 
-const duration = (ms: number) =>
-  ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${String(Math.round((ms % 60_000) / 1000) % 60).padStart(2, '0')}s`;
+const duration = (ms: number) => {
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+};
 
 const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕' } as const;
 

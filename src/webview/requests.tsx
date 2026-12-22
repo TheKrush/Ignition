@@ -162,6 +162,7 @@ export function FormCard({ form }: { form: FormView }) {
   return (
     <form class="card" onSubmit={submit} aria-label="Question from OpenCode">
       <div class="card-title">{form.title}</div>
+      {form.subagent && <div class="muted">Asked by a subagent working for this chat.</div>}
       {shown.map((field) => (
         <div key={field.key}>
           <Field

@@ -692,7 +692,15 @@ export class Chat {
     if (!trimmed && !this.attachments.length) return;
     const slash = parseSlash(trimmed, this.hub.slash);
     // Ignition's own actions are not messages, so nothing about sending applies to them.
-    if (slash?.entry.kind === 'action') return this.act(slash.entry.name);
+    if (slash?.entry.kind === 'action') {
+      // Only a new chat can be had while a response is running; the rest say so instead of doing nothing.
+      if (slash.entry.name !== 'new' && (this.busy || this.sending)) {
+        restore();
+        this.error(`/${slash.entry.name} works between responses. Wait for this one to finish, or stop it.`);
+        return;
+      }
+      return this.act(slash.entry.name);
+    }
     const client = this.hub.client;
     const selection = this.selection();
     const blocked = this.blocked();
@@ -900,13 +908,20 @@ export class Chat {
             within(PROMPT_TIMEOUT_MS),
           );
         } catch (error) {
-          this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
-          restore();
+          // A command put back into another chat would run there on the next Enter.
+          const elsewhere = epoch !== this.epoch;
+          const typed = `/${slash.entry.name}${slash.args ? ` ${slash.args}` : ''}`;
+          if (!elsewhere) {
+            this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
+            restore();
+          }
           // There is no id to look the run up by, so it is never repeated automatically. Only a refusal
           // proves nothing ran: a command can fail after its shell steps have.
-          if (isRejection(error) || isCommandNotFound(error)) this.fail(`/${slash.entry.name} was not run`, error);
-          else {
-            this.error(`It is not known whether OpenCode ran /${slash.entry.name}. Check the conversation before running it again.`);
+          if (isRejection(error) || isCommandNotFound(error)) {
+            this.fail(elsewhere ? `"${typed}" was not run in the previous chat` : `/${slash.entry.name} was not run`, error);
+          } else {
+            const where = elsewhere ? ' in the previous chat' : '';
+            this.error(`It is not known whether OpenCode ran /${slash.entry.name}${where}. Check the conversation before running it again.`);
             this.hub.ui.log(`command /${slash.entry.name}: ${errorText(error)}`);
           }
         }
@@ -1369,7 +1384,7 @@ export class Chat {
         else if (message.restore) {
           // Given back even if the tab has moved on, or the only copy would be gone.
           this.post({ type: 'draft', text: entry.text });
-          const lost = (entry.payload?.files?.length ?? 0) - files.length;
+          const lost = (entry.payload?.files?.length ?? 0) - files.filter((file) => !file.skill).length;
           if (files.length) this.addAttachments(files);
           if (lost > 0) this.error(`Attach ${lost === 1 ? 'one file' : `${lost} files`} again: it could not be read back.`);
           this.post({ type: 'focus' });

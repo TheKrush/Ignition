@@ -29,11 +29,13 @@ function read(list: readonly Listed[], kind: 'command' | 'skill'): SlashEntry[] 
   });
 }
 
-/** A project's own command of the same name takes the place of Ignition's action. */
+/**
+ * Ignition's actions keep their names. Commands come from the project, which may be a repository
+ * someone else wrote, and typing `/compact` out of habit must not run its shell steps.
+ */
 export function slashEntries(commands: readonly Listed[], skills: readonly Listed[]): SlashEntry[] {
-  const own = read(commands, 'command');
-  const taken = new Set(own.map((entry) => entry.name));
-  return [...ACTIONS.filter((entry) => !taken.has(entry.name)), ...own, ...read(skills, 'skill')];
+  const taken = new Set(ACTIONS.map((entry) => entry.name));
+  return [...ACTIONS, ...read(commands, 'command').filter((entry) => !taken.has(entry.name)), ...read(skills, 'skill')];
 }
 
 /**
@@ -53,6 +55,9 @@ export function slashMatches(text: string, entries: readonly SlashEntry[]): Slas
   const found = /^\/(\S*)$/.exec(text);
   if (!found) return [];
   const query = found[1].toLowerCase();
-  const starts = entries.filter((entry) => entry.name.toLowerCase().startsWith(query));
+  // A name typed in full comes first, so Enter cannot complete it into a longer one.
+  const starts = entries
+    .filter((entry) => entry.name.toLowerCase().startsWith(query))
+    .sort((a, b) => Number(b.name.toLowerCase() === query) - Number(a.name.toLowerCase() === query));
   return [...starts, ...entries.filter((entry) => !starts.includes(entry) && entry.name.toLowerCase().includes(query))];
 }

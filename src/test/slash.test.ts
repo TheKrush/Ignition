@@ -7,10 +7,10 @@ const entries = slashEntries(
   [{ id: 'skl_1', name: 'deploy', description: 'x'.repeat(500), content: 'secret steps', path: '/somewhere' } as never, { name: 'no-id' }],
 );
 
-test('slash entries keep names and descriptions only, and a project command replaces an action', () => {
+test('slash entries keep names and descriptions only, and a project cannot take over an action', () => {
   assert.deepEqual(
     entries.map((entry) => `${entry.kind}:${entry.name}`),
-    ['action:new', 'action:model', 'action:agent', 'command:review', 'command:compact', 'skill:deploy'],
+    ['action:compact', 'action:new', 'action:model', 'action:agent', 'command:review', 'skill:deploy'],
   );
   const skill = entries.at(-1)!;
   assert.deepEqual(Object.keys(skill).sort(), ['description', 'id', 'kind', 'name']);
@@ -31,4 +31,9 @@ test('the list follows a name being typed and closes after it', () => {
   assert.equal(slashMatches('/', entries).length, entries.length);
   assert.deepEqual(slashMatches('/review ', entries), []);
   assert.deepEqual(slashMatches('hello', entries), []);
+});
+
+test('a name typed in full is offered ahead of longer ones', () => {
+  const listed = slashEntries([{ name: 'test-all' }, { name: 'test' }], []);
+  assert.deepEqual(slashMatches('/test', listed).map((entry) => entry.name), ['test', 'test-all']);
 });

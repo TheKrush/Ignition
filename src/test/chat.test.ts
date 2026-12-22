@@ -269,6 +269,8 @@ test('a command waits for the running response to finish', async () => {
   await chat.send('/review');
   assert.deepEqual(ran, []);
   assert.ok(posted.some((message: any) => message.type === 'error' && message.text.startsWith('/review runs between responses')));
+  await chat.send('/model');
+  assert.ok(posted.some((message: any) => message.type === 'draft' && message.text === '/model'), 'the text is given back');
   hub.dispose();
 });
 

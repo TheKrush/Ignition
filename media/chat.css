@@ -451,6 +451,7 @@ summary {
   margin: 0 auto;
   min-height: 0;
   max-height: 55%;
+  overflow-y: auto;
   padding: 0 var(--pad-x);
 }
 
@@ -458,6 +459,11 @@ summary {
 .requests {
   min-height: 0;
   overflow-y: auto;
+}
+
+/* A short view still shows enough of a request to answer it; the area scrolls if it must. */
+.requests:not(:empty) {
+  min-height: 5.5em;
 }
 
 .queue {
