@@ -53,12 +53,20 @@ const HIDE: [string, string][] = [
   // Nothing on the line after the header is trusted, whatever the scheme looks like.
   ['Authorization: ["--token FAKElist0021"]', 'FAKElist'],
   ['Authorization: Custom abc FAKEtrail0022', 'FAKEtrail'],
-  // The header rule may take the line continuation, so the command rules have to run before it.
+  // A continued command is one line: what the header rule takes includes the lines joined to it.
   ['curl -H "Authorization: Bearer abc" \\\n  -u admin:letmein https://host', 'letmein'],
   ['curl -H Authorization:abc \\\n  -u admin:letmein https://host', 'letmein'],
   ['curl -u admin:letmein \\\n  -H "Authorization: Bearer abc" https://host', 'letmein'],
   ['docker login -H "Authorization: x" \\\n  -u admin -p letmein registry.example', 'letmein'],
   ['curl -H "Authorization: Bearer \\\n  FAKEcont0023" https://host', 'FAKEcont'],
+  ['curl -H "Authorization: x" -u \\\n  admin:letmein https://host', 'letmein'],
+  ['curl -H "Authorization: Bearer abc\\\nFAKEsplit0024" https://host', 'FAKEsplit'],
+  ['Authorization: AWS4-HMAC-SHA256 Credential=a, \\\n Signature=FAKEsig0025', 'FAKEsig'],
+  ['Authorization: Bearer\rFAKEcr0026', 'FAKEcr'],
+  // A command rule must not take the header's name and leave its token.
+  ['{"command":"curl https://h -u admin:pw","headers":{"Authorization":"Bearer FAKEjson0027"}}', 'FAKEjson'],
+  ['{"cmd":"docker login -u a -p pw","Authorization":"Token FAKEjson0028"}', 'FAKEjson'],
+  ['curl https://h -u admin:pw;Authorization="Token FAKEsemi0029"', 'FAKEsemi'],
   // A closing quote after base64 padding must not be taken for the start of a value.
   ['curl -H "Authorization: Basic dXNlcjpwdw==" -u "admin:letmein" https://host', 'letmein'],
   ['curl -H "Authorization: Basic dXNlcjpwd2Q=" -u "admin:letmein" https://host', 'letmein'],

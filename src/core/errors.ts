@@ -14,10 +14,11 @@ const NAMED = `(?<![\\w-])([\\w-]*(?:${SECRET_NAME})(?:[_-]?(?:key|value))?s?)`;
 const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
 /**
  * Everything after an authorization header's name is hidden to the end of the line: a scheme can
- * put its secret anywhere in the rest of it. A scheme left alone on its line takes the next one too.
+ * put its secret anywhere in the rest of it. Lines joined by a trailing `\`, a backtick or `^` count
+ * as one, and a scheme left alone on its line takes the next one too.
  */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:basic|bearer|token|key|splunk|apikey|api-key|bot|ntlm|negotiate|ssws|digest|oauth|hawk|signature|aws4-[\w-]+|hmac-[\w-]+):?[ \t]*[\\`^]?\r?\n\s*)?[^\r\n]+/gi;
+  /(authorization\\?["']?\s*[:=]\s*(?:[\[({<]\s*)?\\?["']?)(?:(?:basic|bearer|token|key|splunk|apikey|api-key|bot|ntlm|negotiate|ssws|digest|oauth|hawk|signature|aws4-[\w-]+|hmac-[\w-]+):?[^\S\r\n]*[\\`^]?(?:\r\n?|\n)\s*)?[^\r\n]+(?:(?<=[\\`^])(?:\r\n?|\n)[^\r\n]*)*/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
@@ -96,15 +97,15 @@ export function redactSecrets(value: string): string {
   // Searched a little past the cut, so a secret straddling it is still recognised whole.
   const clean = value
     .slice(0, MAX_REDACTED + 500)
-    // Command credentials go first: the header rule can take the `\` that continues a command.
-    .replace(USER_FLAG, '$1[redacted]')
-    .replace(SIGN_IN_PASSWORD, '$1[redacted]')
+    // Headers go first: a command rule could otherwise take a header's name as part of a password.
     .replace(AUTH_HEADER, '$1[redacted]')
     .replace(COOKIE, '$1[redacted]')
     .replace(BEARER, 'Bearer [redacted]')
     .replace(BASIC, 'Basic [redacted]')
     .replace(URL_CREDENTIALS, '$1[redacted]@')
     .replace(QUERY_SECRET, '$1[redacted]')
+    .replace(USER_FLAG, '$1[redacted]')
+    .replace(SIGN_IN_PASSWORD, '$1[redacted]')
     .replace(FLAG_SECRET, '$1$2[redacted]')
     .replace(KEY_PROVIDED, '$1[redacted]')
     .replace(JSON_SECRET, keyed)
