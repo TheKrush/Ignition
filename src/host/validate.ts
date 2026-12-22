@@ -66,7 +66,9 @@ export function parseMessage(raw: unknown): Parsed {
   switch (type) {
     case 'send': {
       const value = text(raw.text, MAX_TEXT);
-      return value === undefined ? bad('text is too long') : { message: { type, text: value } };
+      if (value === undefined) return bad('text is too long');
+      const delivery = raw.delivery === 'steer' || raw.delivery === 'queue' ? raw.delivery : undefined;
+      return { message: { type, text: value, ...(delivery ? { delivery } : {}) } };
     }
     case 'attachData': {
       const dataUrl = text(raw.dataUrl, MAX_DATA_URL);
@@ -79,9 +81,13 @@ export function parseMessage(raw: unknown): Parsed {
       return { message: { type, name } };
     }
     case 'removeAttachment':
-    case 'removeQueued': {
+    case 'promoteQueued': {
       const found = id(raw.id);
       return found ? { message: { type, id: found } } : bad('id');
+    }
+    case 'removeQueued': {
+      const found = id(raw.id);
+      return found ? { message: { type, id: found, ...(raw.restore === true ? { restore: true } : {}) } } : bad('id');
     }
     case 'copy':
     case 'insert': {
@@ -105,7 +111,9 @@ export function parseMessage(raw: unknown): Parsed {
       const requestID = id(raw.requestID);
       const decision = raw.decision;
       if (!requestID || (decision !== 'once' && decision !== 'always' && decision !== 'reject')) return bad('request');
-      return { message: { type, requestID, decision } };
+      // A note only means something with a refusal.
+      const note = decision === 'reject' ? text(raw.message, 2000) : undefined;
+      return { message: { type, requestID, decision, ...(note ? { message: note } : {}) } };
     }
     case 'formReply': {
       const formID = id(raw.formID);

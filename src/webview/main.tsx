@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hasReplyText, presentTurns } from '../core/presentation';
 import { applyAppend } from '../core/transcript';
-import { MAX_DATA_URL, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
+import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
 import { Message } from './messages';
 import { FormCard, PermissionCard } from './requests';
 import { post, vscode } from './vscode';
@@ -76,7 +76,15 @@ function Header({ state }: { state: ViewState }) {
   );
 }
 
-function Composer({ state, input }: { state: ViewState; input: { current: HTMLTextAreaElement | null } }) {
+function Composer({
+  state,
+  input,
+  followUp,
+}: {
+  state: ViewState;
+  input: { current: HTMLTextAreaElement | null };
+  followUp: Delivery;
+}) {
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
   const { selection, busy, attachments } = state;
   const ready = state.connection.status === 'ready';
@@ -107,9 +115,11 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
     return () => window.removeEventListener('message', restore);
   }, []);
 
-  const send = () => {
+  const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
+  const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
+  const send = (delivery = followUp) => {
     if (!ready || state.blocked || (!text.trim() && !attachments.length)) return;
-    post({ type: 'send', text });
+    post({ type: 'send', text, delivery });
     setText('');
   };
 
@@ -140,12 +150,18 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
         value={text}
         rows={2}
         aria-label="Message"
-        placeholder={busy ? 'Queue a follow-up...' : 'Ask OpenCode... (@ adds a file)'}
+        placeholder={
+          !busy
+            ? 'Ask OpenCode... (@ adds a file)'
+            : followUp === 'steer'
+              ? 'Steer the running response... (Alt+Enter to queue)'
+              : 'Queue a follow-up... (Alt+Enter to steer)'
+        }
         onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
             event.preventDefault();
-            send();
+            send(event.altKey ? other : followUp);
           } else if (event.key === 'Escape' && busy) {
             post({ type: 'stop' });
           } else if (event.key === '@') {
@@ -191,14 +207,50 @@ function Composer({ state, input }: { state: ViewState; input: { current: HTMLTe
             Stop
           </button>
         )}
-        <button class="primary" disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} onClick={send}>
-          {busy ? 'Queue' : 'Send'}
+        {busy && (
+          <button disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} title="Alt+Enter" onClick={() => send(other)}>
+            {label(other)}
+          </button>
+        )}
+        <button class="primary" disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} onClick={() => send()}>
+          {busy ? label(followUp) : 'Send'}
         </button>
       </div>
       </div>
       {selection.warnings.map((warning) => (
         <div class="warning">{warning}</div>
       ))}
+    </div>
+  );
+}
+
+/** What the running response is doing, as far as this tab can tell. */
+function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const last = items[items.length - 1];
+  const parts = last?.kind === 'assistant' && !last.done ? last.parts : [];
+  const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
+  const waiting = state.permissions.length ? 'Waiting for your approval' : state.forms.length ? 'Waiting for your answer' : undefined;
+  const phase =
+    waiting ??
+    (tool?.type === 'tool'
+      ? `Running ${tool.name}`
+      : parts[parts.length - 1]?.type === 'text'
+        ? 'Writing the response'
+        : parts[parts.length - 1]?.type === 'reasoning'
+          ? 'Thinking'
+          : 'Working');
+  const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return (
+    <div class={`working ${waiting ? 'waiting' : ''}`}>
+      {/* Only the phase is announced; a counting clock would never stop talking. */}
+      <span role="status">{phase}...</span>
+      <span aria-hidden="true">{elapsed}</span>
     </div>
   );
 }
@@ -211,7 +263,7 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
-  const [prefs, setPrefs] = useState<Prefs>({ width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
+  const [prefs, setPrefs] = useState<Prefs>({ followUp: 'steer', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
   /** Where the view stood, measured from the end, while earlier messages are being fetched. */
   const anchor = useRef<{ first?: string; fromEnd: number } | undefined>(undefined);
 
@@ -327,11 +379,6 @@ function App() {
             busy={state.busy}
           />
         ))}
-        {state.busy && (
-          <div class="working" role="status">
-            Working...
-          </div>
-        )}
       </div>
       {away && (
         <div class="jump">
@@ -339,6 +386,7 @@ function App() {
         </div>
       )}
       <div class="pending">
+        {state.busy && <Activity state={state} items={items} />}
         {state.permissions.map((request) => (
           <PermissionCard key={request.id} request={request} />
         ))}
@@ -347,11 +395,20 @@ function App() {
         ))}
         {state.queued.map((entry) => (
           <div class="queued" key={entry.id}>
-            <span>
-              {entry.delivery === 'steer' ? 'Joining this turn: ' : 'Queued: '}
+            <span class="tag">{entry.delivery === 'steer' ? 'Steer' : 'Queued'}</span>
+            <span class="text" title={entry.text}>
               {entry.text}
             </span>
-            <button aria-label="Remove queued message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
+            {entry.files > 0 && <span>+{entry.files} file{entry.files > 1 ? 's' : ''}</span>}
+            {entry.delivery === 'queue' && (
+              <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
+                Steer now
+              </button>
+            )}
+            <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
+              Edit
+            </button>
+            <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
               ×
             </button>
           </div>
@@ -362,7 +419,7 @@ function App() {
           </div>
         )}
       </div>
-      <Composer state={state} input={input} />
+      <Composer state={state} input={input} followUp={prefs.followUp} />
     </main>
   );
 }

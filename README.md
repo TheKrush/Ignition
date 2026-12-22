@@ -30,7 +30,7 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 
 ### Permission request
 
-![An Ignition chat tab showing a permission request with Allow once, Always allow and Reject](docs/images/ignition-permission.png)
+![An Ignition chat tab showing a permission request with the choices for a permission request](docs/images/ignition-permission.png)
 
 The screenshots are rendered from the extension's own chat view with sample content.
 

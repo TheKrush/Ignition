@@ -32,11 +32,11 @@ test('picking a model and variant switches the session before the next prompt', 
   hub.dispose();
 });
 
-test('a follow-up while running is queued and never switches the model', async () => {
+test('a follow-up while running steers by default and never switches the model', async () => {
   const { chat, calls, hub } = await readyHub();
   await chat.send('first');
   await chat.send('second');
-  assert.equal(named(calls, 'session.prompt')[1].delivery, 'queue');
+  assert.equal(named(calls, 'session.prompt')[1].delivery, 'steer');
   assert.equal(named(calls, 'session.switchModel').length, 0);
   hub.dispose();
 });
@@ -140,5 +140,68 @@ test('a permission answered while disconnected reports it, so the card can be re
   hub.onStatus('connecting');
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
   assert.ok(posted.some((message) => message.type === 'error' && /not connected/.test(message.text)));
+  hub.dispose();
+});
+
+test('a follow-up is queued when asked for', async () => {
+  const { chat, calls, hub } = await readyHub();
+  await chat.send('first');
+  await chat.handle({ type: 'send', text: 'second', delivery: 'queue' });
+  assert.equal(named(calls, 'session.prompt')[1].delivery, 'queue');
+  hub.dispose();
+});
+
+test('a pending message put back for editing returns its text and files', async () => {
+  const { chat, client, posted, hub } = await readyHub();
+  const entry = {
+    id: 'msg_pending',
+    type: 'user',
+    delivery: 'queue',
+    payload: { text: 'fix it', files: [{ name: 'a.txt', mime: 'text/plain', data: 'aGk=' }] },
+  };
+  let pending = [entry];
+  Object.assign(client.session.inbox, {
+    list: async () => pending,
+    cancel: async () => {
+      pending = [];
+    },
+  });
+  await chat.open('ses_1');
+  await chat.handle({ type: 'removeQueued', id: 'msg_pending', restore: true });
+  assert.ok(posted.some((message) => message.type === 'draft' && message.text === 'fix it'));
+  assert.deepEqual(chat.state().attachments.map((file) => file.name), ['a.txt']);
+  assert.equal(chat.state().queued.length, 0);
+  hub.dispose();
+});
+
+test('a note goes to OpenCode only with a refusal', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['ls'] };
+  const { chat, client, hub } = await readyHub({ permissions: [request] });
+  const replies: unknown[] = [];
+  Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
+  await chat.open('ses_1');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'reject', message: 'use git status' });
+  assert.deepEqual(replies, [{ sessionID: 'ses_1', requestID: 'per_1', decision: 'reject', message: 'use git status' }]);
+  hub.dispose();
+});
+
+test('saved rules are listed for this project only', async () => {
+  const { client, hub } = await readyHub();
+  const asked: unknown[] = [];
+  Object.assign(client, { location: { get: async () => ({ project: { id: 'prj_here' } }) } });
+  Object.assign(client.permission, {
+    saved: {
+      list: async (input: unknown) => {
+        asked.push(input);
+        return [
+          { id: 'a', projectID: 'prj_here', action: 'bash', resource: 'ls *' },
+          { id: 'b', projectID: 'prj_other', action: 'bash', resource: 'rm *' },
+        ];
+      },
+    },
+  });
+  assert.deepEqual(await hub.savedPermissions(), [{ id: 'a', action: 'bash', resource: 'ls *' }]);
+  assert.deepEqual(asked, [{ projectID: 'prj_here' }]);
   hub.dispose();
 });

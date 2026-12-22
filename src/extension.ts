@@ -184,6 +184,7 @@ function preferences(): Prefs {
     return allowed.includes(value) ? value : fallback;
   };
   return {
+    followUp: one('followUpDelivery', ['steer', 'queue'], 'steer'),
     width: one('chatWidth', ['focused', 'adaptive', 'full'], 'adaptive'),
     density: one('density', ['comfortable', 'compact'], 'comfortable'),
     codeWrap: one('codeWrapDefault', ['off', 'auto', 'on'], 'auto'),
@@ -429,6 +430,25 @@ export function activate(context: vscode.ExtensionContext): void {
     command('moveFolderDown', (node: Node) => sidebar.moveFolder(node, 1)),
     command('searchChats', () => sidebar.search((sessionID) => openChat(sessionID))),
     command('loadOlderChats', () => hub.loadOlderSessions()),
+    command('managePermissions', async () => {
+      try {
+        const rules = await hub.savedPermissions();
+        if (!rules.length) {
+          return void vscode.window.showInformationMessage('Ignition: No "always allow" rules are saved for this project.');
+        }
+        const chosen = await vscode.window.showQuickPick(
+          rules.map((rule) => ({ label: rule.action, description: rule.resource, rule })),
+          { title: 'Saved permissions for this project', placeHolder: 'Choose a rule to remove', matchOnDescription: true },
+        );
+        if (!chosen) return;
+        const question = `Remove the rule "${chosen.rule.action}: ${chosen.rule.resource}"? OpenCode will ask again for matching requests in this project.`;
+        if (!(await ui.confirm(question, 'Remove Rule'))) return;
+        await hub.removeSavedPermission(chosen.rule.id);
+        vscode.window.setStatusBarMessage('$(check) Rule removed', 3000);
+      } catch (error) {
+        void vscode.window.showWarningMessage(`Ignition: Could not manage saved permissions: ${errorText(error)}`);
+      }
+    }),
     command('addSelection', async () => {
       const editor = currentEditor();
       if (!editor || editor.selection.isEmpty) {
@@ -461,7 +481,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('ignition.opencodePath')) connection.retry();
-      if (['chatWidth', 'density', 'codeWrapDefault'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
+      if (['chatWidth', 'density', 'codeWrapDefault', 'followUpDelivery'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
         for (const panel of panels.keys()) void panel.webview.postMessage({ type: 'prefs', prefs: preferences() });
       }
     }),

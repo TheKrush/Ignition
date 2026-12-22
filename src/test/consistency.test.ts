@@ -173,14 +173,14 @@ test('an alias is submitted by its catalog id and shows the upstream model', asy
   hub.dispose();
 });
 
-test('a follow-up during execution started elsewhere is queued and never switches anything', async () => {
+test('a follow-up during execution started elsewhere steers and never switches anything', async () => {
   const { hub, chat, client, calls } = await readyHub({}, ['opencode/mimo']);
   client.session.active = async () => ({ ses_1: {} });
   await chat.open('ses_1');
   await chat.send('more');
   assert.equal(named(calls, 'session.create').length, 0);
   assert.equal(named(calls, 'session.switchModel').length, 0);
-  assert.equal(named(calls, 'session.prompt')[0].delivery, 'queue');
+  assert.equal(named(calls, 'session.prompt')[0].delivery, 'steer');
   hub.dispose();
 });
 

@@ -59,7 +59,11 @@ export interface BlockedView {
 }
 
 /** Display preferences from VS Code settings. */
+export type Delivery = 'steer' | 'queue';
+
 export interface Prefs {
+  /** How a message sent while a response runs is delivered. */
+  followUp: Delivery;
   width: 'focused' | 'adaptive' | 'full';
   density: 'comfortable' | 'compact';
   codeWrap: 'off' | 'auto' | 'on';
@@ -79,7 +83,7 @@ export interface ViewState {
     hasVariants: boolean;
     warnings: string[];
   };
-  queued: { id: string; text: string; delivery?: 'steer' | 'queue' }[];
+  queued: { id: string; text: string; delivery?: Delivery; files: number }[];
   attachments: { id: string; name: string }[];
   permissions: PermissionView[];
   forms: FormView[];
@@ -105,7 +109,7 @@ export type HostMessage =
 
 export type WebviewMessage =
   | { type: 'ready' }
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
   | { type: 'retry' }
   | { type: 'openSettings' }
@@ -120,7 +124,9 @@ export type WebviewMessage =
   /** A dropped or pasted file the webview did not even read because it is over the size limit. */
   | { type: 'attachTooLarge'; name: string }
   | { type: 'removeAttachment'; id: string }
-  | { type: 'removeQueued'; id: string }
+  /** `restore` puts the message back in the composer. */
+  | { type: 'removeQueued'; id: string; restore?: boolean }
+  | { type: 'promoteQueued'; id: string }
   | { type: 'loadEarlier' }
   | { type: 'refreshChat' }
   | { type: 'startNewChat' }
@@ -133,7 +139,7 @@ export type WebviewMessage =
   | { type: 'insert'; text: string }
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
-  | { type: 'permissionReply'; requestID: string; decision: 'once' | 'always' | 'reject' }
+  | { type: 'permissionReply'; requestID: string; decision: 'once' | 'always' | 'reject'; message?: string }
   | { type: 'formReply'; formID: string; answer: Record<string, string | number | boolean | string[]> }
   | { type: 'formCancel'; formID: string };
 

@@ -423,6 +423,14 @@ summary {
   overflow-wrap: anywhere;
 }
 
+.card .note {
+  width: 100%;
+  padding: 3px 6px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--border));
+}
+
 fieldset.field {
   border: none;
   margin: 6px 0;
@@ -474,14 +482,35 @@ fieldset.field {
 .queued {
   display: flex;
   gap: 8px;
-  justify-content: space-between;
+  align-items: center;
   color: var(--muted);
 }
 
 .queued span {
   white-space: nowrap;
+}
+
+.queued .text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.queued button.link {
+  white-space: nowrap;
+  color: var(--vscode-textLink-foreground);
+}
+
+.working {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.working.waiting {
+  color: var(--vscode-editorWarning-foreground);
 }
 
 .composer {

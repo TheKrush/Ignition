@@ -19,10 +19,11 @@ function useSent(requestID: string): [boolean, (sent: boolean) => void] {
 }
 
 export function PermissionCard({ request }: { request: PermissionView }) {
+  const [note, setNote] = useState('');
   const [sent, setSent] = useSent(request.id);
-  const reply = (decision: 'once' | 'always' | 'reject') => {
+  const reply = (decision: 'once' | 'always' | 'reject', message?: string) => {
     setSent(true);
-    post({ type: 'permissionReply', requestID: request.id, decision });
+    post({ type: 'permissionReply', requestID: request.id, decision, ...(message?.trim() ? { message: message.trim() } : {}) });
   };
   return (
     <section class="card" role="group" aria-label="Permission request">
@@ -31,20 +32,31 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       </div>
       {request.message && <div class="muted">{request.message}</div>}
       <pre class="resources">{request.resources.join('\n')}</pre>
-      {!!request.save?.length && <div class="muted">"Always allow" saves: {request.save.join(', ')}</div>}
+      {!!request.save?.length && (
+        <div class="muted">"Always allow in this project" saves: {request.save.join(', ')}</div>
+      )}
       <div class="row">
         <button class="primary" disabled={sent} onClick={() => reply('once')}>
           Allow once
         </button>
         {!!request.save?.length && (
           <button disabled={sent} onClick={() => reply('always')}>
-            Always allow
+            Always allow in this project
           </button>
         )}
-        <button disabled={sent} onClick={() => reply('reject')}>
-          Reject
+        <button disabled={sent} onClick={() => reply('reject', note)}>
+          Deny
         </button>
       </div>
+      <input
+        type="text"
+        class="note"
+        aria-label="Note to OpenCode when denying"
+        placeholder="Optional: tell OpenCode why, then Deny"
+        maxLength={2000}
+        value={note}
+        onInput={(event) => setNote((event.target as HTMLInputElement).value)}
+      />
     </section>
   );
 }

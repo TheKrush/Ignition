@@ -325,7 +325,7 @@ test('a follow-up leaves a pending pick in place', async () => {
   await chat.pickModel();
   chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
   await chat.send('follow up');
-  assert.equal(named(calls, 'session.prompt')[0].delivery, 'queue');
+  assert.equal(named(calls, 'session.prompt')[0].delivery, 'steer');
   chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
   client.session.active = async () => ({});
   await settle();

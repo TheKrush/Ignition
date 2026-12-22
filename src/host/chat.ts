@@ -22,6 +22,7 @@ import {
   type ItemView,
   type ViewState,
   type WebviewMessage,
+  type Delivery,
 } from '../core/protocol';
 import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
@@ -48,6 +49,8 @@ interface Submission {
   requested: string;
   agent?: string;
   queue: boolean;
+  /** How a follow-up joins the running response. */
+  delivery: Delivery;
   state: 'sending' | 'unknown' | 'checking' | 'absent';
   /** The tab moved on to another chat while this was still being sent. */
   abandoned?: boolean;
@@ -225,7 +228,12 @@ export class Chat {
         hasVariants: !!(catalog && ref && findModel(catalog, ref)?.variants.length),
         warnings,
       },
-      queued: [...this.queued].map(([queuedID, entry]) => ({ id: queuedID, text: entry.text, delivery: entry.delivery })),
+      queued: [...this.queued].map(([queuedID, entry]) => ({
+        id: queuedID,
+        text: entry.text,
+        delivery: entry.delivery,
+        files: entry.payload?.files?.length ?? 0,
+      })),
       attachments: this.attachments.map((entry) => ({ id: entry.id, name: entry.name })),
       permissions: id ? this.hub.permissions.filter((request) => this.hub.belongsTo(request.sessionID, id)) : [],
       forms: id ? this.hub.forms.filter((form) => this.hub.belongsTo(form.sessionID, id)) : [],
@@ -592,7 +600,7 @@ export class Chat {
     this.postState();
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, delivery: Delivery = 'steer'): Promise<void> {
     const trimmed = text.trim();
     const restore = () => this.post({ type: 'draft', text });
     if (!trimmed && !this.attachments.length) return;
@@ -801,6 +809,7 @@ export class Chat {
         requested: formatRef(model),
         agent,
         queue: queueing && wasBusy,
+        delivery,
         state: 'sending',
       };
       await this.submit(client, submission);
@@ -831,7 +840,7 @@ export class Chat {
     this.error(
       switched
         ? 'A response started in this chat while its model or agent was being changed, so that response may use the new choice. Your message was not sent.'
-        : 'A response is running in this chat. Check it, then send again to queue your message.',
+        : 'A response is running in this chat. Check it, then send your message again.',
     );
   }
 
@@ -998,7 +1007,7 @@ export class Chat {
           text: pending.text,
           files: pending.attachments.map(({ name, uri }) => ({ name, uri })),
           metadata: { ignition: { requested: pending.requested } },
-          ...(pending.queue ? { delivery: 'queue' as const } : {}),
+          ...(pending.queue ? { delivery: pending.delivery } : {}),
         },
         within(PROMPT_TIMEOUT_MS),
       );
@@ -1176,7 +1185,7 @@ export class Chat {
         this.postState();
         return;
       case 'send':
-        return this.send(String(message.text));
+        return this.send(String(message.text), message.delivery);
       case 'stop':
         return this.stop();
       case 'pickAgent':
@@ -1203,10 +1212,35 @@ export class Chat {
         return this.postState();
       case 'removeQueued': {
         const session = this.session;
-        if (!client || !session || !this.queued.has(message.id)) return;
+        const entry = this.queued.get(message.id);
+        if (!client || !session || !entry) return;
+        // Cancelling releases the files, so they are read first.
+        const files: Attachment[] = [];
+        if (message.restore) {
+          const inbox = (await client.session.inbox.list({ sessionID: session.id }, within())) as any[];
+          for (const file of inbox.find((pending) => pending.id === message.id)?.payload?.files ?? []) {
+            if (typeof file.data !== 'string' || !file.mime) continue;
+            files.push({ name: file.name ?? 'attachment', uri: `data:${file.mime};base64,${file.data}` } as Attachment);
+          }
+        }
         await client.session.inbox.cancel({ sessionID: session.id, inboxID: message.id }, within());
         // Cancelling a message already delivered does nothing, so what is left is read back.
-        return this.sessionID === session.id ? this.open(session.id) : undefined;
+        if (this.sessionID !== session.id) return;
+        await this.open(session.id);
+        if (!message.restore || this.sessionID !== session.id) return;
+        if (this.queued.has(message.id) || this.transcript.list().some((item) => item.id === message.id)) {
+          return this.error('That message was already delivered, so it was not put back.');
+        }
+        this.post({ type: 'draft', text: entry.text });
+        const lost = (entry.payload?.files?.length ?? 0) - files.length;
+        if (files.length) this.addAttachments(files);
+        if (lost > 0) this.error(`Attach ${lost === 1 ? 'one file' : `${lost} files`} again: it could not be read back.`);
+        return this.post({ type: 'focus' });
+      }
+      case 'promoteQueued': {
+        const session = this.session;
+        if (!client || !session || this.queued.get(message.id)?.delivery !== 'queue') return;
+        return client.session.inbox.update({ sessionID: session.id, inboxID: message.id, delivery: 'steer' }, within());
       }
       case 'loadEarlier':
         return this.loadEarlier();
@@ -1245,7 +1279,9 @@ export class Chat {
             return this.error('OpenCode did not say what "Always allow" would save, so it was not sent.', request.id);
           }
           const agreed = await ui.confirm(
-            `Always allow "${request.action}"? OpenCode will save: ${request.save.join(', ')}. It will stop asking for matching requests.`,
+            `Always allow "${request.action}" in this project? OpenCode will save: ${request.save.join(', ')}. ` +
+              'It will stop asking for matching requests in this and later chats, including other clones and worktrees of this repository, ' +
+              'until you remove the rule with "Ignition: Manage Saved Permissions".',
             'Always allow',
           );
           if (!agreed) return this.post({ type: 'unanswered', requestID: request.id });
@@ -1253,7 +1289,12 @@ export class Chat {
         }
         return this.answer(request.id, async (live) => {
           await live.permission.reply(
-            { sessionID: request.sessionID, requestID: request.id, decision: message.decision },
+            {
+              sessionID: request.sessionID,
+              requestID: request.id,
+              decision: message.decision,
+              ...(message.message ? { message: message.message } : {}),
+            },
             within(),
           );
         });

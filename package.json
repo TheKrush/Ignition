@@ -203,6 +203,11 @@
         "command": "ignition.loadOlderChats",
         "title": "Load Older Chats",
         "category": "Ignition"
+      },
+      {
+        "command": "ignition.managePermissions",
+        "title": "Manage Saved Permissions",
+        "category": "Ignition"
       }
     ],
     "menus": {
@@ -241,6 +246,11 @@
           "command": "ignition.copyDiagnostics",
           "when": "view == ignition.sessions",
           "group": "other@3"
+        },
+        {
+          "command": "ignition.managePermissions",
+          "when": "view == ignition.sessions",
+          "group": "other@0"
         }
       ],
       "editor/context": [
@@ -444,6 +454,19 @@
           ],
           "default": "auto",
           "description": "Whether long lines in code blocks wrap."
+        },
+        "ignition.followUpDelivery": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "queue"
+          ],
+          "enumDescriptions": [
+            "Join the running response at its next step",
+            "Wait until the running response finishes"
+          ],
+          "default": "steer",
+          "description": "How a message sent while a response is running is delivered. Alt+Enter uses the other way."
         }
       }
     },

@@ -333,6 +333,25 @@ export class Hub {
     this.sessionsChanged();
   }
 
+  /** The "always allow" rules OpenCode has saved for this folder's project, and no other. */
+  async savedPermissions(): Promise<{ id: string; action: string; resource: string }[]> {
+    const client = this.client;
+    if (!client) throw new Error('OpenCode is not connected.');
+    // Without a project id OpenCode would answer for the folder its service was started in.
+    const location: any = await client.location.get(this.location(), within());
+    const projectID = location?.project?.id;
+    if (!projectID) throw new Error('OpenCode did not say which project this folder belongs to.');
+    const saved: any[] = await client.permission.saved.list({ projectID }, within());
+    return saved
+      .filter((rule) => rule.projectID === projectID)
+      .map((rule) => ({ id: rule.id, action: String(rule.action), resource: String(rule.resource) }));
+  }
+
+  async removeSavedPermission(id: string): Promise<void> {
+    if (!this.client) throw new Error('OpenCode is not connected.');
+    await this.client.permission.saved.remove({ id }, within());
+  }
+
   async renameSession(id: string, current: string): Promise<void> {
     const title = (await this.ui.input('Rename chat', current))?.trim();
     if (!title || !this.client) return;
