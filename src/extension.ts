@@ -588,19 +588,38 @@ export function activate(context: vscode.ExtensionContext): void {
     command('openSettings', () => openSettings(context, hub)),
     command('managePermissions', async () => {
       try {
-        const rules = await hub.savedPermissions();
-        if (!rules.length) {
-          return void vscode.window.showInformationMessage('Ignition: No "always allow" rules are saved for this project.');
-        }
-        const chosen = await vscode.window.showQuickPick(
-          // `$(` would be drawn as an icon and hide part of the rule.
-          rules.map((rule) => ({ label: rule.action, description: rule.resource.replaceAll('$(', '$\u200b('), rule })),
-          { title: 'Saved permissions for this project', placeHolder: 'Choose a rule to remove', matchOnDescription: true },
-        );
-        if (!chosen) return;
-        const question = `Remove the rule "${chosen.rule.action}: ${chosen.rule.resource}"? OpenCode will ask again for matching requests in this project.`;
-        if (!(await ui.confirm(question, 'Remove Rule'))) return;
-        await hub.removeSavedPermission(chosen.rule.id);
+        const safe = (value: string) => value.replaceAll('$(', '$\u200b(');
+        const session = hub.sessionRules().map((rule) => ({
+          label: rule.action,
+          description: safe(rule.resource),
+          detail: 'For one chat session (answered by Ignition)',
+          question: `Stop allowing "${rule.action}: ${rule.resource}" for that chat?`,
+          remove: async () => hub.removeSessionRule(rule),
+        }));
+        // Session allowances are Ignition's own, so they can be removed while OpenCode is away.
+        const saved = await hub.savedPermissions().catch((error) => {
+          if (!session.length) throw error;
+          void vscode.window.showWarningMessage(`Ignition: Project rules could not be read: ${errorText(error)}`);
+          return [];
+        });
+        const rules = [
+          ...session,
+          ...saved.map((rule) => ({
+            label: rule.action,
+            description: safe(rule.resource),
+            detail: 'Saved in OpenCode for this project',
+            question: `Remove the rule "${rule.action}: ${rule.resource}"? OpenCode will ask again for matching requests in this project.`,
+            remove: () => hub.removeSavedPermission(rule.id),
+          })),
+        ];
+        if (!rules.length) return void vscode.window.showInformationMessage('Ignition: Nothing is being allowed automatically.');
+        const chosen = await vscode.window.showQuickPick(rules, {
+          title: 'Allowed without asking',
+          placeHolder: 'Choose one to remove',
+          matchOnDescription: true,
+        });
+        if (!chosen || !(await ui.confirm(chosen.question, 'Remove Rule'))) return;
+        await chosen.remove();
         vscode.window.setStatusBarMessage('$(check) Rule removed', 3000);
       } catch (error) {
         void vscode.window.showWarningMessage(`Ignition: Could not manage saved permissions: ${errorText(error)}`);

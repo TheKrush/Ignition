@@ -205,3 +205,20 @@ test('saved rules are listed for this project only', async () => {
   assert.deepEqual(asked, [{ projectID: 'prj_here' }]);
   hub.dispose();
 });
+
+test('allowing for the session replies once and answers the next matching request itself', async () => {
+  const ask = (id: string, command: string) => ({ id, sessionID: 'ses_1', action: 'shell', resources: [command], save: ['echo *'] });
+  const requests = [ask('per_1', 'echo one')];
+  const { chat, client, hub } = await readyHub({ permissions: requests });
+  const replies: any[] = [];
+  Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
+  await chat.open('ses_1');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
+  assert.deepEqual(replies.map((reply) => [reply.requestID, reply.decision]), [['per_1', 'once']]);
+  requests.splice(0, 1, ask('per_2', 'echo two'), { ...ask('per_3', 'rm x'), save: ['rm *'] });
+  await hub.refreshRequests();
+  assert.deepEqual(replies.map((reply) => reply.requestID), ['per_1', 'per_2']);
+  assert.deepEqual(hub.permissions.map((request) => request.id), ['per_3']);
+  hub.dispose();
+});

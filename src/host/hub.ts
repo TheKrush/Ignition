@@ -1,6 +1,7 @@
 // State shared by every chat tab: the connection, model catalog, pending requests,
 // running sessions and the session list.
 import { safeErrorText } from '../core/errors';
+import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
 import type { Catalog, ModelRef } from '../core/models';
 import type { FormView, PermissionView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
@@ -22,6 +23,7 @@ const PAGE = 100;
 export const KEY = {
   favorites: 'favorites',
   recent: 'recentModels',
+  sessionAllows: 'sessionAllows',
   variants: 'variants',
   lastModel: 'lastModel',
   lastAgent: 'lastAgent',
@@ -87,6 +89,8 @@ export class Hub {
   private activity?: Map<string, boolean>;
   private disposed = false;
   private requestsLoad = 0;
+  /** Requests answered from a session allowance, so none is answered twice. */
+  private readonly answered = new Set<string>();
 
   constructor(
     readonly ui: Ui,
@@ -359,6 +363,48 @@ export class Hub {
     await this.client.permission.saved.remove({ id }, within());
   }
 
+  sessionRules(): SessionRule[] {
+    return readRules(this.ui.get(KEY.sessionAllows));
+  }
+
+  /** Allows what `resources` cover for this chat and its subagents, until removed. */
+  allowForSession(requestID: string, sessionID: string, action: string, resources: readonly string[]): void {
+    // The tab answers this one itself.
+    this.answered.add(requestID);
+    this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.rootOf(sessionID), action, resources));
+  }
+
+  removeSessionRule(remove: SessionRule): void {
+    this.ui.set(
+      KEY.sessionAllows,
+      this.sessionRules().filter(
+        (rule) => rule.sessionID !== remove.sessionID || rule.action !== remove.action || rule.resource !== remove.resource,
+      ),
+    );
+  }
+
+  /** Answers "once" to what a session allowance already covers, and takes it off the list. */
+  private answerAllowed(client: Client): void {
+    const rules = this.sessionRules();
+    if (!rules.length) return;
+    this.permissions = this.permissions.filter((request) => {
+      if ((request as { required?: boolean }).required) return true;
+      if (!covered(rules, this.rootOf(request.sessionID), request.action, request.resources)) return true;
+      if (!this.answered.has(request.id)) {
+        this.answered.add(request.id);
+        this.ui.log(`allowed for this session: ${request.action}`);
+        client.permission
+          .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
+          .catch((error: unknown) => {
+            // Not answered after all, so the card comes back on the next read.
+            this.answered.delete(request.id);
+            this.ui.log(`could not answer a permission request: ${errorText(error)}`);
+          });
+      }
+      return false;
+    });
+  }
+
   async renameSession(id: string, current: string): Promise<void> {
     const title = (await this.ui.input('Rename chat', current))?.trim();
     if (!title || !this.client) return;
@@ -386,6 +432,7 @@ export class Hub {
       return false;
     }
     this.deleting.delete(id);
+    this.ui.set(KEY.sessionAllows, this.sessionRules().filter((rule) => rule.sessionID !== id));
     this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
     this.sessionsChanged();
     return true;
@@ -427,6 +474,8 @@ export class Hub {
         resources: request.resources,
         message: request.message,
         save: request.save,
+        // A request a managed policy insists on is always put to the user.
+        required: request.metadata?.required === true,
       }));
       this.forms = forms.data.map((form: any) => ({
         id: form.id,
@@ -454,6 +503,7 @@ export class Hub {
         const root = this.rootOf(request.sessionID);
         if (![...this.chats].some((chat) => chat.shows(root))) this.onUnattended(root);
       }
+      this.answerAllowed(client);
       this.postAll();
       this.sessionsChanged();
     } catch (error) {

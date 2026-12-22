@@ -112,7 +112,7 @@ export function parseMessage(raw: unknown): Parsed {
     case 'permissionReply': {
       const requestID = id(raw.requestID);
       const decision = raw.decision;
-      if (!requestID || (decision !== 'once' && decision !== 'always' && decision !== 'reject')) return bad('request');
+      if (!requestID || (decision !== 'once' && decision !== 'session' && decision !== 'always' && decision !== 'reject')) return bad('request');
       // A note only means something with a refusal.
       const note = decision === 'reject' ? text(raw.message, 2000) : undefined;
       return { message: { type, requestID, decision, ...(note ? { message: note } : {}) } };

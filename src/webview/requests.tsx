@@ -21,7 +21,7 @@ function useSent(requestID: string): [boolean, (sent: boolean) => void] {
 export function PermissionCard({ request }: { request: PermissionView }) {
   const [note, setNote] = useState('');
   const [sent, setSent] = useSent(request.id);
-  const reply = (decision: 'once' | 'always' | 'reject', message?: string) => {
+  const reply = (decision: 'once' | 'session' | 'always' | 'reject', message?: string) => {
     setSent(true);
     post({ type: 'permissionReply', requestID: request.id, decision, ...(message?.trim() ? { message: message.trim() } : {}) });
   };
@@ -40,6 +40,11 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Allow once
         </button>
         {!!request.save?.length && (
+          <button disabled={sent} title="This chat only, while you keep it" onClick={() => reply('session')}>
+            Allow for this session
+          </button>
+        )}
+        {!!request.save?.length && (
           <button disabled={sent} onClick={() => reply('always')}>
             Always allow in this project
           </button>
@@ -48,6 +53,12 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Deny
         </button>
       </div>
+      {!!request.save?.length && (
+        <div class="muted">
+          For this session: Ignition answers matching requests of this chat for you. Remove it with "Ignition: Manage Saved
+          Permissions".
+        </div>
+      )}
       <input
         type="text"
         class="note"

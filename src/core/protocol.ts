@@ -156,7 +156,7 @@ export type WebviewMessage =
   | { type: 'insert'; text: string }
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
-  | { type: 'permissionReply'; requestID: string; decision: 'once' | 'always' | 'reject'; message?: string }
+  | { type: 'permissionReply'; requestID: string; decision: 'once' | 'session' | 'always' | 'reject'; message?: string }
   | { type: 'formReply'; formID: string; answer: Record<string, string | number | boolean | string[]> }
   | { type: 'formCancel'; formID: string };
 

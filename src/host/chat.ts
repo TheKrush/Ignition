@@ -1349,7 +1349,11 @@ export class Chat {
       case 'permissionReply': {
         const shown = () => this.state().permissions.find((entry) => entry.id === message.requestID);
         const request = shown();
-        if (!request || !['once', 'always', 'reject'].includes(message.decision)) return;
+        if (!request || !['once', 'session', 'always', 'reject'].includes(message.decision)) return;
+        if (message.decision === 'session') {
+          if (!request.save?.length) return this.error('OpenCode did not say what this would cover, so it was not sent.', request.id);
+          this.hub.allowForSession(request.id, request.sessionID, request.action, request.save);
+        }
         if (message.decision === 'always') {
           // Saved rules outlive this request, so they are only offered when known and are confirmed.
           if (!request.save?.length) {
@@ -1369,7 +1373,7 @@ export class Chat {
             {
               sessionID: request.sessionID,
               requestID: request.id,
-              decision: message.decision,
+              decision: message.decision === 'session' ? 'once' : message.decision,
               ...(message.message ? { message: message.message } : {}),
             },
             within(),
