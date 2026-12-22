@@ -188,6 +188,7 @@ function Composer({
 
   const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
   const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
+  const sendable = ready && !state.blocked && !!(text.trim() || attachments.length);
   const send = (delivery = followUp) => {
     if (!ready || state.blocked || (!text.trim() && !attachments.length)) return;
     post({ type: 'send', text, delivery });
@@ -269,23 +270,29 @@ function Composer({
         </button>
         {selection.hasVariants && (
           <button class="chip" disabled={!ready || busy} title="Reasoning" onClick={() => post({ type: 'pickVariant' })}>
-            {selection.variant ?? 'default'}
+            Reasoning: {selection.variant ?? 'default'}
           </button>
         )}
         <span class="spacer" />
-        {busy && (
-          <button class="chip" onClick={() => post({ type: 'stop' })}>
+        {busy && (text.trim() || attachments.length > 0) ? (
+          <>
+            <button class="chip" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
+              ■
+            </button>
+            <button disabled={!sendable} title="Alt+Enter" onClick={() => send(other)}>
+              {label(other)}
+            </button>
+          </>
+        ) : null}
+        {busy && !text.trim() && !attachments.length ? (
+          <button class="primary" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
             Stop
           </button>
-        )}
-        {busy && (
-          <button disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} title="Alt+Enter" onClick={() => send(other)}>
-            {label(other)}
+        ) : (
+          <button class="primary" disabled={!sendable} onClick={() => send()}>
+            {busy ? label(followUp) : 'Send'}
           </button>
         )}
-        <button class="primary" disabled={!ready || !!state.blocked || (!text.trim() && !attachments.length)} onClick={() => send()}>
-          {busy ? label(followUp) : 'Send'}
-        </button>
       </div>
       </div>
       {selection.warnings.map((warning) => (
@@ -328,6 +335,101 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
       <span aria-hidden="true" title="Since your last message">
         {elapsed}
       </span>
+    </div>
+  );
+}
+
+/**
+ * The requests waiting on the user, one at a time. All stay mounted, so typed answers survive moving
+ * between them.
+ */
+function Requests({ state }: { state: ViewState }) {
+  const cards = [
+    ...state.permissions.map((request) => ({ id: request.id, card: <PermissionCard request={request} /> })),
+    ...state.forms.map((form) => ({ id: form.id, card: <FormCard form={form} /> })),
+  ];
+  const [chosen, setChosen] = useState('');
+  const at = Math.max(
+    0,
+    cards.findIndex((entry) => entry.id === chosen),
+  );
+  const current = cards[at]?.id;
+  // A card that has just appeared where another was does not take the click meant for that one.
+  const [settled, setSettled] = useState('');
+  useEffect(() => {
+    if (!current) return;
+    const timer = setTimeout(() => setSettled(current), 400);
+    return () => clearTimeout(timer);
+  }, [current]);
+  if (!cards.length) return null;
+  return (
+    <div class="requests">
+      {cards.length > 1 && (
+        <div class="stepper">
+          <span>
+            {at + 1} of {cards.length} waiting
+          </span>
+          <button class="link" disabled={at === 0} onClick={() => setChosen(cards[at - 1].id)}>
+            Previous
+          </button>
+          <button class="link" disabled={at === cards.length - 1} onClick={() => setChosen(cards[at + 1].id)}>
+            Next
+          </button>
+        </div>
+      )}
+      {cards.map((entry) => (
+        <div key={entry.id} hidden={entry.id !== current} inert={entry.id !== settled}>
+          {entry.card}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What sits between the conversation and the box. Only the request cards scroll away. */
+function Pending({ state, items, error }: { state: ViewState; items: ItemView[]; error: string }) {
+  // In the order they will be read: steering goes in before anything waiting for the end of the turn.
+  const queued = [...state.queued].sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
+  return (
+    <div class="pending">
+      {state.busy && <Activity state={state} items={items} />}
+      <Requests state={state} />
+      {queued.length > 0 && (
+        <div class="queue" aria-label="Pending messages">
+          {queued.map((entry, index) => (
+            <div class="queued" key={entry.id}>
+              <span class="tag">
+                {entry.delivery === 'steer' ? 'Steer' : 'Queued'}
+                {queued.length > 1 && (index === 0 ? ' · next' : ` · #${index + 1}`)}
+              </span>
+              <span class="text" title={entry.text}>
+                {entry.text}
+              </span>
+              {entry.files > 0 && (
+                <span>
+                  +{entry.files} file{entry.files > 1 ? 's' : ''}
+                </span>
+              )}
+              {entry.delivery === 'queue' && (
+                <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
+                  Steer now
+                </button>
+              )}
+              <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
+                Edit
+              </button>
+              <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {error && (
+        <div class="notice error" role="alert">
+          {error}
+        </div>
+      )}
     </div>
   );
 }
@@ -464,40 +566,7 @@ function App() {
           <button onClick={jumpToLatest}>↓ Jump to latest</button>
         </div>
       )}
-      <div class="pending">
-        {state.busy && <Activity state={state} items={items} />}
-        {state.permissions.map((request) => (
-          <PermissionCard key={request.id} request={request} />
-        ))}
-        {state.forms.map((form) => (
-          <FormCard key={form.id} form={form} />
-        ))}
-        {state.queued.map((entry) => (
-          <div class="queued" key={entry.id}>
-            <span class="tag">{entry.delivery === 'steer' ? 'Steer' : 'Queued'}</span>
-            <span class="text" title={entry.text}>
-              {entry.text}
-            </span>
-            {entry.files > 0 && <span>+{entry.files} file{entry.files > 1 ? 's' : ''}</span>}
-            {entry.delivery === 'queue' && (
-              <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
-                Steer now
-              </button>
-            )}
-            <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
-              Edit
-            </button>
-            <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
-              ×
-            </button>
-          </div>
-        ))}
-        {error && (
-          <div class="notice error" role="alert">
-            {error}
-          </div>
-        )}
-      </div>
+      <Pending state={state} items={items} error={error} />
       <Composer state={state} input={input} followUp={prefs.followUp} />
     </main>
   );
