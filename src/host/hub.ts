@@ -412,7 +412,11 @@ export class Hub {
           .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
           .catch((error: unknown) => {
             this.ui.log(`could not answer a permission request: ${errorText(error)}`);
+            // Back on screen now: reading the list again may fail too, and then nothing else would show it.
+            if (!this.permissions.some((other) => other.id === request.id)) this.permissions.push(request);
             this.replyFailed(request.id);
+            this.postAll();
+            this.sessionsChanged();
           });
       }
       return false;

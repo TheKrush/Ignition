@@ -240,6 +240,38 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
   hub.dispose();
 });
 
+test('a card comes back when the automatic reply and the read after it both fail', async () => {
+  const requests: any[] = [];
+  const { client, hub } = await readyHub({ permissions: requests });
+  Object.assign(client.permission, {
+    reply: async () => {
+      client.permission.request.list = async () => {
+        throw new Error('unreachable');
+      };
+      throw new Error('unreachable');
+    },
+  });
+  hub.allowForSession('ses_1', 'shell', ['echo *']);
+  requests.push({ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] });
+  await hub.refreshRequests();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(hub.permissions.map((request) => request.id), ['per_1']);
+  hub.dispose();
+});
+
+test('a request carrying a message cannot be allowed for the session', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'], message: 'look first' };
+  const { chat, client, hub } = await readyHub({ permissions: [request] });
+  const replies: unknown[] = [];
+  Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
+  await chat.open('ses_1');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
+  assert.deepEqual(replies, []);
+  assert.deepEqual(hub.sessionRules(), []);
+  hub.dispose();
+});
+
 test('a request the session allowance answers does not call the user over', async () => {
   const ask = (id: string, command: string) => ({ id, sessionID: 'ses_1', action: 'shell', resources: [command], save: ['echo *'] });
   const requests: any[] = [];

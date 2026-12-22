@@ -301,7 +301,15 @@ export function activate(context: vscode.ExtensionContext): void {
   let forSide: Chat | undefined;
 
   const newChat = (): Chat => {
-    const chat: Chat = hub.createChat((message) => void sinks.get(chat)?.postMessage(message));
+    const chat: Chat = hub.createChat((message) => {
+      // A view a chat has just moved to is not listening yet. Text handed back now is kept for it.
+      if (message.type === 'draft' && moved.has(chat)) {
+        const typed = drafts.get(chat);
+        drafts.set(chat, typed ? `${message.text}\n${typed}` : message.text);
+        return;
+      }
+      void sinks.get(chat)?.postMessage(message);
+    });
     return chat;
   };
 
