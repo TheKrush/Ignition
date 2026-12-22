@@ -33,7 +33,17 @@ writeFileSync(
       'ignition-test': {
         mode: 'primary',
         model: MODEL,
-        permissions: [{ action: 'shell', resource: '*', effect: 'ask' }],
+        permissions: [
+          // A local model has little context, so tools no step uses are left out of its prompt.
+          ...(PROVIDER === 'lmstudio'
+            ? [
+                { action: '*', resource: '*', effect: 'deny' },
+                { action: 'read', resource: '*', effect: 'allow' },
+                { action: 'question', resource: '*', effect: 'allow' },
+              ]
+            : []),
+          { action: 'shell', resource: '*', effect: 'ask' },
+        ],
       },
     },
   }),

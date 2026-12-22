@@ -236,6 +236,7 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
   await hub.refreshRequests();
   assert.deepEqual(hub.permissions.map((entry) => entry.id), ['per_1']);
+  assert.deepEqual(hub.sessionRules(), [], 'a failed reply must not leave an allowance behind');
   hub.dispose();
 });
 
