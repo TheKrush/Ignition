@@ -129,7 +129,7 @@ export class Connection {
     // A failed probe does not show that a service is gone, so the registered process is asked for.
     if (!(await this.deps.safeToStart())) {
       throw new Waiting(
-        'OpenCode\'s service is running but not answering yet. Ignition is waiting and will not stop or replace it. If it stays this way, run "opencode service restart" in a terminal.',
+        'OpenCode\'s service is registered but not answering. Ignition is waiting and will not stop or replace it. If it stays this way, run "opencode service status", then "opencode service start", in a terminal.',
       );
     }
     if (this.abort.signal.aborted) throw new Error('disposed');

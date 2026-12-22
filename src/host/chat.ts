@@ -639,8 +639,11 @@ export class Chat {
     };
     this.sending = true;
     let submission: Submission | undefined;
+    // Set once this send has changed the chat's agent or model, so a failure can say so.
+    let switched = false;
     try {
       let session = this.session;
+      const existing = !!session;
       if (session) {
         // The chat may have changed in another client since it was last read.
         const reverts = this.revertEvents;
@@ -727,20 +730,37 @@ export class Chat {
       }
       // OpenCode cannot change the model and send in one step, so a turn another client starts in
       // between cannot be ruled out. Nothing more is changed or sent once one is seen.
-      let switched = false;
       if (!queueing) {
-        if (agent && agent !== session.agent) {
+        const agentDiffers = !!agent && agent !== session.agent;
+        // A create that found an earlier chat under its id has not been asked whether it is running.
+        if (!existing && (agentDiffers || !sameRef(model, session.model))) {
+          const active = await client.session.active(within());
+          if (moved()) return;
+          if (this.busy || session.id in active) return this.foundRunning(restore);
+        }
+        const changedElsewhere = () => {
+          restore();
+          this.postState();
+          this.error('This chat was changed in another client. Check the model and agent, then send again.');
+        };
+        if (agent && agentDiffers) {
+          const selections = this.selectionEvents;
           await client.session.switchAgent({ sessionID: session.id, agent }, within());
-          session.agent = agent;
           switched = true;
           if (moved()) return;
+          // An event that arrived meanwhile is newer than what was asked for.
+          if (selections === this.selectionEvents) session.agent = agent;
           if (this.busy) return this.foundRunning(restore, switched);
+          if (session.agent !== agent) return changedElsewhere();
         }
         if (!sameRef(model, session.model)) {
+          const selections = this.selectionEvents;
           await client.session.switchModel({ sessionID: session.id, model }, within());
-          session.model = model;
           switched = true;
           if (moved()) return;
+          if (selections === this.selectionEvents) session.model = model;
+          if (this.busy) return this.foundRunning(restore, switched);
+          if (!sameRef(session.model, model)) return changedElsewhere();
         }
         // A turn may have started while the chat was being switched.
         if (this.busy) return this.foundRunning(restore, switched);
@@ -784,7 +804,12 @@ export class Chat {
       if (!queueing) this.submitted = undefined;
       this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
       restore();
-      this.fail('The message was not sent', error);
+      this.fail(
+        switched && this.busy
+          ? 'A response started in this chat after its model or agent was changed, so that response may use the new choice. The message was not sent'
+          : 'The message was not sent',
+        error,
+      );
     } finally {
       this.sending = false;
       this.postState();
@@ -909,7 +934,7 @@ export class Chat {
       if (this.unconfirmed !== pending) return;
       if (!this.hub.owns(info.location?.directory) || info.revert || this.revert) {
         refuse('This chat changed and cannot take the message as it was. Put it back and check the chat.');
-      } else if (!pending.queue && pending.sessionID in active) {
+      } else if (!pending.queue && (this.busy || pending.sessionID in active)) {
         refuse('A response is running in this chat. Send the message again when it has finished.');
       } else if (
         !pending.queue &&

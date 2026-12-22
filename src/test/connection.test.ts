@@ -290,8 +290,7 @@ test('a registered process that is not answering is never started over', async (
   const { connection, calls, statuses, messages, registered } = harness([{}]);
   registered.alive = true;
   connection.start();
-  await until(() => statuses.filter((status) => status === 'error').length >= 3);
-  connection.dispose();
+  await until(() => statuses.filter((status) => status === 'error').length >= 3).finally(() => connection.dispose());
   assert.ok(!calls.includes('start'));
   assert.match(messages.join(' '), /will not stop or replace it/);
 });
@@ -304,7 +303,6 @@ test('refused connections do not start a second service while the registered pro
   registered.endpoint = endpoint('registered');
   registered.alive = true;
   connection.start();
-  await until(() => count(calls, 'info') >= 4);
-  connection.dispose();
+  await until(() => count(calls, 'info') >= 4).finally(() => connection.dispose());
   assert.ok(!calls.includes('start'));
 });

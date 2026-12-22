@@ -42,6 +42,8 @@ const HIDE: [string, string][] = [
   ['Authorization: Token token="FAKErails0010"', 'FAKErails'],
   ['Authorization: HMAC-SHA256 Credential=x, Signature=FAKEhmac0011', 'FAKEhmac'],
   ['Authorization: Api.Key FAKEdotted0012', 'FAKEdotted'],
+  ['Authorization: Snowflake Token="FAKEsnow0014"', 'FAKEsnow'],
+  ['{"error":"Authorization: MediaBrowser Token=\\"FAKEmedia0015\\""}', 'FAKEmedia'],
 ];
 
 /** Lines a user needs to read as written. */

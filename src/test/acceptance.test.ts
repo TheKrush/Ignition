@@ -593,3 +593,58 @@ test('an older read does not overwrite a newer change of model', async () => {
   assert.match(errors(posted).join(' '), /changed in another client/);
   hub.dispose();
 });
+
+test('a switch already made is disclosed when the next one fails during a response', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch(['free', 'opencode/mimo']);
+  await chat.pickAgent();
+  await chat.pickModel();
+  client.session.switchModel = async () => {
+    chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+    throw new Error('timeout');
+  };
+  client.session.switchAgent = async () => {};
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /may use the new choice/);
+  hub.dispose();
+});
+
+test('a model changed elsewhere during the switch is not overwritten and nothing is sent', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch();
+  await chat.pickModel();
+  client.session.switchModel = async () =>
+    chat.onEvent('session.model.selected', { sessionID: 'ses_1', model: { providerID: 'lmstudio', id: 'other' } });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /changed in another client/);
+  hub.dispose();
+});
+
+test('a create that finds an earlier, running chat does not switch it', async () => {
+  const { hub, chat, client, calls } = await readyHub();
+  client.session.create = async () => ({ id: 'ses_1', model: { providerID: 'opencode', id: 'mimo' }, agent: 'plan', location: { directory: '/work' } });
+  client.session.active = async () => ({ ses_1: {} });
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.switchModel').length, 0);
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('an unconfirmed message is not resent into a response that an event reported', async () => {
+  const { hub, chat, client, calls, posted } = await readyToSwitch();
+  const prompt = client.session.prompt;
+  client.session.prompt = async () => {
+    throw new Error('fetch failed');
+  };
+  await chat.send('hello');
+  await chat.checkSubmission();
+  client.session.prompt = prompt;
+  client.session.active = async () => {
+    chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+    return {};
+  };
+  await chat.resendSubmission();
+  assert.equal(named(calls, 'session.prompt').length, 0);
+  assert.match(errors(posted).join(' '), /response is running/);
+  hub.dispose();
+});
