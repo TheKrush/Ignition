@@ -11,14 +11,17 @@ An unofficial, open-source chat client for [OpenCode](https://opencode.ai) in Vi
 
 ## Features
 
-- **Chats in editor tabs, history in the sidebar** — every conversation is its own tab. The Ignition sidebar lists the chats for the current folder, with rename and delete.
+- **Chats in editor tabs, history in the sidebar** — every conversation is its own tab. The Ignition sidebar lists the chats for the current folder, with folders, pins, search, archive, rename and delete.
+- **Side bar chat** — move a chat to a side bar view and back. With several workspace folders open, you choose which one Ignition works in.
+- **Context and changes** — see how full the context is, compact a conversation, and open the patches of the last turn.
+- **Settings** — Ignition's preferences plus OpenCode's providers, models, agents, saved permissions, MCP servers and version, in one tab.
 - **Truthful model selection** — the picker shows the model Ignition will send and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
 - **Agents, models and reasoning variants** — searchable pickers, favorites, and remembered choices. Aliases show the upstream model behind them.
 - **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and **Copy response** to take a whole answer as Markdown.
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
 - **Tool activity** — every tool call is an expandable row with its input and output.
-- **Permissions and questions** — answer them in the chat: allow once or reject, or always allow after confirming what OpenCode will save.
-- **Stop and queue** — stop a response, or steer a running response with a follow-up, or queue it for afterwards (`ignition.followUpDelivery`; Alt+Enter uses the other way).
+- **Permissions and questions** — answer them in the chat: allow once, allow for this session, always allow in this project (after confirming what OpenCode will save), or deny with an optional note.
+- **Stop, steer and queue** — stop a response, or steer a running response with a follow-up, or queue it for afterwards (`ignition.followUpDelivery`; Alt+Enter uses the other way).
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
 - **Native look** — follows your VS Code theme.
 
@@ -63,6 +66,14 @@ In an existing chat, the chat keeps its model until you pick another or switch t
 A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up sent during a response is not held back this way: it runs with whatever the chat is using.
 
 Router models (for example an OpenRouter "auto" or "free" route) choose the upstream model on the provider's side. OpenCode records the router, so that is all Ignition can show.
+
+## What the permission choices mean
+
+- **Allow once** covers this request.
+- **Allow for this session** covers matching requests in this chat and its subagents. OpenCode has no such reply, so Ignition remembers it and answers for you while it is running; other OpenCode clients still ask. Anything an agent denies stays denied.
+- **Always allow in this project** is saved by OpenCode, applies to every chat and client of the project, and lasts until you remove it.
+
+**Ignition: Manage Saved Permissions** lists and removes both.
 
 ## When something goes wrong
 
