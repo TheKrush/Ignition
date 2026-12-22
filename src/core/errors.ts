@@ -12,14 +12,26 @@ const SECRET_NAME = 'authorization|password|passwd|pwd|token|secret|api[_ -]?key
 const NAMED = `(?<![\\w-])([\\w-]*(?:${SECRET_NAME})(?:[_-]?(?:key|value))?s?)`;
 /** A quoted value, including one inside escaped JSON and one with escaped quotes in it. */
 const QUOTED = `\\\\"[^"]*"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`;
-/** Schemes whose value runs to the end of the line; any other is one word. */
+/**
+ * Schemes whose value runs to the end of the line. Any other value is one word, together with the
+ * word before it when there are two: an unlisted scheme must never be hidden in place of its secret.
+ */
 const AUTH_HEADER =
-  /(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:aws4-[\w-]+|digest|oauth|hawk|apikey)\s+[^\r\n]*|(?:(?:basic|bearer|token|key|splunk)\s+)?[^\s"'\\,]+)/gi;
+  /(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:aws4-[\w-]+|digest|oauth|hawk|apikey|signature)\s+[^\r\n]*|(?:[a-z][\w-]*:?[ \t]+)?\\?["']?[^\s"'\\,]+)/gi;
 const COOKIE = /(cookie\\?["']?\s*:\s*)[^\r\n]+/gi;
 /** `--password value`, `--token=value`, the same as two entries of an argument list, and the like. */
 const FLAG_SECRET = new RegExp(`(--[\\w-]*(?:${SECRET_NAME}|key))(\\s*=\\s*|["']?\\s*,\\s*|\\s+)(?!-)(${QUOTED}|\\S+)`, 'gi');
-/** `curl -u user:password`. Other tools use `-u` for harmless things, so only curl's is taken. */
-const USER_FLAG = /(\bcurl\b[^\r\n]*?\s(?:-u|--user)(?:\s+|=)?)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:"'=]+:\S+)/g;
+/** The rest of a command, including lines it continues onto with `\`, a backtick or `^`. */
+const SAME_COMMAND = '(?:[^\\r\\n]|[\\\\`^]\\r?\\n)*?';
+/** A registry sign-in, the other command that takes credentials in short flags. */
+const SIGN_IN = '(?:docker|podman|helm\\s+registry)\\s+login\\b';
+/** `curl -u user:password`. Other tools use `-u` for harmless things, so only these are taken. */
+const USER_FLAG = new RegExp(
+  `(\\b(?:curl\\b|${SIGN_IN})${SAME_COMMAND}\\s(?:-u|--user|--username)(?:\\s+|=)?)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\\s:"'=]+:\\S+)`,
+  'g',
+);
+/** `docker login -p password`. */
+const SIGN_IN_PASSWORD = new RegExp(`(\\b${SIGN_IN}${SAME_COMMAND}\\s-p(?:\\s+|=)?)(${QUOTED}|\\S+)`, 'g');
 const KEY_PROVIDED = /(api key provided:\s*)[^\s"',]+/gi;
 /** A quoted name, as in JSON: an unquoted value ends where the next member begins. */
 const JSON_SECRET = new RegExp(`${NAMED}(\\\\?["']\\s*:\\s*)(${QUOTED}|[^\\s,}\\]]+)`, 'gi');
@@ -88,6 +100,7 @@ export function redactSecrets(value: string): string {
     .replace(URL_CREDENTIALS, '$1[redacted]@')
     .replace(QUERY_SECRET, '$1[redacted]')
     .replace(USER_FLAG, '$1[redacted]')
+    .replace(SIGN_IN_PASSWORD, '$1[redacted]')
     .replace(FLAG_SECRET, '$1$2[redacted]')
     .replace(KEY_PROVIDED, '$1[redacted]')
     .replace(JSON_SECRET, keyed)

@@ -18,6 +18,20 @@ const HIDE: [string, string][] = [
   ['Incorrect API key provided: abcdEFGH', 'abcdEFGH'],
   ['token was eyJhbGciOiJIUzI1.eyJzdWIiOiIx.c2lnbmF0dXJl', 'eyJzdWIiOiIx'],
   ['AIzaSyA1234567890abcdefghijklmnopqrstu rejected', 'AIzaSy'],
+  // A scheme Ignition has never heard of must not be hidden in place of the secret after it.
+  ['Authorization: Api-Key fake-apikey-0001', 'fake-apikey'],
+  ['Authorization: Bot FAKEbot.token.0002', 'FAKEbot'],
+  ['Proxy-Authorization: NTLM FAKENTLM0003', 'FAKENTLM'],
+  ['Authorization: Negotiate FAKEnego0004==', 'FAKEnego'],
+  ['Authorization: SSWS FAKEssws0005', 'FAKEssws'],
+  ['Authorization: Bearer "fake-quoted-0006"', 'fake-quoted'],
+  ['Authorization: Signature keyId="k",signature="FAKEsig0007"', 'FAKEsig'],
+  ['{"Authorization":"Client-ID FAKEclient0008"}', 'FAKEclient'],
+  ['curl -X POST \\\n  -u admin:letmein https://host', 'letmein'],
+  ['curl -X POST `\r\n  --user admin:letmein https://host', 'letmein'],
+  ['docker login -u admin:letmein registry.example', 'letmein'],
+  ['docker login -u admin -p letmein registry.example', 'letmein'],
+  ['podman login registry.example -u admin -p "let me in"', 'let me in'],
 ];
 
 /** Lines a user needs to read as written. */
@@ -32,6 +46,8 @@ const KEEP = [
   'The token expired',
   'docker run -u 1000:1000 alpine failed',
   'git log -u origin:main',
+  'docker run -p 8080:80 nginx failed',
+  'curl failed\nthen: git log -u origin:main',
   '{"url":"//host:80","email":"a@b.com"}',
   'https://host?email=a@b.com returned 404',
   'unknown options --no-color --verbose',
