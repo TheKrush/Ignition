@@ -1,5 +1,6 @@
 // State shared by every chat tab: the connection, model catalog, pending requests,
 // running sessions and the session list.
+import { slashEntries, type SlashEntry } from '../core/slash';
 import { safeErrorText } from '../core/errors';
 import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
 import type { Catalog, ModelRef } from '../core/models';
@@ -93,6 +94,8 @@ export class Hub {
   private readonly answered = new Set<string>();
   /** Those that failed: the user is asked instead of trying again unseen. */
   private readonly unanswerable = new Set<string>();
+  /** What typing `/` offers in this folder. */
+  slash: SlashEntry[] = slashEntries([], []);
 
   constructor(
     readonly ui: Ui,
@@ -206,6 +209,23 @@ export class Hub {
     }
   }
 
+  /** Commands and skills are extras: failing to list them does not hold up the models. */
+  private async fetchSlash(client: Client): Promise<SlashEntry[]> {
+    const list = async (read: () => Promise<{ data: unknown[] }>) => {
+      try {
+        return (await read()).data as { id?: unknown; name?: unknown; description?: unknown }[];
+      } catch (error) {
+        this.ui.log(`could not list commands or skills: ${errorText(error)}`);
+        return [];
+      }
+    };
+    const [commands, skills] = await Promise.all([
+      list(() => client.command.list(this.location(), within())),
+      list(() => client.skill.list(this.location(), within())),
+    ]);
+    return slashEntries(commands, skills);
+  }
+
   private async fetchCatalog(): Promise<void> {
     const client = this.client;
     if (!client) return;
@@ -230,7 +250,9 @@ export class Hub {
       } else await new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS));
     }
     const response = await fetch();
+    const slash = await this.fetchSlash(client);
     if (load !== this.catalogLoad) return;
+    this.slash = slash;
     const [models, providers, agents, fallback] = response;
     const providerNames = new Map(providers.data.map((provider: any) => [provider.id, provider.name]));
     this.catalog = {
@@ -545,7 +567,7 @@ export class Hub {
       this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
       return;
     }
-    if (/^(model|agent|provider|catalog|config|integration|credential)\./.test(type)) {
+    if (/^(model|agent|provider|catalog|config|integration|credential|command|skill)\./.test(type)) {
       this.reloadCatalogSoon();
       return;
     }

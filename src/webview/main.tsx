@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hasReplyText, presentTurns } from '../core/presentation';
+import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
 import { Message } from './messages';
@@ -186,6 +187,21 @@ function Composer({
     return () => window.removeEventListener('message', restore);
   }, []);
 
+  const [choice, setChoice] = useState(0);
+  const [dismissed, setDismissed] = useState('');
+  const matches = dismissed === text ? [] : slashMatches(text, state.slash ?? []);
+  const chosen = Math.min(choice, matches.length - 1);
+  useEffect(() => setChoice(0), [text]);
+  useEffect(() => document.getElementById(`slash-${chosen}`)?.scrollIntoView({ block: 'nearest' }), [chosen]);
+  /** Puts the pick in the box, or attaches the skill. Nothing is sent until the message is. */
+  const pick = (entry: SlashEntry) => {
+    if (entry.kind === 'skill') {
+      post({ type: 'addSkill', id: entry.id! });
+      setText('');
+    } else setText(`/${entry.name} `);
+    input.current?.focus();
+  };
+
   const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
   const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
   const sendable = ready && !state.blocked && !!(text.trim() || attachments.length);
@@ -217,8 +233,34 @@ function Composer({
           ))}
         </div>
       )}
+      {matches.length > 0 && (
+        <div class="slash">
+          <div role="listbox" aria-label="Commands and skills" id="slash-list">
+            {matches.map((entry, index) => (
+              <div
+                key={`${entry.kind}:${entry.name}`}
+                id={`slash-${index}`}
+                role="option"
+                aria-selected={index === chosen}
+                class={index === chosen ? 'option selected' : 'option'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => pick(entry)}
+              >
+                <b>/{entry.name}</b>
+                <small>{entry.kind === 'skill' ? 'skill' : entry.kind === 'action' ? 'Ignition' : 'command'}</small>
+                <span class="muted">{entry.description}</span>
+              </div>
+            ))}
+          </div>
+          {matches.some((entry) => entry.kind === 'command') && (
+            <div class="muted note">Commands come from OpenCode and this project's setup. They can run shell commands and change the agent or model.</div>
+          )}
+        </div>
+      )}
       <textarea
         ref={input}
+        aria-controls={matches.length ? 'slash-list' : undefined}
+        aria-activedescendant={matches.length ? `slash-${chosen}` : undefined}
         value={text}
         rows={2}
         aria-label="Message"
@@ -231,6 +273,26 @@ function Composer({
         }
         onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
         onKeyDown={(event) => {
+          if (matches.length && !event.isComposing) {
+            const entry = matches[chosen];
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              setChoice((chosen + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
+              return;
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setDismissed(text);
+              return;
+            }
+            // Enter on a name typed in full runs it rather than completing it again.
+            const complete = entry.kind !== 'skill' && text === `/${entry.name}`;
+            if ((event.key === 'Tab' && !event.shiftKey) || (event.key === 'Enter' && !event.shiftKey && !complete)) {
+              event.preventDefault();
+              pick(entry);
+              return;
+            }
+          }
           if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
             event.preventDefault();
             send(event.altKey ? other : followUp);
@@ -255,6 +317,15 @@ function Composer({
       <div class="toolbar">
         <button class="chip" aria-label="Add context" title="Add context" onClick={() => post({ type: 'attach' })}>
           +
+        </button>
+        <button
+          class="chip"
+          aria-label="Commands and skills"
+          title="Commands and skills"
+          disabled={!!text}
+          onClick={() => (setDismissed(''), setText('/'), input.current?.focus())}
+        >
+          /
         </button>
         <button class="chip" disabled={!ready || busy} title="Agent" onClick={() => post({ type: 'pickAgent' })}>
           {selection.agent ?? 'agent'}

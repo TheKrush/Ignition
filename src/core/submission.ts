@@ -24,6 +24,11 @@ export function isRejection(error: unknown): boolean {
   return /^(InvalidRequest|Unauthorized|SessionNotFound|SkillLoad)(Error)?$/.test(tagOf(error));
 }
 
+/** The command was not there to run. */
+export function isCommandNotFound(error: unknown): boolean {
+  return /^CommandNotFound(Error)?$/.test(tagOf(error));
+}
+
 export function isMessageNotFound(error: unknown): boolean {
   return /^MessageNotFound(Error)?$/.test(tagOf(error));
 }

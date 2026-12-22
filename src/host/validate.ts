@@ -83,6 +83,7 @@ export function parseMessage(raw: unknown): Parsed {
       return { message: { type, name } };
     }
     case 'removeAttachment':
+    case 'addSkill':
     case 'promoteQueued': {
       const found = id(raw.id);
       return found ? { message: { type, id: found } } : bad('id');

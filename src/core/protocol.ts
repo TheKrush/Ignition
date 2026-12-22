@@ -1,5 +1,6 @@
 // Messages between the extension host and the chat webview. The webview only renders:
 // it never talks to OpenCode and never sees the server address or password.
+import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
 
 export interface FormFieldView {
@@ -103,6 +104,8 @@ export interface ViewState {
   permissions: PermissionView[];
   forms: FormView[];
   hasEarlier: boolean;
+  /** What typing `/` offers. */
+  slash?: SlashEntry[];
   blocked?: BlockedView;
 }
 
@@ -144,6 +147,7 @@ export type WebviewMessage =
   /** A dropped or pasted file the webview did not even read because it is over the size limit. */
   | { type: 'attachTooLarge'; name: string }
   | { type: 'removeAttachment'; id: string }
+  | { type: 'addSkill'; id: string }
   /** `restore` puts the message back in the composer. */
   | { type: 'removeQueued'; id: string; restore?: boolean }
   | { type: 'promoteQueued'; id: string }

@@ -651,6 +651,44 @@ textarea::placeholder {
   flex: 1;
 }
 
+.slash {
+  max-height: min(40vh, 260px);
+  overflow-y: auto;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.slash .option {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 3px 6px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.slash .option.selected {
+  background: var(--vscode-list-activeSelectionBackground, var(--code-bg));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.slash .option span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.slash .option.selected span {
+  color: inherit;
+}
+
+.slash .note {
+  padding: 3px 6px;
+  font-size: 0.85em;
+}
+
 .warning {
   margin-top: 4px;
   overflow-wrap: anywhere;

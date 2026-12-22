@@ -138,6 +138,11 @@ export function fromMessage(message: Data): Item | undefined {
         : undefined;
     case 'compaction':
       return { kind: 'notice', id: message.id, tone: 'info', text: 'Earlier messages were compacted.' };
+    case 'skill':
+      return { kind: 'notice', id: message.id, tone: 'info', text: `Skill loaded: ${message.name}` };
+    case 'synthetic':
+      // Added by OpenCode, such as what a subagent reported back. Only its short label is shown.
+      return message.description ? { kind: 'notice', id: message.id, tone: 'info', text: String(message.description) } : undefined;
     case 'shell':
       return { kind: 'notice', id: message.id, tone: 'info', text: `Shell: ${message.command ?? ''}` };
     default:

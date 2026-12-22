@@ -1,4 +1,5 @@
 // One chat tab: its session, transcript, model selection and sending.
+import { parseSlash } from '../core/slash';
 import {
   cleanRef,
   describeSource,
@@ -24,7 +25,7 @@ import {
   type WebviewMessage,
   type Delivery,
 } from '../core/protocol';
-import { isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
+import { isCommandNotFound, isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
@@ -32,6 +33,15 @@ import { errorText, KEY, type Hub } from './hub';
 import { readInsights, type Insights } from './insights';
 import type { Attachment, PickItem } from './ui';
 import { parseMessage } from './validate';
+
+/** Attachments as a prompt carries them: files by address, skills by id. */
+function promptParts(attachments: readonly Attachment[]) {
+  const skills = attachments.flatMap((entry) => (entry.skill ? [{ id: entry.skill }] : []));
+  return {
+    files: attachments.filter((entry) => !entry.skill).map(({ name, uri }) => ({ name, uri })),
+    ...(skills.length ? { skills } : {}),
+  };
+}
 
 const PAGE = 100;
 /** How far back a copy looks for the start of a response. */
@@ -265,6 +275,7 @@ export class Chat {
       permissions: id ? this.asked(this.hub.permissions, id) : [],
       forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
+      slash: this.hub.slash,
       blocked: this.blocked(),
     };
   }
@@ -546,6 +557,14 @@ export class Chat {
     this.postState();
   }
 
+  /** One of Ignition's own `/` actions. */
+  private async act(name: string): Promise<void> {
+    if (name === 'compact') return this.handle({ type: 'compact' });
+    if (name === 'new') return this.handle({ type: 'startNewChat' });
+    if (name === 'model') return this.pickModel();
+    return this.pickAgent();
+  }
+
   async pickModel(): Promise<void> {
     const catalog = this.hub.catalog;
     if (!catalog || this.busy || this.sending) return;
@@ -669,6 +688,9 @@ export class Chat {
     const trimmed = text.trim();
     const restore = () => this.post({ type: 'draft', text });
     if (!trimmed && !this.attachments.length) return;
+    const slash = parseSlash(trimmed, this.hub.slash);
+    // Ignition's own actions are not messages, so nothing about sending applies to them.
+    if (slash?.entry.kind === 'action') return this.act(slash.entry.name);
     const client = this.hub.client;
     const selection = this.selection();
     const blocked = this.blocked();
@@ -689,6 +711,12 @@ export class Chat {
       return;
     }
     const queueing = this.busy && !!this.session;
+    // A command can change the agent or model, which must not happen under a running turn.
+    if (slash && queueing) {
+      restore();
+      this.error(`/${slash.entry.name} runs between responses. Wait for this one to finish, or stop it.`);
+      return;
+    }
     // Intent is fixed here, before anything is awaited, so it is what the user saw.
     // A follow-up runs on whatever the running chat uses; switching now would change the running turn.
     const model = queueing ? (this.session!.model ?? selection.model) : selection.model;
@@ -856,8 +884,31 @@ export class Chat {
         this.pickedAgent = undefined;
         this.pickedModel = undefined;
         this.changedElsewhere = undefined;
-        this.submitted = { agent, model };
+        // A command may run on an agent or model of its own, so nothing is promised for it.
+        this.submitted = slash ? undefined : { agent, model };
         this.running = undefined;
+      }
+      if (slash) {
+        this.attachments = this.attachments.filter((entry) => !attachments.includes(entry));
+        this.hub.ui.log(`command ${session.id} /${slash.entry.name}`);
+        this.postState();
+        try {
+          await client.session.command(
+            { sessionID: session.id, name: slash.entry.name, text: slash.args, ...promptParts(attachments) },
+            within(PROMPT_TIMEOUT_MS),
+          );
+        } catch (error) {
+          this.attachments = [...attachments, ...this.attachments.filter((entry) => !attachments.includes(entry))];
+          restore();
+          // There is no id to look the run up by, so it is never repeated automatically. Only a refusal
+          // proves nothing ran: a command can fail after its shell steps have.
+          if (isRejection(error) || isCommandNotFound(error)) this.fail(`/${slash.entry.name} was not run`, error);
+          else {
+            this.error(`It is not known whether OpenCode ran /${slash.entry.name}. Check the conversation before running it again.`);
+            this.hub.ui.log(`command /${slash.entry.name}: ${errorText(error)}`);
+          }
+        }
+        return;
       }
       const wasBusy = this.busy;
       this.busy = true;
@@ -1070,7 +1121,7 @@ export class Chat {
           id: pending.messageID,
           sessionID: pending.sessionID,
           text: pending.text,
-          files: pending.attachments.map(({ name, uri }) => ({ name, uri })),
+          ...promptParts(pending.attachments),
           metadata: { ignition: { requested: pending.requested } },
           ...(pending.queue ? { delivery: pending.delivery } : {}),
         },
@@ -1276,6 +1327,11 @@ export class Chat {
         return this.error(`${message.name} is too large to attach (8 MB limit).`);
       case 'attachData':
         return this.addAttachments([{ name: message.name, uri: message.dataUrl }]);
+      case 'addSkill': {
+        const skill = this.hub.slash.find((entry) => entry.kind === 'skill' && entry.id === message.id);
+        if (!skill || this.attachments.some((entry) => entry.skill === skill.id)) return;
+        return this.addAttachments([{ name: `Skill: ${skill.name}`, uri: '', skill: skill.id }]);
+      }
       case 'removeAttachment':
         this.attachments = this.attachments.filter((entry) => entry.id !== message.id);
         return this.postState();
@@ -1287,7 +1343,13 @@ export class Chat {
         const files: Attachment[] = [];
         if (message.restore) {
           const inbox = (await client.session.inbox.list({ sessionID: session.id }, within())) as any[];
-          for (const file of inbox.find((pending) => pending.id === message.id)?.payload?.files ?? []) {
+          const payload = inbox.find((pending) => pending.id === message.id)?.payload;
+          for (const skill of payload?.skills ?? []) {
+            if (typeof skill.id !== 'string') continue;
+            const known = this.hub.slash.find((entry) => entry.id === skill.id);
+            files.push({ name: `Skill: ${known?.name ?? skill.name ?? skill.id}`, uri: '', skill: skill.id } as Attachment);
+          }
+          for (const file of payload?.files ?? []) {
             if (typeof file.data !== 'string' || !file.mime) continue;
             files.push({ name: file.name ?? 'attachment', uri: `data:${file.mime};base64,${file.data}` } as Attachment);
           }

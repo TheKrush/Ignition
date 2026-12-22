@@ -24,6 +24,8 @@ export interface PickRequest {
 }
 
 export interface Attachment {
+  /** Set for a skill that goes along with the message; it has no `uri`. */
+  skill?: string;
   id: string;
   name: string;
   uri: string;

@@ -1,3 +1,4 @@
+import { slashEntries } from '../core/slash';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readyHub } from './fakes';
@@ -237,6 +238,51 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
   await hub.refreshRequests();
   assert.deepEqual(hub.permissions.map((entry) => entry.id), ['per_1']);
   assert.deepEqual(hub.sessionRules(), [], 'a failed reply must not leave an allowance behind');
+  hub.dispose();
+});
+
+test('a typed command runs through OpenCode, once, and never as a message', async () => {
+  const { chat, client, hub, calls, posted } = await readyHub();
+  hub.slash = slashEntries([{ name: 'review' }], []);
+  const ran: any[] = [];
+  Object.assign(client.session, {
+    command: async (input: unknown) => {
+      ran.push(input);
+      throw new Error('connection lost');
+    },
+  });
+  await chat.send('/review the parser');
+  assert.deepEqual(ran.map((input) => [input.name, input.text]), [['review', 'the parser']]);
+  assert.ok(!calls.some((call) => call.method === 'session.prompt'));
+  assert.ok(posted.some((message: any) => message.type === 'draft' && message.text === '/review the parser'));
+  assert.ok(posted.some((message: any) => message.type === 'error' && message.text.startsWith('It is not known whether OpenCode ran /review')));
+  assert.equal(chat.state().blocked, undefined, 'there is nothing to recover: it is never resent');
+  hub.dispose();
+});
+
+test('a command waits for the running response to finish', async () => {
+  const { chat, client, hub, posted } = await readyHub();
+  hub.slash = slashEntries([{ name: 'review' }], []);
+  const ran: unknown[] = [];
+  Object.assign(client.session, { command: async (input: unknown) => void ran.push(input) });
+  await chat.send('start');
+  await chat.send('/review');
+  assert.deepEqual(ran, []);
+  assert.ok(posted.some((message: any) => message.type === 'error' && message.text.startsWith('/review runs between responses')));
+  hub.dispose();
+});
+
+test('a skill goes with the message as a skill, not as a file', async () => {
+  const { chat, hub, calls } = await readyHub();
+  hub.slash = slashEntries([], [{ id: 'skl_1', name: 'deploy' }]);
+  await chat.handle({ type: 'addSkill', id: 'skl_1' });
+  await chat.handle({ type: 'addSkill', id: 'skl_1' });
+  await chat.handle({ type: 'addSkill', id: 'skl_unknown' });
+  assert.deepEqual(chat.state().attachments.map((entry) => entry.name), ['Skill: deploy']);
+  await chat.send('ship it');
+  const prompt = calls.find((call) => call.method === 'session.prompt')!.input as any;
+  assert.deepEqual(prompt.skills, [{ id: 'skl_1' }]);
+  assert.deepEqual(prompt.files, []);
   hub.dispose();
 });
 
