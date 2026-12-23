@@ -292,6 +292,19 @@ test('every read and change sent to OpenCode carries a deadline', async () => {
 
 // --- queued messages and requests -----------------------------------------------------
 
+test('a stopped run takes its unanswered request off the screen', async () => {
+  const { hub, client } = await readyHub();
+  let pending = [{ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: [] }];
+  client.permission.request.list = async () => ({ data: pending });
+  await hub.refreshRequests();
+  assert.equal(hub.permissions.length, 1);
+  pending = [];
+  hub.onEvent({ type: 'session.execution.interrupted', data: { sessionID: 'ses_1' } } as any);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(hub.permissions.length, 0);
+  hub.dispose();
+});
+
 test('a queued message is only removed once OpenCode no longer lists it', async () => {
   const { hub, chat, client } = await readyHub();
   await chat.open('ses_1');

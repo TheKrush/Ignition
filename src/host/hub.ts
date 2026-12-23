@@ -593,6 +593,11 @@ export class Hub {
     return current;
   }
 
+  private refreshRequestsSoon(): void {
+    clearTimeout(this.requestTimer);
+    this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
+  }
+
   async refreshRequests(): Promise<void> {
     const client = this.client;
     if (!client) return;
@@ -660,8 +665,7 @@ export class Hub {
       return;
     }
     if (type.startsWith('permission.') || type.startsWith('form.')) {
-      clearTimeout(this.requestTimer);
-      this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
+      this.refreshRequestsSoon();
       return;
     }
     if (/^(model|agent|provider|catalog|config|integration|credential|command|skill)\./.test(type)) {
@@ -680,6 +684,8 @@ export class Hub {
       this.active.delete(data.sessionID);
       this.activity?.set(data.sessionID, false);
       this.sessionsChanged();
+      // Stopping a run drops what it was asking without any permission or form event.
+      if (this.permissions.length || this.forms.length) this.refreshRequestsSoon();
     } else if (type === 'session.renamed' || type === 'session.moved') {
       // A chat that moved to another folder no longer belongs in this list.
       this.sessionsChanged();

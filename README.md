@@ -32,11 +32,11 @@ They are separate extensions. Ignition does not need PromptFuel.
 
 ### Chat
 
-![An Ignition chat tab showing a streamed reply with a highlighted code block, a tool call and the model picker](docs/images/ignition-chat.png)
+![An Ignition chat tab showing a prompt, the grouped thinking and tool activity, the reply and the agent and model control](docs/images/ignition-chat.png)
 
 ### Permission request
 
-![An Ignition chat tab showing a permission request with the choices for a permission request](docs/images/ignition-permission.png)
+![An Ignition chat tab showing a permission request with allow once, allow for this session, always allow and deny choices](docs/images/ignition-permission.png)
 
 The screenshots are rendered from the extension's own chat view with sample content.
 
