@@ -17,7 +17,7 @@ They are separate extensions. Ignition does not need PromptFuel.
 - **Side bar chat** — move a chat to a side bar view and back, and switch which chat it shows. With several workspace folders open, you choose which one Ignition works in.
 - **Context and changes** — see by the message box how full the context is, compact a conversation, and open the patches of the last turn from its reply.
 - **Settings** — Ignition's preferences plus OpenCode's providers, models, agents, saved permissions, MCP servers and version, in one tab. Changing an agent's model there writes OpenCode's global configuration, after you confirm.
-- **Truthful model selection** — the picker shows the model Ignition will send and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
+- **Model selection you can check** — the picker shows the model Ignition will send and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
 - **Agents, models and reasoning variants** — one searchable picker for agent and model, with starred favorites, recent picks and a provider filter for large catalogs. Aliases show the upstream model behind them.
 - **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and copy buttons for your messages and for a whole answer as Markdown. A finished answer shows how long it took.
 - **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.

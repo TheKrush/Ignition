@@ -1,7 +1,7 @@
 {
   "name": "ignition-opencode",
   "displayName": "Ignition for OpenCode",
-  "description": "Unofficial chat client for OpenCode in VS Code, with truthful model selection.",
+  "description": "Bring OpenCode into VS Code with integrated AI chat, model selection, and session management.",
   "version": "0.1.0",
   "publisher": "TheKrush",
   "license": "MIT",
