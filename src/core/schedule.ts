@@ -1,0 +1,86 @@
+// One-time scheduled prompts: what is stored and the rules for reading and trimming it.
+
+/** A prompt later than this is not sent without the user saying so. */
+export const GRACE_MS = 5 * 60_000;
+export const MAX_SCHEDULED_TEXT = 100_000;
+export const MAX_HORIZON_MS = 366 * 86_400_000;
+/** Most prompts waiting to be sent at once. */
+export const MAX_ACTIVE = 50;
+const MAX_FINISHED = 50;
+const KEEP_FINISHED_MS = 7 * 86_400_000;
+
+const STATUSES = ['pending', 'waiting', 'sending', 'submitted', 'missed', 'cancelled', 'failed'] as const;
+export type ScheduledStatus = (typeof STATUSES)[number];
+
+export interface ScheduledPrompt {
+  id: string;
+  sessionID: string;
+  /** The chat's title when scheduled, for lists shown while it is not open. */
+  title: string;
+  /** The workspace folder it was scheduled in. It is only ever sent from there. */
+  directory: string;
+  text: string;
+  at: number;
+  status: ScheduledStatus;
+  updatedAt: number;
+  /** Set once a send has been attempted. Later attempts reuse it, so OpenCode cannot add it twice. */
+  messageID?: string;
+  /** A send was made and it is not known whether it arrived. */
+  uncertain?: boolean;
+  /** Why it was missed or failed. */
+  note?: string;
+  submittedAt?: number;
+}
+
+const finished = (entry: ScheduledPrompt) => entry.status === 'submitted' || entry.status === 'cancelled';
+
+export const isActive = (entry: ScheduledPrompt) => !finished(entry);
+
+/** Why a prompt cannot be scheduled, or undefined when it can. */
+export function scheduleError(text: string, at: number, now: number): string | undefined {
+  if (!text.trim()) return 'Write the prompt to schedule.';
+  if (text.length > MAX_SCHEDULED_TEXT) return 'That prompt is too long to schedule.';
+  if (!Number.isFinite(at) || at <= now) return 'Choose a time in the future.';
+  if (at > now + MAX_HORIZON_MS) return 'Choose a time within the next year.';
+  return undefined;
+}
+
+/** Drops old finished entries. Anything still to be sent or looked at is kept. */
+export function prune(entries: readonly ScheduledPrompt[], now: number): ScheduledPrompt[] {
+  const recent = entries
+    .filter((entry) => finished(entry) && now - entry.updatedAt < KEEP_FINISHED_MS)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_FINISHED);
+  const keep = new Set(recent);
+  return entries.filter((entry) => !finished(entry) || keep.has(entry));
+}
+
+/** Reads stored data, dropping whatever is malformed or repeated. */
+export function readSchedules(raw: unknown): ScheduledPrompt[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const text = (value: unknown): value is string => typeof value === 'string' && value !== '';
+  const time = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+  return (raw as unknown[]).flatMap((value) => {
+    const entry = value as Partial<ScheduledPrompt> | null;
+    if (!entry || !text(entry.id) || !text(entry.sessionID) || !text(entry.directory) || !text(entry.text)) return [];
+    if (!time(entry.at) || !time(entry.updatedAt) || !STATUSES.includes(entry.status!) || seen.has(entry.id)) return [];
+    seen.add(entry.id);
+    return [
+      {
+        id: entry.id,
+        sessionID: entry.sessionID,
+        title: typeof entry.title === 'string' ? entry.title : '',
+        directory: entry.directory,
+        text: entry.text,
+        at: entry.at,
+        status: entry.status!,
+        updatedAt: entry.updatedAt,
+        ...(text(entry.messageID) ? { messageID: entry.messageID } : {}),
+        ...(entry.uncertain === true ? { uncertain: true } : {}),
+        ...(text(entry.note) ? { note: entry.note } : {}),
+        ...(time(entry.submittedAt) ? { submittedAt: entry.submittedAt } : {}),
+      },
+    ];
+  });
+}

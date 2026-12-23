@@ -290,8 +290,68 @@ export class Chat {
       agentsRunning: id ? this.hub.runningAgents(id) : 0,
       slash: this.hub.slash,
       versionNote: versionNote(this.hub.version),
+      ...this.scheduledState(),
       blocked: this.blocked(),
     };
+  }
+
+  private scheduledState(): Pick<ViewState, 'scheduled'> {
+    const id = this.session?.id;
+    const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
+    if (!entries?.length) return {};
+    return {
+      scheduled: entries.map(({ id, text, at, status, note, uncertain, submittedAt }) => ({
+        id,
+        text,
+        at,
+        status,
+        note,
+        uncertain,
+        submittedAt,
+      })),
+    };
+  }
+
+  /** A message of this tab is on its way or unaccounted for, so nothing else is sent to the chat. */
+  get holdsSends(): boolean {
+    return this.sending || !!this.unconfirmed || !!this.pendingID;
+  }
+
+  /** What this tab would send with, once it has that chat loaded. */
+  selectionFor(sessionID: string): Selection | undefined {
+    return this.session?.id === sessionID ? this.selection() : undefined;
+  }
+
+  /** A scheduled prompt used the tab's pick, so the chat now carries it. */
+  usedPick(sessionID: string): void {
+    if (this.session?.id !== sessionID) return;
+    this.pickedAgent = undefined;
+    this.pickedModel = undefined;
+    this.changedElsewhere = undefined;
+    this.postState();
+  }
+
+  /** Set once a view is listening, and until then what it should open when it is. */
+  private listening = false;
+  private editWanted?: string;
+  /** The scheduled prompt this view's dialog is changing, which is not sent meanwhile. */
+  editingScheduled?: string;
+
+  editScheduled(id: string): void {
+    if (this.listening) this.post({ type: 'editScheduled', id });
+    else this.editWanted = id;
+  }
+
+  private async schedule(message: Extract<WebviewMessage, { type: 'schedulePrompt' }>): Promise<void> {
+    const scheduler = this.hub.scheduler;
+    const error = !scheduler
+      ? 'Scheduling is not available.'
+      : this.session?.id !== message.sessionID
+        ? 'The chat changed, so nothing was scheduled.'
+        : message.id
+          ? await scheduler.edit(message.id, message.text, message.at)
+          : await scheduler.create(message.sessionID, message.text, message.at);
+    this.post({ type: 'scheduled', ...(error ? { error } : {}) });
   }
 
   private shownAgent(selection: Selection | undefined): string | undefined {
@@ -1406,9 +1466,28 @@ export class Chat {
     const { ui, client } = this.hub;
     switch (message.type) {
       case 'ready':
+        this.listening = true;
+        // A view that has just loaded has no dialog open, whatever the one before it had.
+        this.editingScheduled = undefined;
         this.postTranscript();
         this.postState();
+        if (this.editWanted) this.post({ type: 'editScheduled', id: this.editWanted });
+        this.editWanted = undefined;
         return;
+      case 'schedulePrompt':
+        return this.schedule(message);
+      case 'editingScheduled':
+        this.editingScheduled = message.id;
+        return;
+      case 'scheduledAction': {
+        const scheduler = this.hub.scheduler;
+        const id = this.session?.id;
+        // Only what this tab is showing can be acted on.
+        if (!scheduler || !id || !scheduler.forSession(id).some((entry) => entry.id === message.id)) return;
+        const problem = await scheduler[message.action](message.id);
+        if (problem) this.error(problem);
+        return;
+      }
       case 'send':
         return this.send(String(message.text), message.delivery);
       case 'stop':

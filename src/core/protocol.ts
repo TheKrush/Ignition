@@ -1,5 +1,6 @@
 // Messages between the extension host and the chat webview. The webview only renders:
 // it never talks to OpenCode and never sees the server address or password.
+import type { ScheduledStatus } from './schedule';
 import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
 
@@ -84,7 +85,22 @@ export interface ContextView {
   compacted?: boolean;
 }
 
+export interface ScheduledView {
+  id: string;
+  text: string;
+  at: number;
+  status: ScheduledStatus;
+  note?: string;
+  /** It may already have arrived, so it can only be retried or dismissed. */
+  uncertain?: boolean;
+  submittedAt?: number;
+}
+
+export type ScheduledAction = 'sendNow' | 'cancel' | 'restore' | 'dismiss';
+
 export interface ViewState {
+  /** Prompts scheduled for this chat. */
+  scheduled?: ScheduledView[];
   context?: ContextView;
   /** Files the last turn changed. */
   changedFiles?: number;
@@ -131,6 +147,10 @@ export type HostMessage =
   /** The user backed out of an answer: the card is usable again, and nothing went wrong. */
   | { type: 'unanswered'; requestID: string }
   | { type: 'focus' }
+  /** The answer to `schedulePrompt`: an `error` keeps the dialog open. */
+  | { type: 'scheduled'; error?: string }
+  /** Opens the dialog on an existing scheduled prompt. */
+  | { type: 'editScheduled'; id: string }
   /** Replaces the composer's text, when a chat moves to another view. */
   | { type: 'setDraft'; text: string }
   | { type: 'prefs'; prefs: Prefs };
@@ -139,6 +159,11 @@ export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
+  /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
+  | { type: 'schedulePrompt'; sessionID: string; text: string; at: number; id?: string }
+  | { type: 'scheduledAction'; action: ScheduledAction; id: string }
+  /** The dialog is open on this scheduled prompt; without an `id`, it has closed. */
+  | { type: 'editingScheduled'; id?: string }
   | { type: 'retry' }
   | { type: 'openSettings' }
   | { type: 'showLog' }

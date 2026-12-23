@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import * as organize from './core/organize';
+import { isActive } from './core/schedule';
 import { errorText, type Hub, type SessionSummary } from './host/hub';
 import { plain } from './host/ui';
 
@@ -115,7 +116,11 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
     item.id = node.groupID === 'attention' ? `attention:${row.id}` : row.id;
     const pinned = this.org.pinned.includes(row.id);
     item.contextValue = row.archived ? 'ignition.chat.archived' : pinned ? 'ignition.chat.pinned' : 'ignition.chat';
-    item.description = row.waiting ? 'needs your answer' : row.busy ? 'running' : ageOf(row.updated);
+    const state = row.waiting ? 'needs your answer' : row.busy ? 'running' : ageOf(row.updated);
+    const scheduled = this.hub.scheduler?.forSession(row.id).filter(isActive) ?? [];
+    const trouble = scheduled.some((entry) => entry.status === 'failed' || entry.status === 'missed');
+    const note = trouble ? 'scheduled prompt not sent' : scheduled.length ? `${scheduled.length} scheduled` : '';
+    item.description = note ? `${state} · ${note}` : state;
     item.tooltip = `${row.title}\n${new Date(row.updated).toLocaleString()}`;
     item.iconPath = row.waiting
       ? new vscode.ThemeIcon('bell', new vscode.ThemeColor('editorWarning.foreground'))

@@ -7,6 +7,7 @@ import type { Catalog, ModelRef } from '../core/models';
 import type { FormView, PermissionView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
 import type { Client, ServerEvent } from './connection';
+import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
 
@@ -72,6 +73,8 @@ async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise
 export class Hub {
   client?: Client;
   catalog?: Catalog;
+  /** Set by the scheduler when it is created. */
+  scheduler?: Scheduler;
   connection: ViewState['connection'];
   permissions: PermissionView[] = [];
   forms: FormView[] = [];
@@ -124,6 +127,11 @@ export class Hub {
     return chat;
   }
 
+  /** Whether a view has this scheduled prompt open for editing. A closed view is no longer asked. */
+  isEditing(scheduledID: string): boolean {
+    return [...this.chats].some((chat) => chat.editingScheduled === scheduledID);
+  }
+
   removeChat(chat: Chat): void {
     chat.dispose();
     this.chats.delete(chat);
@@ -140,8 +148,13 @@ export class Hub {
     this.listTimer = setTimeout(() => this.listeners.forEach((listener) => listener()), 250);
   }
 
-  private postAll(): void {
+  postAll(): void {
     this.chats.forEach((chat) => chat.postState());
+  }
+
+  /** The open tab or side bar showing that chat, if there is one. */
+  chatFor(sessionID: string): Chat | undefined {
+    return [...this.chats].find((chat) => chat.shows(sessionID));
   }
 
   location() {

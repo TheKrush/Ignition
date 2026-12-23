@@ -7,6 +7,7 @@ import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Pref
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
+import { ClockIcon, ScheduleDialog, Scheduled } from './schedule';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -174,11 +175,17 @@ function Composer({
   state,
   input,
   followUp,
+  editing,
+  onEdited,
 }: {
   state: ViewState;
   input: { current: HTMLTextAreaElement | null };
   followUp: Delivery;
+  /** The scheduled prompt to change, chosen on its card or from the list. */
+  editing: string;
+  onEdited: () => void;
 }) {
+  const [scheduling, setScheduling] = useState(false);
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
   const { selection, busy, attachments } = state;
   const ready = state.connection.status === 'ready';
@@ -227,6 +234,7 @@ function Composer({
     input.current?.focus();
   };
 
+  const entry = editing ? state.scheduled?.find((candidate) => candidate.id === editing) : undefined;
   const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
   const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
   // OpenCode never cuts off a model call: a steer is read before the next one.
@@ -387,6 +395,17 @@ function Composer({
             </button>
           </>
         ) : null}
+        {/* The clock stays beside the send button when a narrow view wraps the toolbar. */}
+        <span class="send-group">
+        <button
+          class="chip schedule"
+          aria-label="Schedule prompt"
+          title={state.sessionID ? 'Schedule prompt...' : 'Send a first message to schedule in this chat'}
+          disabled={!ready || !!state.blocked || !state.sessionID}
+          onClick={() => setScheduling(true)}
+        >
+          <ClockIcon />
+        </button>
         {busy && !text.trim() && !attachments.length ? (
           <button class="primary" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
             Stop
@@ -396,11 +415,27 @@ function Composer({
             {busy ? label(followUp) : 'Send'}
           </button>
         )}
+        </span>
       </div>
       </div>
       {selection.warnings.map((warning) => (
         <div class="warning">{warning}</div>
       ))}
+      {(scheduling || entry) && (
+        <ScheduleDialog
+          key={entry?.id ?? 'new'}
+          state={state}
+          entry={entry}
+          draft={text}
+          onClose={(scheduled) => {
+            // A draft that was scheduled leaves the box, so it is not also sent by hand.
+            if (!entry && scheduled === text) setText('');
+            setScheduling(false);
+            onEdited();
+            input.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -490,7 +525,17 @@ function Requests({ state }: { state: ViewState }) {
 }
 
 /** What sits between the conversation and the box. Only the request cards scroll away. */
-function Pending({ state, items, error }: { state: ViewState; items: ItemView[]; error: string }) {
+function Pending({
+  state,
+  items,
+  error,
+  onEdit,
+}: {
+  state: ViewState;
+  items: ItemView[];
+  error: string;
+  onEdit: (id: string) => void;
+}) {
   // In the order they will be read: steering goes in before anything waiting for the end of the turn.
   const queued = [...state.queued].sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
   return (
@@ -534,6 +579,7 @@ function Pending({ state, items, error }: { state: ViewState; items: ItemView[];
           ))}
         </div>
       )}
+      <Scheduled state={state} onEdit={onEdit} />
       {error && (
         <div class="notice error" role="alert">
           {error}
@@ -551,6 +597,7 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
+  const [editing, setEditing] = useState('');
   const [prefs, setPrefs] = useState<Prefs>({ followUp: 'steer', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
   /** The message that was at the top, and where it stood, while earlier ones are being fetched. */
   const anchor = useRef<{ node: Element; top: number } | undefined>(undefined);
@@ -597,6 +644,7 @@ function App() {
       } else if (message.type === 'error') setError(message.text);
       else if (message.type === 'focus') input.current?.focus();
       else if (message.type === 'prefs') setPrefs(message.prefs);
+      else if (message.type === 'editScheduled') setEditing(message.id);
     };
     window.addEventListener('message', listen);
     post({ type: 'ready' });
@@ -702,8 +750,8 @@ function App() {
           <button onClick={jumpToLatest}>↓ Jump to latest</button>
         </div>
       )}
-      <Pending state={state} items={items} error={error} />
-      <Composer state={state} input={input} followUp={prefs.followUp} />
+      <Pending state={state} items={items} error={error} onEdit={setEditing} />
+      <Composer state={state} input={input} followUp={prefs.followUp} editing={editing} onEdited={() => setEditing('')} />
     </main>
   );
 }

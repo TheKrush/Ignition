@@ -28,6 +28,18 @@ They are separate extensions. Ignition does not need PromptFuel.
 - **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
 - **Native look** — follows your VS Code theme.
 
+## Scheduled Prompts
+
+Use the clock beside **Send** to send a prompt to the current chat once, at a later time: pick a shortcut such as **In 2h** or a local date and time, and confirm. Pending prompts appear above the message box, where you can change, send, cancel or restore them; **Ignition: Scheduled Prompts** (also the clock on the chat list and side bar chat) lists them across chats.
+
+- The prompt is sent with the model the chat has selected when it is sent, not when you schedule it. Attachments and `/` commands cannot be scheduled.
+- VS Code must stay open and the computer awake. More than 5 minutes late, a prompt is marked **Missed** and waits for you.
+- A busy chat is waited for; a scheduled prompt never steers a running response. Permission requests work as usual.
+- If it is not known whether OpenCode received a prompt, it is not sent again unless you ask, and **Retry now** checks the chat first.
+- A scheduled prompt belongs to the workspace folder it was made in and is sent only from there.
+
+![The Schedule prompt dialog with the target chat, the prompt, time shortcuts, date and time fields and the confirmation](docs/images/ignition-scheduled.png)
+
 ## Screenshots
 
 ### Chat
@@ -89,7 +101,7 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 - **No telemetry.** Ignition sends nothing to its authors.
 - **It talks only to the OpenCode service on your machine.** OpenCode then contacts whichever model providers you configured.
 - **No provider credentials.** Ignition reads no API keys or sign-in files and provides no sign-in of its own. Use `opencode auth` for that. To reach the local service it uses that service's password, which OpenCode's official client reads from the registration file; it is held in memory and never logged.
-- **No conversation storage.** Chats live in OpenCode. Ignition stores your favorites, last and recent choices, reasoning variants, and chat folders and pins (by chat id) in VS Code's extension state. So that a tab can be restored, VS Code also keeps each open chat tab's unsent draft text and chat id.
+- **No conversation storage.** Chats live in OpenCode. Ignition stores your favorites, last and recent choices, reasoning variants, and chat folders and pins (by chat id) in VS Code's extension state. A prompt you schedule is kept there as text, with its chat id, title, folder and time, until you dismiss it; sent and cancelled ones are removed after a week. So that a tab can be restored, VS Code also keeps each open chat tab's unsent draft text and chat id.
 - **The chat view is sandboxed.** It never sees the service address or password, runs no remote scripts, loads no remote images, and shows raw HTML from a model as text.
 - The **Ignition** output channel logs model ids, agent names, session ids and shortened error messages with common credential patterns removed. It does not log prompts or replies, though an error from OpenCode could quote part of one.
 
@@ -114,6 +126,7 @@ Running an agent can read, change and execute things in your folder. OpenCode's 
 | `Ignition: Stop Response` | Stop the running response. |
 | `Ignition: Copy Last Response as Markdown` | Copy the latest answer. |
 | `Ignition: Refresh Chats` | Reload the chat list. |
+| `Ignition: Scheduled Prompts` | List scheduled prompts across chats, and open, change or cancel one. |
 | `Ignition: Load All Chats` | List the folder's whole history. |
 | `Ignition: Archive Older Chats...` | Archive chats not used for a while, after a preview. |
 | `Ignition: Switch Side Bar Chat...` | Show another chat in the side bar. |

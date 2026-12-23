@@ -15,4 +15,5 @@ First release.
 * One agent and model picker with favorites, recent picks and a provider filter.
 * Thinking and tool calls folded into one line, copy buttons, and response durations.
 * Loading the whole history and archiving older chats in one step.
+* Scheduled Prompts: send a prompt once at a later time from the clock beside Send. A busy chat is waited for and never steered, and a prompt more than 5 minutes late waits for you.
 * A message whose delivery is unknown is not resent on its own; you can check it, send it again under the same id or take it back. A model, chat or folder that changed elsewhere is shown instead of being overwritten.

@@ -5,13 +5,15 @@ import * as vscode from 'vscode';
 import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
+import { isActive, type ScheduledPrompt } from './core/schedule';
+import { fileClaims, Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub } from './host/hub';
 import { openSettings } from './settingsPanel';
 import { Sidebar, type Node } from './sidebar';
-import type { Attachment, PickRequest, Ui } from './host/ui';
+import { plain, type Attachment, type PickRequest, type Ui } from './host/ui';
 
 const PANEL = 'ignition.chat';
 const NEW_TITLE = 'New chat';
@@ -296,6 +298,56 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   });
 
+  // --- scheduled prompts ------------------------------------------------------------
+
+  const scheduler = new Scheduler(hub, context.workspaceState, fileClaims(vscode.Uri.joinPath(context.globalStorageUri, 'schedule-claims').fsPath), {
+    attention: (entry) => {
+      if (!vscode.workspace.getConfiguration('ignition').get<boolean>('notifications', true)) return;
+      const what = entry.status === 'missed' ? 'was missed and not sent' : 'needs a look';
+      void vscode.window.showWarningMessage(`Ignition: A scheduled prompt ${what}.`, 'Open chat').then((choice) => {
+        if (choice) void openChat(entry.sessionID);
+      });
+    },
+  });
+
+  const whenLabel = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+  /** Every chat's scheduled prompts in one list, soonest first. */
+  const viewScheduled = async (): Promise<void> => {
+    const entries = scheduler.list().filter(isActive);
+    if (!entries.length) {
+      return void vscode.window.showInformationMessage('Ignition: No prompts are scheduled. Use the clock button beside Send.');
+    }
+    const picked = await vscode.window.showQuickPick(
+      entries.map((entry) => ({
+        label: plain(entry.title),
+        description: `${entry.status} · ${whenLabel(entry.at)}`,
+        detail: plain(entry.text.replace(/\s+/g, ' ').slice(0, 200)),
+        entry,
+      })),
+      { title: 'Scheduled Prompts', placeHolder: 'Choose one to open, change or cancel' },
+    );
+    if (picked) await actOnScheduled(picked.entry);
+  };
+
+  const actOnScheduled = async (entry: ScheduledPrompt): Promise<void> => {
+    const waiting = entry.status === 'pending' || entry.status === 'waiting';
+    const stopped = entry.status === 'missed' || entry.status === 'failed';
+    const actions = [
+      { label: 'Open chat', id: 'open' as const },
+      ...(entry.uncertain || entry.status === 'sending' ? [] : [{ label: 'Edit or reschedule', id: 'edit' as const }]),
+      ...(entry.status === 'pending' || stopped ? [{ label: stopped ? 'Retry now' : 'Send now', id: 'sendNow' as const }] : []),
+      ...(waiting ? [{ label: 'Cancel', id: 'cancel' as const }] : []),
+      ...(stopped ? [{ label: 'Dismiss', id: 'dismiss' as const }] : []),
+    ];
+    const action = await vscode.window.showQuickPick(actions, { title: plain(entry.title) });
+    if (!action) return;
+    if (action.id === 'open') return void (await openChat(entry.sessionID));
+    if (action.id === 'edit') return (await openChat(entry.sessionID)).editScheduled(entry.id);
+    const problem = await scheduler[action.id](entry.id);
+    if (problem) void vscode.window.showWarningMessage(`Ignition: ${problem}`);
+  };
+
   if (several && !folder) hub.connection = { status: 'noWorkspace', message: 'Choose which folder Ignition works in.' };
 
   // A chat can move between a tab and the side bar, so what it posts to is looked up each time.
@@ -377,6 +429,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const attach = (panel: vscode.WebviewPanel, chat = newChat()): Chat => {
+    wake();
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'assets', 'icon.png');
     panels.set(panel, chat);
     lastPanel = panel;
@@ -423,6 +476,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const sideView: vscode.WebviewViewProvider = {
     async resolveWebviewView(view, resolved) {
+      wake();
       const chat = forSide ?? newChat();
       const restore = forSide ? undefined : (resolved.state as { sessionID?: string } | undefined)?.sessionID;
       forSide = undefined;
@@ -530,6 +584,9 @@ export function activate(context: vscode.ExtensionContext): void {
     view.badge = waiting ? { value: waiting, tooltip: 'OpenCode is waiting for your answer' } : undefined;
   };
   hub.onDidChangeSessions(updateBadge);
+  // A turn ending or a connection returning is when a waiting prompt can go.
+  hub.onDidChangeSessions(() => void scheduler.tick());
+  scheduler.onDidChange(() => sidebar.refresh());
 
   const connection = new Connection(
     () => findOpenCode(vscode.workspace.getConfiguration('ignition').get<string>('opencodePath', '')),
@@ -543,8 +600,25 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   );
 
+  // The extension also loads when VS Code starts, for scheduled prompts. OpenCode is connected to,
+  // and so perhaps started, only once something of Ignition's is used or a prompt is still to be sent.
+  let woken = false;
+  const wake = () => {
+    if (!root || woken) return;
+    woken = true;
+    setStatus('connecting');
+    connection.start();
+  };
+  view.onDidChangeVisibility((event) => {
+    if (event.visible) wake();
+  });
+
   const command = (name: string, run: (...args: any[]) => unknown) =>
-    vscode.commands.registerCommand(`ignition.${name}`, run);
+    vscode.commands.registerCommand(`ignition.${name}`, (...args: any[]) => {
+      // Reconnect wakes for itself: a retry right after a start would only cut the first attempt off.
+      if (name !== 'reconnect') wake();
+      return run(...args);
+    });
 
   context.subscriptions.push(
     output,
@@ -572,6 +646,7 @@ export function activate(context: vscode.ExtensionContext): void {
       chat.focusInput();
     }),
     command('refresh', () => sidebar.refresh()),
+    command('viewScheduledPrompts', viewScheduled),
     // A keybinding passes no row, so the selected one is meant.
     command('renameChat', (node: Node | undefined = view.selection[0]) => node?.type === 'chat' && hub.renameSession(node.row.id, node.row.title)),
     command('deleteChat', async (node: Node | undefined = view.selection[0]) => {
@@ -687,7 +762,7 @@ export function activate(context: vscode.ExtensionContext): void {
     command('copyLastResponse', async () =>
       (await targetChat('Copy the last response of which chat?', () => true))?.copyResponse(),
     ),
-    command('reconnect', () => connection.retry()),
+    command('reconnect', () => (connection.retry(), wake())),
     command('showLog', () => output.show(true)),
     command('copyDiagnostics', () =>
       ui.copy(
@@ -703,14 +778,15 @@ export function activate(context: vscode.ExtensionContext): void {
         for (const webview of sinks.values()) void webview.postMessage({ type: 'prefs', prefs: preferences() });
       }
     }),
-    { dispose: () => (connection.dispose(), hub.dispose()) },
+    { dispose: () => (scheduler.dispose(), connection.dispose(), hub.dispose()) },
   );
 
   void vscode.commands.executeCommand('setContext', 'ignition.sideChat', !!context.workspaceState.get(SIDE_CHAT));
 
   if (root) {
-    setStatus('connecting');
-    connection.start();
+    // Asked before the first pass, which marks what is already too late.
+    if (view.visible || scheduler.needsConnection()) wake();
+    scheduler.start();
   } else if (several) setStatus('chooseFolder');
 }
 

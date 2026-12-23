@@ -6,6 +6,7 @@ import {
   MAX_TEXT,
   type WebviewMessage,
 } from '../core/protocol';
+import { MAX_SCHEDULED_TEXT } from '../core/schedule';
 
 export type Parsed = { message: WebviewMessage } | { error: string };
 
@@ -71,6 +72,27 @@ export function parseMessage(raw: unknown): Parsed {
       if (value === undefined) return bad('text is too long');
       const delivery = raw.delivery === 'steer' || raw.delivery === 'queue' ? raw.delivery : undefined;
       return { message: { type, text: value, ...(delivery ? { delivery } : {}) } };
+    }
+    case 'schedulePrompt': {
+      const sessionID = id(raw.sessionID);
+      const value = text(raw.text, MAX_SCHEDULED_TEXT);
+      const at = raw.at;
+      const found = raw.id === undefined ? undefined : id(raw.id);
+      if (!sessionID || (raw.id !== undefined && !found)) return bad('id');
+      if (value === undefined) return bad('text is too long');
+      if (typeof at !== 'number' || !Number.isSafeInteger(at)) return bad('time');
+      return { message: { type, sessionID, text: value, at, ...(found ? { id: found } : {}) } };
+    }
+    case 'editingScheduled': {
+      const found = raw.id === undefined ? undefined : id(raw.id);
+      if (raw.id !== undefined && !found) return bad('id');
+      return { message: { type, ...(found ? { id: found } : {}) } };
+    }
+    case 'scheduledAction': {
+      const found = id(raw.id);
+      const action = raw.action;
+      if (!found || (action !== 'sendNow' && action !== 'cancel' && action !== 'restore' && action !== 'dismiss')) return bad('action');
+      return { message: { type, id: found, action } };
     }
     case 'attachData': {
       const dataUrl = text(raw.dataUrl, MAX_DATA_URL);

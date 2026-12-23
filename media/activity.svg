@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M16.6 2.5 3.6 13h5.2l-1.4 8.5L20.5 11h-5.2z"/>
-  <path d="m9.6 10.5 2.2 1.8-2.2 1.8M13.2 14.1h2.3"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <mask id="prompt" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+    <rect width="24" height="24" fill="white"/>
+    <path d="m8.6 9.6 3 2.4-3 2.4M13.2 14.4h2.2" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </mask>
+  <path d="M20.2.5 15.8 7.5H23L16 17 3 23.5 8.2 16.5H1L8.8 6.8z" fill="currentColor" mask="url(#prompt)"/>
 </svg>

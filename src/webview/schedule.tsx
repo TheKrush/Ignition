@@ -1,0 +1,261 @@
+// The scheduling dialog and the cards for prompts scheduled in this chat.
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
+import { MAX_SCHEDULED_TEXT } from '../core/schedule';
+import { post } from './vscode';
+
+/** Sent cards leave the chat after this; the message itself is in the conversation. */
+const SENT_SHOWN_MS = 60 * 60_000;
+
+export function ClockIcon() {
+  return (
+    <svg class="clock" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 4.5V8l2.5 1.5" />
+    </svg>
+  );
+}
+
+function useNow(every: number): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), every);
+    return () => clearInterval(timer);
+  }, [every]);
+  return now;
+}
+
+const clockTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+export function whenLabel(at: number, now: number): string {
+  const day = new Date(at).toDateString();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const name =
+    day === new Date(now).toDateString()
+      ? 'today'
+      : day === tomorrow.toDateString()
+        ? 'tomorrow'
+        : new Date(at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return `${name} at ${clockTime(at)}`;
+}
+
+function until(at: number, now: number): string {
+  const minutes = Math.ceil((at - now) / 60_000);
+  if (minutes <= 0) return 'due now';
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  return `in ${[days && `${days}d`, hours && `${hours}h`, !days && minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(' ')}`;
+}
+
+const two = (value: number) => String(value).padStart(2, '0');
+const dateValue = (date: Date) => `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+const timeValue = (date: Date) => `${two(date.getHours())}:${two(date.getMinutes())}`;
+/** A whole minute, which is all the time field holds. */
+const minuteAfter = (ms: number) => Math.ceil(ms / 60_000) * 60_000;
+
+function atClock(now: number, days: number, hours: number, minutes: number): number {
+  const date = new Date(now);
+  date.setDate(date.getDate() + days);
+  date.setHours(hours, minutes, 0, 0);
+  return date.getTime();
+}
+
+export function ScheduleDialog({
+  state,
+  entry,
+  draft,
+  onClose,
+}: {
+  state: ViewState;
+  /** The prompt being changed, if it is not a new one. */
+  entry?: ScheduledView;
+  draft: string;
+  /** `scheduled` is the text, when it was accepted. */
+  onClose: (scheduled?: string) => void;
+}) {
+  const now = useNow(5000);
+  const dialog = useRef<HTMLDialogElement>(null);
+  // The chat named when the dialog opened; the host refuses if the tab has moved on since.
+  const [sessionID] = useState(state.sessionID!);
+  const [text, setText] = useState(entry?.text ?? draft);
+  const [start] = useState(() => new Date(entry && entry.at > Date.now() ? entry.at : minuteAfter(Date.now() + 3_600_000)));
+  const [date, setDate] = useState(dateValue(start));
+  const [time, setTime] = useState(timeValue(start));
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const at = new Date(`${date}T${time}`).getTime();
+  const problem = !text.trim()
+    ? 'Write the prompt to schedule.'
+    : !(at > now)
+      ? 'Choose a time in the future.'
+      : '';
+
+  useEffect(() => dialog.current?.showModal(), []);
+  // The host holds this prompt back for as long as the dialog is open on it.
+  useEffect(() => {
+    if (!entry) return;
+    post({ type: 'editingScheduled', id: entry.id });
+    return () => post({ type: 'editingScheduled' });
+  }, [entry?.id]);
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      if (event.data.type !== 'scheduled') return;
+      setSaving(false);
+      if (event.data.error) setError(event.data.error);
+      else onClose(text);
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, [onClose, text]);
+
+  const set = (value: number) => {
+    const chosen = new Date(value);
+    setDate(dateValue(chosen));
+    setTime(timeValue(chosen));
+  };
+  const shortcuts: [string, () => number][] = [
+    ['In 30m', () => minuteAfter(Date.now() + 30 * 60_000)],
+    ['In 1h', () => minuteAfter(Date.now() + 3_600_000)],
+    ['In 2h', () => minuteAfter(Date.now() + 2 * 3_600_000)],
+    ['In 5h', () => minuteAfter(Date.now() + 5 * 3_600_000)],
+    ...(atClock(now, 0, 21, 30) > now ? [[`Tonight ${clockTime(atClock(now, 0, 21, 30))}`, () => atClock(Date.now(), 0, 21, 30)] as [string, () => number]] : []),
+    [`Tomorrow ${clockTime(atClock(now, 1, 9, 0))}`, () => atClock(Date.now(), 1, 9, 0)],
+  ];
+
+  return (
+    <dialog
+      ref={dialog}
+      class="schedule-dialog"
+      aria-labelledby="schedule-title"
+      onCancel={(event) => (event.preventDefault(), onClose())}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (problem || saving) return;
+          setSaving(true);
+          setError('');
+          post({ type: 'schedulePrompt', sessionID, text, at, ...(entry ? { id: entry.id } : {}) });
+        }}
+      >
+        <b id="schedule-title">{entry ? 'Change scheduled prompt' : 'Schedule prompt'}</b>
+        <div class="muted">
+          To: <span class="target">{state.title ?? 'this chat'}</span>
+        </div>
+        <textarea
+          aria-label="Prompt"
+          rows={4}
+          maxLength={MAX_SCHEDULED_TEXT}
+          value={text}
+          onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
+        />
+        {state.attachments.length > 0 && <div class="muted">Attachments are not included. They stay in the message box.</div>}
+        <div class="row">
+          {shortcuts.map(([label, value]) => (
+            <button type="button" class="chip" key={label} onClick={() => set(value())}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div class="row">
+          <label>
+            Date <input type="date" value={date} min={dateValue(new Date(now))} onInput={(event) => setDate((event.target as HTMLInputElement).value)} />
+          </label>
+          <label>
+            Time <input type="time" value={time} onInput={(event) => setTime((event.target as HTMLInputElement).value)} />
+          </label>
+        </div>
+        <div role="status">{at > now ? `Will send ${whenLabel(at, now)} (${until(at, now)}), local time.` : ''}</div>
+        <div class="muted">
+          Uses this conversation's selected model at the time it is sent
+          {state.selection.model ? ` (currently ${state.selection.model})` : ''}.
+        </div>
+        <div class="muted">
+          VS Code must stay open and the computer awake. A busy chat is waited for, never steered. More than 5 minutes
+          late, it is not sent until you say so. Permission requests still apply.
+        </div>
+        {(error || (problem && text.trim())) && (
+          <div class="notice error" role="alert">
+            {error || problem}
+          </div>
+        )}
+        <div class="row end">
+          <button type="button" onClick={() => onClose()}>
+            Cancel
+          </button>
+          <button type="submit" class="primary" disabled={!!problem || saving}>
+            {entry ? 'Save schedule' : 'Schedule Prompt'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+const TITLES: Record<ScheduledView['status'], string> = {
+  pending: 'Scheduled',
+  waiting: 'Waiting',
+  sending: 'Sending...',
+  submitted: 'Sent',
+  missed: 'Missed',
+  cancelled: 'Cancelled',
+  failed: 'Not sent',
+};
+
+function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: number; onEdit: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const { status, uncertain } = entry;
+  const stopped = status === 'missed' || status === 'failed';
+  const action = (name: 'sendNow' | 'cancel' | 'restore' | 'dismiss', label: string) => (
+    <button class="link" onClick={() => post({ type: 'scheduledAction', action: name, id: entry.id })}>
+      {label}
+    </button>
+  );
+  return (
+    <div class={`scheduled-card ${status}`}>
+      <div class="scheduled-head">
+        <ClockIcon />
+        <b>{uncertain && stopped ? 'Delivery unknown' : TITLES[status]}</b>
+        <span class="muted">
+          {status === 'submitted'
+            ? `at ${clockTime(entry.submittedAt ?? entry.at)}`
+            : status === 'pending'
+              ? `${whenLabel(entry.at, now)} · ${until(entry.at, now)}`
+              : whenLabel(entry.at, now)}
+        </span>
+      </div>
+      <button class={open ? 'scheduled-text open' : 'scheduled-text'} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {entry.text}
+      </button>
+      {status === 'waiting' && <div>Waiting for the current response to finish. It will not be sent as a steer.</div>}
+      {entry.note && <div role="status">{entry.note}</div>}
+      <div class="row">
+        {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
+          <button class="link" onClick={() => onEdit(entry.id)}>
+            Edit or reschedule
+          </button>
+        )}
+        {(status === 'pending' || stopped) && action('sendNow', stopped ? 'Retry now' : 'Send now')}
+        {(status === 'pending' || status === 'waiting') && action('cancel', 'Cancel')}
+        {status === 'cancelled' && action('restore', 'Restore')}
+        {(stopped || status === 'cancelled' || status === 'submitted') && action('dismiss', 'Dismiss')}
+      </div>
+    </div>
+  );
+}
+
+export function Scheduled({ state, onEdit }: { state: ViewState; onEdit: (id: string) => void }) {
+  const now = useNow(15_000);
+  const shown = (state.scheduled ?? []).filter(
+    (entry) => entry.status !== 'submitted' || now - (entry.submittedAt ?? 0) < SENT_SHOWN_MS,
+  );
+  if (!shown.length) return null;
+  return (
+    <div class="scheduled" aria-label="Scheduled prompts">
+      {shown.map((entry) => (
+        <ScheduledCard key={entry.id} entry={entry} now={now} onEdit={onEdit} />
+      ))}
+    </div>
+  );
+}
