@@ -20,6 +20,16 @@ export interface SessionSummary {
 }
 
 const PAGE = 100;
+/** A bound on paging through history, far beyond any real one. */
+const MAX_PAGES = 100;
+
+export interface ArchiveResult {
+  done: string[];
+  failed: string[];
+  /** Left alone because they were in use. */
+  skipped: string[];
+  stopped?: 'cancelled' | 'disconnected';
+}
 
 export const KEY = {
   favorites: 'favorites',
@@ -308,7 +318,7 @@ export class Hub {
       id: session.id,
       title: session.title || 'Untitled chat',
       updated: session.time.updated,
-      busy: this.active.has(session.id),
+      busy: this.active.has(session.id) || this.runningAgents(session.id) > 0,
       waiting: waiting.some((id) => this.belongsTo(id, session.id)),
       archived: !!session.time.archived,
     }));
@@ -318,15 +328,7 @@ export class Hub {
   async sessions(keep: readonly string[] = []): Promise<{ rows: SessionSummary[]; more: boolean; gone: string[] }> {
     const client = this.client;
     if (!client) return { rows: [], more: false, gone: [] };
-    const found: any[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < this.pages; page++) {
-      const query = { directory: this.directory, parentID: null, order: 'desc' as const, limit: PAGE };
-      const response: any = await client.session.list(cursor ? { ...query, cursor } : query, within());
-      found.push(...response.data);
-      cursor = response.data.length === PAGE ? response.cursor?.next : undefined;
-      if (!cursor) break;
-    }
+    const { found, cursor } = await this.pageThrough(client, this.pages);
     const have = new Set(found.map((session) => session.id));
     const gone: string[] = [];
     const older = await Promise.all(
@@ -348,6 +350,98 @@ export class Hub {
   loadOlderSessions(): void {
     this.pages++;
     this.sessionsChanged();
+  }
+
+  loadAllSessions(): void {
+    this.pages = MAX_PAGES;
+    this.sessionsChanged();
+  }
+
+  private async pageThrough(client: Client, pages: number): Promise<{ found: any[]; cursor?: string }> {
+    const found: any[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < pages; page++) {
+      const query = { directory: this.directory, parentID: null, order: 'desc' as const, limit: PAGE };
+      const response: any = await client.session.list(cursor ? { ...query, cursor } : query, within());
+      found.push(...response.data);
+      cursor = response.data.length === PAGE ? response.cursor?.next : undefined;
+      if (!cursor) break;
+    }
+    return { found, cursor };
+  }
+
+  /** Every chat of this folder, however far back. Throws rather than returning part of the list. */
+  async allSessions(): Promise<SessionSummary[]> {
+    const client = this.client;
+    if (!client) throw new Error('OpenCode is not connected.');
+    const { found } = await this.pageThrough(client, MAX_PAGES);
+    // A chat whose subagent runs in the background is in use, though it is idle itself.
+    const running = new Set([...this.active, ...Object.keys((await client.session.active(within())) ?? {})]);
+    for (const id of running) await this.learnParents(client, id);
+    return this.summaries(found.filter((session) => this.listed(session))).map((row) => ({
+      ...row,
+      busy: row.busy || [...running].some((id) => this.belongsTo(id, row.id)),
+    }));
+  }
+
+  /** Fills in what a session is a subagent of, up to its chat. */
+  private async learnParents(client: Client, sessionID: string): Promise<void> {
+    let id: string | undefined = sessionID;
+    for (let depth = 0; id && depth < 10; depth++) {
+      if (!this.parents.has(id)) {
+        try {
+          const info: { parentID?: string } = await client.session.get({ sessionID: id }, within());
+          this.parents.set(id, info.parentID);
+        } catch (error) {
+          if ((error as { _tag?: string })?._tag === 'SessionNotFoundError') return;
+          throw error;
+        }
+      }
+      id = this.parents.get(id);
+    }
+  }
+
+  private inUse(sessionID: string): boolean {
+    const asking = [...this.permissions, ...this.forms];
+    return this.active.has(sessionID) || this.runningAgents(sessionID) > 0 || asking.some((request) => this.belongsTo(request.sessionID, sessionID));
+  }
+
+  /** Archives or restores one at a time, and says which did not go through and why it stopped. */
+  async archiveMany(
+    ids: readonly string[],
+    archived: boolean,
+    step: (done: number) => boolean = () => true,
+  ): Promise<ArchiveResult> {
+    const result: ArchiveResult = { done: [], failed: [], skipped: [] };
+    for (const id of ids) {
+      if (!this.client) {
+        result.stopped = 'disconnected';
+        break;
+      }
+      // `step` answers false once the user cancels; what was done stays done.
+      if (!step(result.done.length + result.failed.length + result.skipped.length)) {
+        result.stopped = 'cancelled';
+        break;
+      }
+      if (archived && this.inUse(id)) {
+        result.skipped.push(id);
+        continue;
+      }
+      try {
+        await this.client.session.update({ sessionID: id, archived }, within());
+        result.done.push(id);
+      } catch (error) {
+        this.ui.log(`could not ${archived ? 'archive' : 'restore'} a chat: ${errorText(error)}`);
+        result.failed.push(id);
+      }
+    }
+    this.sessionsChanged();
+    return result;
+  }
+
+  /** How many subagents below this chat are running. */
+  runningAgents(sessionID: string): number {
+    return [...this.active].filter((id) => id !== sessionID && this.belongsTo(id, sessionID)).length;
   }
 
   async searchSessions(query: string): Promise<SessionSummary[]> {
@@ -574,6 +668,7 @@ export class Hub {
       this.reloadCatalogSoon();
       return;
     }
+    if (type === 'session.archived' || type === 'session.unarchived') this.sessionsChanged();
     if (type === 'session.created') {
       this.parents.set(data.sessionID, data.parentID);
       this.sessionsChanged();
@@ -590,6 +685,10 @@ export class Hub {
       this.sessionsChanged();
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
+    // A subagent starting or finishing changes what its chat shows.
+    if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
+      this.chats.forEach((chat) => chat.sessionID && this.belongsTo(data.sessionID, chat.sessionID) && chat.postState());
+    }
   }
 
   private reloadCatalogSoon(delay = 500): void {

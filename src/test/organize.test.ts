@@ -7,6 +7,7 @@ import {
   emptyOrganization,
   forget,
   groupChats,
+  archivable,
   moveFolder,
   moveToFolder,
   pin,
@@ -58,6 +59,7 @@ test('ids that name prototype members are ordinary ids', () => {
     ['Pinned', ['constructor']],
     ['Odd', ['__proto__']],
     ['Ungrouped', ['toString']],
+    ['Archived', []],
   ]);
   const moved = moveToFolder(two(), '__proto__', 'a');
   assert.ok(Object.hasOwn(moved.folderOf, '__proto__'));
@@ -180,21 +182,34 @@ test('a waiting chat is also listed under Needs Attention', () => {
   assert.deepEqual([groups[0].kind, groups[0].id], ['attention', 'attention']);
 });
 
-test('empty fixed groups show only when folders or pins call for them', () => {
+test('the fixed groups are there whenever there is a chat or a folder', () => {
   const none = emptyOrganization();
   assert.deepEqual(listed(none, []), []);
-  assert.deepEqual(listed(none, [row('u', 1)]), [['Ungrouped', ['u']]]);
-  assert.deepEqual(listed(none, [row('z', 1, { archived: true })]), [['Archived', ['z']]]);
-  assert.deepEqual(listed(pin(none, 'p'), [row('p', 1)]), [
-    ['Pinned', ['p']],
-    ['Ungrouped', []],
+  assert.deepEqual(listed(none, [row('u', 1)]), [
+    ['Pinned', []],
+    ['Ungrouped', ['u']],
+    ['Archived', []],
   ]);
-  // A pin for a chat that is not in this list brings no empty groups with it.
   assert.deepEqual(listed(pin(none, 'elsewhere'), []), []);
   assert.deepEqual(listed(two(), []), [
     ['Pinned', []],
     ['Alpha', []],
     ['Beta', []],
     ['Ungrouped', []],
+    ['Archived', []],
   ]);
+});
+
+test('a bulk archive offers only old chats nobody has organized or is using', () => {
+  const org = pin(moveToFolder(two(), 'filed', 'a'), 'pinned');
+  const rows = [
+    row('old', 1),
+    row('new', 100),
+    row('filed', 1),
+    row('pinned', 1),
+    row('asking', 1, { waiting: true }),
+    { ...row('running', 1), busy: true },
+    row('gone', 1, { archived: true }),
+  ];
+  assert.deepEqual(archivable(org, rows, 50).map((entry) => entry.id), ['old']);
 });

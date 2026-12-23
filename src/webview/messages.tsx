@@ -1,7 +1,7 @@
 // Transcript rows.
-import { useLayoutEffect, useMemo, useRef } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ItemView } from '../core/protocol';
-import type { Part, ToolPart } from '../core/transcript';
+import { activitySummary, responseBlocks, type Block, type TextPart, type ToolPart } from '../core/transcript';
 import { renderMarkdown } from './markdown';
 import { post } from './vscode';
 
@@ -97,18 +97,47 @@ function Tool({ part }: { part: ToolPart }) {
   );
 }
 
-function AssistantPart({ part, final }: { part: Part; final: boolean }) {
-  if (part.type === 'tool') return <Tool part={part} />;
-  if (!part.text) return null;
-  if (part.type === 'reasoning') {
-    return (
-      <details class="reasoning">
-        <summary>{part.ms === undefined ? 'Thinking' : `Thought for ${duration(part.ms)}`}</summary>
-        <Markdown text={part.text} final={final} />
-      </details>
-    );
-  }
-  return <Markdown text={part.text} final={final} />;
+function Thought({ part, final }: { part: TextPart; final: boolean }) {
+  return (
+    <details class="reasoning">
+      <summary>{part.ms === undefined ? 'Thinking' : `Thought for ${duration(part.ms)}`}</summary>
+      <Markdown text={part.text} final={final} />
+    </details>
+  );
+}
+
+/** One line for what was done between two pieces of the reply; open while it runs or after a failure. */
+function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
+  const status = block.live ? 'running' : block.failed ? 'error' : 'completed';
+  // Once the user has opened or closed it, their choice stands.
+  const [chosen, setChosen] = useState<boolean>();
+  const open = chosen ?? (block.live || block.failed > 0);
+  return (
+    <details class={`activity ${status}`} open={open}>
+      <summary onClick={(event) => (event.preventDefault(), setChosen(!open))}>
+        <span class="status" role="img" aria-label={status === 'error' ? 'failed' : status}>
+          {STATUS[status]}
+        </span>
+        <span class="summary">{activitySummary(block.parts, duration)}</span>
+        {block.failed > 0 && <span class="failed">{block.failed} failed</span>}
+      </summary>
+      <div class="steps">
+        {block.parts.map((part) =>
+          part.type === 'tool' ? <Tool key={part.key} part={part} /> : <Thought key={part.key} part={part} final={!block.live} />,
+        )}
+      </div>
+    </details>
+  );
+}
+
+function CopyButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button class="icon copy" aria-label={label} title={label} onClick={onClick}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path fill="none" stroke="currentColor" stroke-width="1.2" d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
+      </svg>
+    </button>
+  );
 }
 
 /** A failed turn, with the ways out of it. */
@@ -128,20 +157,13 @@ function Failure({ text, busy }: { text: string; busy: boolean }) {
   );
 }
 
-export function Message({ item, footer, hasText, busy }: { item: ItemView; footer: boolean; hasText: boolean; busy: boolean }) {
+export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
   if (item.kind === 'notice' && item.outcome === 'failed') return <Failure text={item.text} busy={busy} />;
   if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
-  if (item.kind === 'user') {
-    return (
-      <div class="user">
-        <div class="user-head">
-          <span>You</span>
-          {item.text && (
-            <button class="link user-copy" onClick={() => post({ type: 'copy', text: item.text })}>
-              Copy
-            </button>
-          )}
-        </div>
+  if (item.kind !== 'user') return null;
+  return (
+    <div class="user" role="group" aria-label="Your message">
+      <div class="bubble">
         <div class="user-text">{item.text}</div>
         {item.files.length > 0 && (
           <div class="row">
@@ -151,28 +173,65 @@ export function Message({ item, footer, hasText, busy }: { item: ItemView; foote
           </div>
         )}
       </div>
-    );
-  }
+      {item.text && <CopyButton label="Copy message" onClick={() => post({ type: 'copy', text: item.text })} />}
+    </div>
+  );
+}
+
+/** The consecutive steps of one reply, read as one. */
+export function Response({
+  steps,
+  footer,
+  hasText,
+  took,
+  busy,
+  running,
+  changes,
+}: {
+  steps: (ItemView & { kind: 'assistant' })[];
+  footer: boolean;
+  hasText: boolean;
+  /** The whole response's duration, when it is known. */
+  took?: number;
+  busy: boolean;
+  /** This reply is still being worked on. */
+  running: boolean;
+  /** Files this reply's turn changed. */
+  changes?: number;
+}) {
+  const last = steps[steps.length - 1];
+  const rerouted = new Map(steps.flatMap((step) => (step.route?.requested ? [[step.route.requested, step.route.label] as const] : [])));
   return (
     <div class="assistant">
-      {item.parts.map((part) => (
-        <AssistantPart key={part.key} part={part} final={item.done} />
-      ))}
-      {item.error && <Failure text={item.error} busy={busy} />}
-      {item.route?.requested && (
-        <div class="notice error">
-          Requested {item.route.requested}, but OpenCode ran {item.route.label}.
-        </div>
+      {responseBlocks(steps, running).map((block) =>
+        block.kind === 'text' ? (
+          <Markdown key={block.key} text={block.part.text} final={block.final} />
+        ) : block.kind === 'activity' ? (
+          <Activity key={block.key} block={block} />
+        ) : (
+          <Failure key={block.key} text={block.text} busy={busy} />
+        ),
       )}
+      {[...rerouted].map(([requested, ran]) => (
+        <div class="notice error">
+          Requested {requested}, but OpenCode ran {ran}.
+        </div>
+      ))}
       {footer && (
         <div class="footer">
-          {hasText && (
-            <button class="link" onClick={() => post({ type: 'copyResponse', itemID: item.id })}>
-              Copy response
+          {hasText && <CopyButton label="Copy response" onClick={() => post({ type: 'copyResponse', itemID: last.id })} />}
+          {!!changes && (
+            <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
+              ±{changes} file{changes > 1 ? 's' : ''}
             </button>
           )}
-          <span title={`${item.model.providerID}/${item.model.id}`}>
-            {item.route?.label} · {item.agent}
+          {took !== undefined && (
+            <span class="took-all" title="From the first step starting to the last one finishing, including tools and waiting for you">
+              {duration(took)}
+            </span>
+          )}
+          <span class="ran" title={`${last.model.providerID}/${last.model.id}`}>
+            Ran with {last.route?.label} · {last.agent}
           </span>
         </div>
       )}

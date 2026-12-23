@@ -3,6 +3,8 @@ import { versionNote } from '../core/compatibility';
 import { parseSlash } from '../core/slash';
 import {
   cleanRef,
+  pickerSections,
+  type PickerSection,
   describeSource,
   findModel,
   formatRef,
@@ -33,6 +35,7 @@ import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './de
 import { errorText, KEY, type Hub } from './hub';
 import { readInsights, type Insights } from './insights';
 import type { Attachment, PickItem } from './ui';
+import { plain } from './ui';
 import { parseMessage } from './validate';
 
 /** Attachments as a prompt carries them: files by address, skills by id. */
@@ -70,6 +73,9 @@ interface Submission {
   abandoned?: boolean;
 }
 
+/** Marks an agent row in the model picker. A model key starts with a provider id, which holds no NUL. */
+const AGENT_PICK = '\u0000agent:';
+
 interface SessionState {
   id: string;
   title?: string;
@@ -88,6 +94,7 @@ export class Chat {
   /** Counts run events, so an older answer about what is running is not believed over them. */
   private runEvents = 0;
   private sending = false;
+  private compacting = false;
 
   /** A message is still on its way, so its text could yet have to be given back. */
   get inFlight(): boolean {
@@ -131,6 +138,8 @@ export class Chat {
   /** Bumped by every send and live event, so a slow reload cannot undo something newer. */
   private revision = 0;
   onTitle: (title: string | undefined) => void = () => {};
+  /** Told the id of a chat once OpenCode has created it. */
+  onCreated?: (sessionID: string) => void;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
   private insightReads = 0;
@@ -240,6 +249,7 @@ export class Chat {
               limit: usage.limit,
               ...(usage.trigger ? { trigger: usage.trigger } : {}),
               ...(usage.cost ? { cost: usage.cost } : {}),
+              ...(usage.compacted ? { compacted: true } : {}),
               ...(catalog && ref && usage.model && (usage.model.id !== ref.id || usage.model.providerID !== ref.providerID)
                 ? { measuredWith: modelLabel(catalog, usage.model) }
                 : {}),
@@ -276,6 +286,8 @@ export class Chat {
       permissions: id ? this.asked(this.hub.permissions, id) : [],
       forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
+      compacting: this.compacting,
+      agentsRunning: id ? this.hub.runningAgents(id) : 0,
       slash: this.hub.slash,
       versionNote: versionNote(this.hub.version),
       blocked: this.blocked(),
@@ -346,6 +358,8 @@ export class Chat {
 
   /** Empties the tab back to a new chat. */
   reset(): void {
+    // A new chat was not started from the folder the last one was.
+    this.onCreated = undefined;
     this.generation++;
     this.epoch++;
     this.session = undefined;
@@ -370,6 +384,7 @@ export class Chat {
   }
 
   private clearTransient(): void {
+    this.compacting = false;
     this.running = undefined;
     this.submitted = undefined;
     this.changedElsewhere = undefined;
@@ -421,6 +436,8 @@ export class Chat {
     }
     const generation = ++this.generation;
     const reloading = this.session?.id === id;
+    // An end that was missed must not leave the indicator up; a compaction still running reports again.
+    this.compacting = false;
     // Sending waits only for a different chat to load, never for a reload of this one.
     this.pendingID = reloading ? undefined : id;
     try {
@@ -454,6 +471,8 @@ export class Chat {
         }
       }
       const [info, page, inbox, active] = snapshot;
+      // The chat being left may have reported a compaction while this one loaded.
+      if (!reloading) this.compacting = false;
       this.session = { id, title: info.title, agent: info.agent, model: info.model };
       this.pendingID = undefined;
       this.failedID = undefined;
@@ -509,7 +528,7 @@ export class Chat {
       items: () =>
         files.map((entry, index) => ({
           id: String(index),
-          label: entry.file.replaceAll('$(', '$\u200b('),
+          label: plain(entry.file),
           description: `${entry.status}  +${entry.additions} -${entry.deletions}${entry.more ? '  (patch cut short)' : ''}`,
         })),
     });
@@ -542,20 +561,23 @@ export class Chat {
       items: () =>
         selectableAgents(catalog).map((agent) => ({
           id: agent.id,
-          label: agent.name,
+          label: plain(agent.name),
           description: [
             agent.id === current ? '(current)' : '',
-            agent.model ? modelLabel(catalog, agent.model) : 'no pinned model',
+            plain(agent.model ? modelLabel(catalog, agent.model) : 'no pinned model'),
           ]
             .filter(Boolean)
             .join(' '),
-          detail: agent.description,
+          detail: agent.description && plain(agent.description),
         })),
     });
-    if (!chosen) return;
-    this.pickedAgent = chosen;
+    if (chosen) this.useAgent(chosen);
+  }
+
+  private useAgent(id: string): void {
+    this.pickedAgent = id;
     this.changedElsewhere = undefined;
-    this.hub.ui.set(KEY.lastAgent, chosen);
+    this.hub.ui.set(KEY.lastAgent, id);
     this.postState();
   }
 
@@ -573,65 +595,109 @@ export class Chat {
     const ui = this.hub.ui;
     const favorites = () => ui.get<string[]>(KEY.favorites) ?? [];
     const current = this.selection()?.model;
+    // Only for this opening of the picker, so a model is never missing without the user asking.
+    let provider: { id: string; name: string } | undefined;
     const items = (): PickItem[] => {
       const starred = new Set(favorites());
-      const entry = (model: Catalog['models'][number]): PickItem => ({
-        id: modelKey(model),
-        label: `${current && modelKey(current) === modelKey(model) ? '$(check) ' : ''}${model.name}`,
-        description: model.modelID === model.id ? modelKey(model) : `${modelKey(model)} -> ${model.modelID}`,
-        detail: model.variants.length ? `${model.providerName} · Reasoning: ${model.variants.join(', ')}` : model.providerName,
-        buttons: [
-          starred.has(modelKey(model))
-            ? { id: 'favorite', icon: 'star-full', tooltip: 'Remove favorite' }
-            : { id: 'favorite', icon: 'star-empty', tooltip: 'Add favorite' },
-        ],
-      });
+      const entry = (model: Catalog['models'][number], kind: PickerSection['kind']): PickItem => {
+        const key = modelKey(model);
+        const marks = [
+          current && modelKey(current) === key ? '$(check) ' : '',
+          starred.has(key) ? '$(star-full) ' : kind === 'recent' ? '$(history) ' : '',
+        ].join('');
+        return {
+          id: key,
+          label: `${marks}${plain(model.name)}`,
+          description: plain(model.modelID === model.id ? key : `${key} -> ${model.modelID}`),
+          detail: plain(model.variants.length ? `${model.providerName} · Reasoning: ${model.variants.join(', ')}` : model.providerName),
+          buttons: [
+            starred.has(key)
+              ? { id: 'favorite', icon: 'star-full', tooltip: 'Remove favorite' }
+              : { id: 'favorite', icon: 'star-empty', tooltip: 'Add favorite' },
+          ],
+        };
+      };
+      // Models come first, so that Enter picks one; the filter and the automatic choice are title buttons.
       const result: PickItem[] = [];
-      if (this.pickedModel) result.push({ id: 'auto', label: '$(discard) Use the automatic choice' });
-      const top = catalog.models.filter((model) => starred.has(modelKey(model)));
-      if (top.length) {
-        result.push({ id: 'sep:favorites', label: 'Favorites', separator: true });
-        result.push(...top.map(entry));
+      for (const section of pickerSections(catalog, favorites(), ui.get<string[]>(KEY.recent) ?? [], provider?.id)) {
+        result.push({ id: `sep:${section.kind}:${section.label}`, label: plain(section.label), separator: true });
+        result.push(...section.models.map((model) => entry(model, section.kind)));
       }
-      // Recently picked, newest first; a favorite is not listed twice.
-      const recent = (ui.get<string[]>(KEY.recent) ?? [])
-        .filter((key) => !starred.has(key))
-        .flatMap((key) => catalog.models.filter((model) => modelKey(model) === key));
-      if (recent.length) {
-        result.push({ id: 'sep:recent', label: 'Recent', separator: true });
-        result.push(...recent.map(entry));
+      const agents = provider ? [] : selectableAgents(catalog);
+      if (agents.length) {
+        const agent = this.selection()?.agent?.id;
+        result.push({ id: 'sep:agents', label: 'Agents', separator: true });
+        result.push(
+          ...agents.map((entry) => ({
+            id: `${AGENT_PICK}${entry.id}`,
+            label: `${entry.id === agent ? '$(check) ' : ''}${plain(entry.name)}`,
+            description: plain(entry.model ? modelLabel(catalog, entry.model) : 'no pinned model'),
+            detail: entry.description && plain(entry.description),
+          })),
+        );
       }
-      const listed = new Set(recent.map(modelKey));
-      const providers = new Map<string, Catalog['models']>();
-      for (const model of catalog.models) {
-        if (starred.has(modelKey(model)) || listed.has(modelKey(model))) continue;
-        const group = providers.get(model.providerName) ?? [];
-        group.push(model);
-        providers.set(model.providerName, group);
-      }
-      for (const [name, models] of providers) {
-        result.push({ id: `sep:${name}`, label: name, separator: true });
-        result.push(...models.map(entry));
+      // OpenCode lists only what it can use, so a favorite it has dropped would otherwise just vanish.
+      const missing = provider ? [] : favorites().filter((key) => !catalog.models.some((model) => modelKey(model) === key));
+      if (missing.length) {
+        result.push({ id: 'sep:missing', label: 'Unavailable favorites', separator: true });
+        result.push(
+          ...missing.map((key) => ({
+            id: key,
+            label: `$(circle-slash) ${plain(key)}`,
+            description: 'Not offered by OpenCode now',
+            buttons: [{ id: 'favorite', icon: 'star-full', tooltip: 'Remove favorite' }],
+          })),
+        );
       }
       return result;
     };
-    const chosen = await ui.pick({
-      title: 'Model',
-      placeholder: 'Search models',
-      items,
-      onButton: async (id) => {
-        const starred = new Set(favorites());
-        if (!starred.delete(id)) starred.add(id);
-        ui.set(KEY.favorites, [...starred]);
-      },
-    });
+    let chosen: string | undefined;
+    for (;;) {
+      chosen = await ui.pick({
+        title: provider ? `Model · ${provider.name}` : 'Agent and model',
+        placeholder: 'Search models',
+        items,
+        buttons: [
+          { id: 'provider', icon: 'filter', tooltip: `Filter by provider (${provider?.name ?? 'all'})` },
+          ...(selectableAgents(catalog).length ? [{ id: 'agent', icon: 'hubot', tooltip: 'Choose agent' }] : []),
+          ...(this.pickedModel ? [{ id: 'auto', icon: 'discard', tooltip: 'Use the automatic model choice' }] : []),
+        ],
+        onButton: async (id) => {
+          const starred = new Set(favorites());
+          if (!starred.delete(id)) starred.add(id);
+          ui.set(KEY.favorites, [...starred]);
+        },
+      });
+      if (chosen !== 'provider') break;
+      const counts = new Map<string, { name: string; count: number }>();
+      for (const model of catalog.models) {
+        const known = counts.get(model.providerID) ?? { name: model.providerName, count: 0 };
+        counts.set(model.providerID, { name: known.name, count: known.count + 1 });
+      }
+      const picked = await ui.pick({
+        title: 'Filter models by provider',
+        items: () => [
+          { id: 'all', label: 'All providers' },
+          ...[...counts].map(([id, entry]) => ({ id: `provider:${id}`, label: plain(entry.name), description: `${entry.count} model${entry.count > 1 ? 's' : ''}` })),
+        ],
+      });
+      // Dismissed: the list comes back as it was.
+      if (picked) {
+        const id = picked.slice('provider:'.length);
+        const found = picked === 'all' ? undefined : counts.get(id);
+        provider = found && { id, name: found.name };
+      }
+    }
     if (!chosen) return;
-    this.changedElsewhere = undefined;
+    if (chosen === 'agent') return this.pickAgent();
+    if (chosen.startsWith(AGENT_PICK)) return this.useAgent(chosen.slice(AGENT_PICK.length));
     if (chosen === 'auto') {
+      this.changedElsewhere = undefined;
       this.pickedModel = undefined;
     } else {
       const model = catalog.models.find((candidate) => modelKey(candidate) === chosen);
-      if (!model) return;
+      if (!model) return this.error(`${chosen} is not offered by OpenCode now, so it was not picked.`);
+      this.changedElsewhere = undefined;
       const variant = ui.get<Record<string, string>>(KEY.variants)?.[chosen];
       this.pickedModel = cleanRef(catalog, { providerID: model.providerID, id: model.id, variant });
       ui.set(KEY.lastModel, this.pickedModel);
@@ -650,7 +716,7 @@ export class Chat {
       items: () =>
         ['default', ...variants.filter((variant) => variant !== 'default')].map((variant) => ({
           id: variant,
-          label: variant,
+          label: plain(variant),
           description: variant === (ref.variant ?? 'default') ? '(current)' : undefined,
         })),
     });
@@ -849,6 +915,8 @@ export class Chat {
         this.generation++;
         this.hub.parents.set(session.id, undefined);
         this.onTitle(session.title);
+        this.onCreated?.(session.id);
+        this.onCreated = undefined;
       }
       // OpenCode cannot change the model and send in one step, so a turn another client starts in
       // between cannot be ruled out. Nothing more is changed or sent once one is seen.
@@ -1227,11 +1295,26 @@ export class Chat {
         this.busy = false;
         this.running = undefined;
         this.submitted = undefined;
+        this.compacting = false;
         this.flush();
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
         void this.open(session.id);
         break;
+      case 'session.compaction.started':
+        this.compacting = true;
+        break;
+      case 'session.compaction.delta':
+        // Opening or reloading a chat cleared the indicator; a run still going brings it back.
+        // Deltas are frequent, so only the one that changes it posts the state.
+        if (this.compacting) return;
+        this.compacting = true;
+        break;
+      case 'session.compaction.failed':
+        this.compacting = false;
+        this.fail('Could not compact the chat', data.error?.message ?? 'compaction failed');
+        break;
       case 'session.compaction.ended':
+        this.compacting = false;
         // Compacting outside a turn ends no run, so the reading is refreshed here.
         if (!this.busy) void this.open(session.id);
         break;
@@ -1410,7 +1493,6 @@ export class Chat {
         if (!client || !session || this.busy || this.blocked()) return;
         try {
           await client.session.compact({ sessionID: session.id }, within());
-          this.hub.ui.notify('Compacting the conversation. The context reading updates when it finishes.');
         } catch (error) {
           this.fail('Could not compact the chat', error);
         }

@@ -21,6 +21,9 @@ export const PREFS = {
   density: ['comfortable', 'compact'],
   codeWrapDefault: ['auto', 'off', 'on'],
   followUpDelivery: ['steer', 'queue'],
+  editorPlacement: ['beside', 'active'],
+  /** A boolean setting, shown as a choice. */
+  notifications: ['on', 'off'],
 } as const;
 export type PrefKey = keyof typeof PREFS;
 
@@ -69,6 +72,7 @@ export interface NamedRow {
 }
 
 export interface AgentRow extends NamedRow {
+  id: string;
   mode: string;
   /** The model the agent pins, as `provider/model`. */
   model?: string;
@@ -144,6 +148,8 @@ export type SettingsRequest =
   | { type: 'setPref'; key: PrefKey; value: string }
   | { type: 'signIn'; id: string }
   | { type: 'favorite'; key: string }
+  /** Pick the model an agent pins, in OpenCode's own configuration. */
+  | { type: 'agentModel'; id: string }
   | { type: 'revoke'; id: string }
   | { type: 'mcp'; name: string; connect: boolean }
   | { type: 'openConfig'; index: number };
@@ -166,6 +172,7 @@ export function parseSettingsRequest(raw: unknown): SettingsRequest | undefined 
     }
     case 'signIn':
     case 'revoke':
+    case 'agentModel':
       return isID(id) ? { type, id } : undefined;
     case 'favorite':
       return isID(key) ? { type, key } : undefined;

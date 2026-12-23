@@ -13,7 +13,7 @@ export interface ChangedFile {
 }
 
 export interface Insights {
-  context?: { measured: number; limit: number; trigger?: number; model?: { providerID: string; id: string }; cost?: number };
+  context?: { measured: number; limit: number; trigger?: number; model?: { providerID: string; id: string }; cost?: number; compacted?: boolean };
   files: ChangedFile[];
 }
 
@@ -22,7 +22,8 @@ export async function readInsights(client: Client, sessionID: string, cost: unkn
   const context = async () => {
     const usage: any = await (client as any).experimental.session.contextUsage({ sessionID }, within());
     const window = usage?.window;
-    if (!(window?.measured > 0 && window?.limit > 0)) return undefined;
+    if (!(window?.limit > 0)) return undefined;
+    if (!(window.measured > 0)) return usage.compacted ? { measured: 0, limit: Number(window.limit), compacted: true } : undefined;
     return {
       measured: Number(window.measured),
       limit: Number(window.limit),

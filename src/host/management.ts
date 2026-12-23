@@ -19,6 +19,7 @@ import { PROMPT_TIMEOUT_MS, within } from './deadline';
 import { Hub, KEY } from './hub';
 import { isInside } from './paths';
 import type { Ui } from './ui';
+import { plain } from './ui';
 
 /** What is needed from the hub. */
 export type ManagementHost = Pick<
@@ -32,7 +33,7 @@ export type ManagementHost = Pick<
   | 'savedPermissions'
   | 'removeSavedPermission'
   | 'onDidChangeSessions'
-> & { ui: Pick<Ui, 'confirm' | 'get' | 'set' | 'log'> };
+> & { ui: Pick<Ui, 'confirm' | 'get' | 'set' | 'log' | 'pick'> };
 
 export class Disconnected extends Error {
   constructor() {
@@ -42,6 +43,8 @@ export class Disconnected extends Error {
 
 const short = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
 const unique = (values: string[]): string[] => [...new Set(values)];
+/** A name on one line, so it cannot lay out a confirmation or a row. */
+const oneLine = (value: unknown): string => short(value).replace(/\s+/g, ' ').trim();
 const byName = <T extends { name: string }>(a: T, b: T): number => a.name.localeCompare(b.name);
 
 export class Management {
@@ -185,7 +188,8 @@ export class Management {
       agents: agents.data
         .filter((agent) => !agent.hidden)
         .map((agent) => ({
-          name: agent.name || agent.id,
+          id: agent.id,
+          name: oneLine(agent.name || agent.id),
           description: short(agent.description),
           mode: agent.mode,
           model: agent.model
@@ -195,6 +199,35 @@ export class Management {
       commands: commands.data.map(named).sort(byName),
       skills: skills.data.map(named).sort(byName),
     };
+  }
+
+  /**
+   * Pins a model on an agent, or removes the pin. OpenCode writes its **global** configuration file and
+   * reloads; the model is chosen and confirmed here, never taken from the page.
+   */
+  async setAgentModel(id: string): Promise<boolean> {
+    const listed = await this.client().agent.list(this.host.location(), within());
+    const agent = listed.data.find((entry) => entry.id === id && !entry.hidden);
+    if (!agent) throw new Error('OpenCode no longer lists that agent.');
+    const name = oneLine(agent.name || agent.id).slice(0, 100);
+    const shownID = oneLine(agent.id).slice(0, 100);
+    const rows = (await this.models()).filter((row) => row.available);
+    const chosen = await this.host.ui.pick({
+      title: `Model for agent ${name} (${shownID})`,
+      placeholder: 'Search models',
+      items: () => [
+        { id: 'inherit', label: 'No pinned model (inherit)' },
+        ...rows.map((row) => ({ id: row.key, label: `${row.favorite ? '$(star-full) ' : ''}${plain(row.name)}`, description: plain(row.key) })),
+      ],
+    });
+    const model = chosen === 'inherit' ? null : rows.find((row) => row.key === chosen)?.key;
+    if (model === undefined) return false;
+    const agentText = `agent "${name}" (id: ${shownID})`;
+    const change = model === null ? `remove the model pinned on ${agentText} in` : `pin ${model} on ${agentText} in`;
+    const question = `Ask OpenCode to ${change} its global configuration file?\n\nThe global file applies to all projects and every OpenCode client. It is written there even if this agent is defined only by this project. A project configuration that pins this agent still takes precedence.`;
+    if (!(await this.host.ui.confirm(question, 'Write'))) return false;
+    await this.client().experimental.config.update({ agents: { [agent.id]: { model } } }, within(PROMPT_TIMEOUT_MS));
+    return true;
   }
 
   // --- saved permissions --------------------------------------------------------------

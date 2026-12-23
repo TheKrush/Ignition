@@ -147,6 +147,32 @@ export function forget(org: Organization, sessionID: string): Organization {
 }
 
 /**
+ * Chats that a bulk archive may offer: untouched since `before` and not pinned, filed, running,
+ * waiting or already archived.
+ */
+export function archivable<T extends ChatRow & { busy?: boolean }>(org: Organization, rows: T[], before: number): T[] {
+  return rows.filter(
+    (row) =>
+      row.updated < before && !row.archived && !row.busy && !row.waiting && !org.pinned.includes(row.id) && assigned(org, row.id) === undefined,
+  );
+}
+
+/** What a bulk archive or its undo did, including why any chat was left as it was. */
+export function archiveReport(
+  verb: 'Archived' | 'Restored',
+  total: number,
+  result: { done: string[]; failed: string[]; skipped: string[]; stopped?: 'cancelled' | 'disconnected' },
+): string {
+  return [
+    `${verb} ${result.done.length} of ${total} chats.`,
+    ...(result.skipped.length ? [`${result.skipped.length} left alone: in use or changed since the preview.`] : []),
+    ...(result.failed.length ? [`${result.failed.length} failed; see Ignition: Show Log.`] : []),
+    ...(result.stopped === 'disconnected' ? ['Stopped because OpenCode is disconnected.'] : []),
+    ...(result.stopped === 'cancelled' ? ['Stopped because you cancelled.'] : []),
+  ].join(' ');
+}
+
+/**
  * The chat list in display order, newest first within each group. A chat has one place, except that a
  * waiting one is also listed under Needs Attention. With nothing to show and no folders, there are no groups.
  */
@@ -165,14 +191,17 @@ export function groupChats<T extends ChatRow>(org: Organization, rows: T[]): Gro
     else (inFolder.get(assigned(org, row.id) ?? '') ?? ungrouped).push(row);
   }
 
-  const folders = org.folders.length > 0;
+  // With any chat or folder, the three fixed groups are always there, so they can be found and dropped on.
+  const any = rows.length > 0 || org.folders.length > 0;
   const groups: Group<T>[] = [];
   const add = (kind: Group<T>['kind'], id: string, name: string, list: T[]) => groups.push({ kind, id, name, rows: list });
 
   if (attention.length) add('attention', 'attention', 'Needs Attention', attention);
-  if (pinned.length || folders) add('pinned', 'pinned', 'Pinned', pinned);
+  if (any) add('pinned', 'pinned', 'Pinned', pinned);
   for (const folder of org.folders) add('folder', folder.id, folder.name, inFolder.get(folder.id) ?? []);
-  if (ungrouped.length || pinned.length || folders) add('ungrouped', 'ungrouped', 'Ungrouped', ungrouped);
-  if (archived.length) add('archived', 'archived', 'Archived', archived);
+  if (any) {
+    add('ungrouped', 'ungrouped', 'Ungrouped', ungrouped);
+    add('archived', 'archived', 'Archived', archived);
+  }
   return groups;
 }

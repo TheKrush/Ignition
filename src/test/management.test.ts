@@ -10,7 +10,7 @@ import type { Ui } from '../host/ui';
 
 const SECRET = 'do-not-forward';
 
-function setup(options: { confirm?: boolean; active?: Record<string, unknown>; directory?: string } = {}) {
+function setup(options: { confirm?: boolean; active?: Record<string, unknown>; directory?: string; pick?: string } = {}) {
   const calls: [string, unknown][] = [];
   const questions: string[] = [];
   const store = new Map<string, unknown>();
@@ -76,6 +76,7 @@ function setup(options: { confirm?: boolean; active?: Record<string, unknown>; d
       ),
     },
     experimental: {
+      config: { update: called('config.update', undefined) },
       mcp: { connect: called('mcp.connect', undefined), disconnect: called('mcp.disconnect', undefined) },
     },
     config: {
@@ -101,6 +102,7 @@ function setup(options: { confirm?: boolean; active?: Record<string, unknown>; d
     session: { active: called('session.active', options.active ?? {}) },
   };
   const ui = {
+    pick: async (request: { items: () => unknown }) => (await request.items(), options.pick),
     confirm: async (message: string) => {
       questions.push(message);
       return options.confirm ?? true;
@@ -277,4 +279,35 @@ test('a chat mentions only an OpenCode newer than what was tested, or one it can
   assert.equal(versionNote('2.6.9')?.tone, 'info');
   assert.equal(versionNote('2.7.0')?.tone, 'warning');
   assert.match(versionNote('3.0.0')!.text, /not supported/);
+});
+
+test('an agent model is written only after a confirmed pick of a listed model', async () => {
+  const agreed = setup({ pick: 'acme/alias' });
+  assert.equal(await agreed.management.setAgentModel('build'), true);
+  assert.deepEqual(agreed.made('config.update'), [{ agents: { build: { model: 'acme/alias' } } }]);
+  assert.match(agreed.questions.join(' '), /global/);
+
+  const inherit = setup({ pick: 'inherit' });
+  await inherit.management.setAgentModel('build');
+  assert.deepEqual(inherit.made('config.update'), [{ agents: { build: { model: null } } }]);
+
+  for (const options of [{ pick: 'acme/alias', confirm: false }, { pick: 'made/up' }, {}]) {
+    const refused = setup(options);
+    assert.equal(await refused.management.setAgentModel('build'), false);
+    assert.equal(refused.made('config.update').length, 0);
+  }
+  await assert.rejects(setup({ pick: 'inherit' }).management.setAgentModel('title'), /no longer lists/);
+});
+
+test('the agent model picker marks favorites, and the confirmation names the agent id and its reach', async () => {
+  const asked = setup({ pick: 'acme/alias' });
+  asked.store.set('favorites', ['acme/alias']);
+  let rows: { label: string }[] = [];
+  asked.hub.ui.pick = async (request) => {
+    rows = await request.items();
+    return 'acme/alias';
+  };
+  await asked.management.setAgentModel('build');
+  assert.match(rows[1].label, /star-full/);
+  assert.match(asked.questions.join(' '), /\(id: build\).*all projects.*defined only by this project/s);
 });

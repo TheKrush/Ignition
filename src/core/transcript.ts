@@ -48,6 +48,9 @@ export interface AssistantItem {
   parts: Part[];
   error?: string;
   done: boolean;
+  /** When OpenCode says the step started and finished, once it has stored both. */
+  startedAt?: number;
+  endedAt?: number;
 }
 
 export interface NoticeItem {
@@ -127,6 +130,8 @@ export function fromMessage(message: Data): Item | undefined {
         parts,
         error: shownError(message.error?.message),
         done: message.time?.completed !== undefined,
+        ...(typeof message.time?.created === 'number' ? { startedAt: message.time.created } : {}),
+        ...(typeof message.time?.completed === 'number' ? { endedAt: message.time.completed } : {}),
       };
     }
     case 'idle':
@@ -148,6 +153,66 @@ export function fromMessage(message: Data): Item | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * How long a whole response took, from its first step starting to its last one finishing, so it
+ * includes tools and time spent waiting for an answer. Undefined unless OpenCode recorded every step.
+ */
+export function responseDuration(steps: readonly Item[]): number | undefined {
+  const times = steps.flatMap((item) => (item.kind === 'assistant' ? [item] : []));
+  if (!times.length || times.some((item) => item.startedAt === undefined || item.endedAt === undefined)) return undefined;
+  const ms = times[times.length - 1].endedAt! - times[0].startedAt!;
+  return ms >= 0 ? ms : undefined;
+}
+
+export type Block =
+  | { kind: 'text'; key: string; part: TextPart; final: boolean }
+  /** Thinking and tool calls between two pieces of reply text, across steps. */
+  | { kind: 'activity'; key: string; parts: (TextPart | ToolPart)[]; live: boolean; failed: number }
+  | { kind: 'error'; key: string; text: string };
+
+/** `running`: the chat is busy and this is its latest reply, so more may follow between steps. */
+export function responseBlocks(steps: readonly AssistantItem[], running = false): Block[] {
+  const blocks: Block[] = [];
+  for (const step of steps) {
+    for (const part of step.parts) {
+      const key = `${step.id}:${part.key}`;
+      if (part.type !== 'tool' && !part.text) continue;
+      if (part.type === 'text') {
+        blocks.push({ kind: 'text', key, part, final: step.done });
+        continue;
+      }
+      let last = blocks[blocks.length - 1];
+      if (last?.kind !== 'activity') {
+        last = { kind: 'activity', key, parts: [], live: false, failed: 0 };
+        blocks.push(last);
+      }
+      // Part keys restart with each step, and a group can span several.
+      last.parts.push({ ...part, key });
+      if (part.type === 'tool') {
+        if (part.status === 'error') last.failed++;
+        if (part.status === 'running' || part.status === 'pending') last.live = true;
+      }
+    }
+    if (step.error) blocks.push({ kind: 'error', key: `${step.id}:error`, text: step.error });
+  }
+  // What the latest unfinished step is doing is still going on.
+  const tail = blocks[blocks.length - 1];
+  if (tail?.kind === 'activity' && (running || !steps[steps.length - 1].done)) tail.live = true;
+  return blocks;
+}
+
+/** One line for a group of thinking and tool calls, such as "Thought for 2.4s · read ×2 · bash". */
+export function activitySummary(parts: readonly (TextPart | ToolPart)[], duration: (ms: number) => string): string {
+  const thoughts = parts.filter((part) => part.type !== 'tool') as TextPart[];
+  const tools = new Map<string, number>();
+  for (const part of parts) if (part.type === 'tool') tools.set(part.name, (tools.get(part.name) ?? 0) + 1);
+  const ms = thoughts.reduce((total, part) => total + (part.ms ?? 0), 0);
+  return [
+    ...(thoughts.length ? [thoughts.every((part) => part.ms !== undefined) ? `Thought for ${duration(ms)}` : 'Thinking'] : []),
+    ...[...tools].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)),
+  ].join(' · ');
 }
 
 export class Transcript {

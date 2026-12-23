@@ -245,6 +245,28 @@
         "title": "Open Settings",
         "category": "Ignition",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "ignition.newChatInFolder",
+        "title": "New Chat in Folder",
+        "category": "Ignition",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ignition.archiveOlderChats",
+        "title": "Archive Older Chats...",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.loadAllChats",
+        "title": "Load All Chats",
+        "category": "Ignition"
+      },
+      {
+        "command": "ignition.switchSidebarChat",
+        "title": "Switch Side Bar Chat...",
+        "category": "Ignition",
+        "icon": "$(comment-discussion)"
       }
     ],
     "menus": {
@@ -308,6 +330,21 @@
           "command": "ignition.openSettings",
           "when": "view == ignition.sessions",
           "group": "navigation@5"
+        },
+        {
+          "command": "ignition.archiveOlderChats",
+          "when": "view == ignition.sessions",
+          "group": "history@1"
+        },
+        {
+          "command": "ignition.loadAllChats",
+          "when": "view == ignition.sessions",
+          "group": "history@2"
+        },
+        {
+          "command": "ignition.switchSidebarChat",
+          "when": "view == ignition.chatView",
+          "group": "navigation@0"
         }
       ],
       "editor/context": [
@@ -409,6 +446,11 @@
           "command": "ignition.openInSidebar",
           "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat/",
           "group": "0_open@1"
+        },
+        {
+          "command": "ignition.newChatInFolder",
+          "when": "view == ignition.sessions && viewItem == ignition.folder",
+          "group": "inline@1"
         }
       ],
       "editor/title": [
@@ -479,6 +521,10 @@
         {
           "command": "ignition.newSidebarChat",
           "when": "false"
+        },
+        {
+          "command": "ignition.newChatInFolder",
+          "when": "false"
         }
       ]
     },
@@ -542,11 +588,24 @@
             "queue"
           ],
           "enumDescriptions": [
-            "Join the running response at its next step",
+            "Read before the response's next model call; text already being written finishes first",
             "Wait until the running response finishes"
           ],
           "default": "steer",
           "description": "How a message sent while a response is running is delivered. Alt+Enter uses the other way."
+        },
+        "ignition.editorPlacement": {
+          "type": "string",
+          "enum": [
+            "beside",
+            "active"
+          ],
+          "enumDescriptions": [
+            "Open the first chat tab beside the file you are editing",
+            "Open the first chat tab in the current editor group"
+          ],
+          "default": "beside",
+          "markdownDescription": "Where the first chat tab opens. Later ones join it."
         }
       }
     },

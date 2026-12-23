@@ -170,29 +170,33 @@ a:focus-visible {
 }
 
 .user {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
   margin: var(--gap) 0;
+}
+
+.bubble {
+  min-width: 0;
+  max-width: var(--prose);
   padding: var(--card-pad);
-  border-radius: 7px;
+  border-radius: 10px;
   background: var(--vscode-editorWidget-background, var(--vscode-input-background));
   border: 1px solid var(--vscode-contrastBorder, transparent);
-  border-left: 2.5px solid var(--accent);
 }
 
-.user-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.85em;
+button.icon {
+  display: inline-flex;
+  padding: 3px;
+  border: none;
+  background: none;
   color: var(--muted);
+  cursor: pointer;
 }
 
-.user-copy {
-  opacity: 0;
-}
-
-/* Hidden by opacity, so the button stays reachable by keyboard. */
-.user:hover .user-copy,
-.user:focus-within .user-copy {
-  opacity: 1;
+button.icon:hover,
+button.icon:focus-visible {
+  color: var(--vscode-foreground);
 }
 
 .user-text {
@@ -332,14 +336,48 @@ a:focus-visible {
 
 details.tool,
 details.reasoning {
-  margin: 4px 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px 8px;
+  margin: 2px 0;
 }
 
 details.reasoning {
   color: var(--muted);
+}
+
+details.activity {
+  margin: 6px 0;
+}
+
+.activity > summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.activity > summary .summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity > summary .failed {
+  white-space: nowrap;
+  color: var(--vscode-errorForeground);
+}
+
+.activity.completed > summary .status {
+  color: var(--vscode-charts-green);
+}
+
+.activity.error > summary .status {
+  color: var(--vscode-errorForeground);
+}
+
+.activity .steps {
+  margin-left: 6px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
 }
 
 summary {
@@ -389,6 +427,10 @@ summary {
 
 .meter {
   display: inline-flex;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
   gap: 4px;
   align-items: center;
   padding: 0 6px;
@@ -408,14 +450,14 @@ summary {
   accent-color: var(--vscode-errorForeground);
 }
 
-/* Placed against the window, so a narrow tab never clips it. */
+/* Opens above the message box, across its width, so a narrow tab never clips it. */
 .popover {
-  position: fixed;
-  top: 38px;
+  position: absolute;
+  bottom: calc(100% - 4px);
   right: 8px;
   z-index: 2;
   width: min(320px, calc(100vw - 16px));
-  max-height: min(70vh, 420px);
+  max-height: min(50vh, 420px);
   overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--vscode-editorWidget-border, var(--border));
@@ -435,12 +477,10 @@ summary {
 .footer {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  justify-content: space-between;
+  gap: 4px 10px;
+  align-items: center;
   font-size: 0.9em;
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+  margin-top: 4px;
 }
 
 .pending {
@@ -595,6 +635,7 @@ fieldset.field {
 }
 
 .composer {
+  position: relative;
   width: 100%;
   max-width: var(--column);
   margin: 0 auto;
@@ -705,8 +746,9 @@ textarea::placeholder {
   overflow-wrap: anywhere;
 }
 
-.footer span {
+.footer .ran {
   margin-left: auto;
+  overflow-wrap: anywhere;
 }
 
 /* Takes no height, so the pill floats just above the bottom of the transcript. */
@@ -734,10 +776,6 @@ textarea::placeholder {
     padding-left: 8px;
     padding-right: 8px;
   }
-
-  .user-copy {
-    opacity: 1;
-  }
 }
 
 .jump button {
@@ -747,4 +785,22 @@ textarea::placeholder {
   white-space: nowrap;
   /* It lies over the transcript, so it cannot be see-through in any theme. */
   background: var(--vscode-editor-background, Canvas);
+}
+
+/* High-contrast themes outline what other themes separate by shade. */
+.vscode-high-contrast .popover,
+.vscode-high-contrast .bubble,
+.vscode-high-contrast .slash,
+.vscode-high-contrast-light .popover,
+.vscode-high-contrast-light .bubble,
+.vscode-high-contrast-light .slash {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+.empty .row {
+  justify-content: center;
+}
+
+.chip.model b {
+  margin-right: 4px;
 }

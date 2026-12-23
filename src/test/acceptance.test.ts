@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { redactSecrets, safeErrorText } from '../core/errors';
 import { answerError } from '../core/form';
 import { fromMessage } from '../core/transcript';
+import { archiveReport } from '../core/organize';
+import type { PickItem, PickRequest } from '../host/ui';
 import { fakeClient, readyHub } from './fakes';
 
 const QWEN = { providerID: 'lmstudio', id: 'qwen' };
@@ -681,5 +683,135 @@ test('a response that nothing has reported since does not stop a resend', async 
   await chat.checkSubmission();
   await chat.resendSubmission();
   assert.equal(named(calls, 'session.prompt').length, 1);
+  hub.dispose();
+});
+
+test('a model picked through the provider filter is exactly the one submitted', async () => {
+  const { hub, chat, calls } = await readyHub({}, ['provider', 'provider:opencode', 'opencode/mimo']);
+  await chat.pickModel();
+  await chat.send('hello');
+  assert.deepEqual(named(calls, 'session.create')[0].model, { providerID: 'opencode', id: 'mimo' });
+  assert.equal(chat.state().selection.source, 'running');
+  hub.dispose();
+});
+
+test('compaction is shown inline while it runs, and only a failure is reported', async () => {
+  const { hub, chat, posted } = await readyHub();
+  await chat.open('ses_1');
+  chat.onEvent('session.compaction.started', { sessionID: 'ses_1' });
+  assert.equal(chat.state().compacting, true);
+  chat.onEvent('session.compaction.ended', { sessionID: 'ses_1' });
+  assert.equal(chat.state().compacting, false);
+  assert.equal(errors(posted).length, 0);
+  chat.onEvent('session.compaction.started', { sessionID: 'ses_1' });
+  chat.onEvent('session.compaction.failed', { sessionID: 'ses_1', error: { message: 'no room' } });
+  assert.equal(chat.state().compacting, false);
+  assert.match(errors(posted).join(' '), /no room/);
+  hub.dispose();
+});
+
+test('a bulk archive says which chats did not go through, and can be cancelled', async () => {
+  const { hub, client } = await readyHub();
+  client.session.update = async ({ sessionID }: any) => {
+    if (sessionID === 'ses_2') throw new Error('no');
+  };
+  assert.deepEqual(await hub.archiveMany(['ses_1', 'ses_2', 'ses_3'], true), { done: ['ses_1', 'ses_3'], failed: ['ses_2'], skipped: [] });
+  assert.deepEqual(await hub.archiveMany(['ses_1', 'ses_3'], true, (count) => count < 1), { done: ['ses_1'], failed: [], skipped: [], stopped: 'cancelled' });
+  hub.dispose();
+});
+
+test('an agent chosen from the combined picker is the one the message runs on', async () => {
+  const { hub, chat, calls } = await readyHub({}, ['\u0000agent:build']);
+  hub.catalog!.agents.push({ id: 'build', name: 'build', mode: 'primary', hidden: false });
+  await chat.pickModel();
+  await chat.send('hello');
+  assert.equal(named(calls, 'session.create')[0].agent, 'build');
+  hub.dispose();
+});
+
+test('the creation of a chat is reported once, and not for a tab that started over', async () => {
+  const { hub, chat } = await readyHub();
+  const made: string[] = [];
+  chat.onCreated = (id) => made.push(id);
+  chat.reset();
+  await chat.send('hello');
+  assert.equal(made.length, 0);
+  const second = hub.createChat(() => {});
+  second.onCreated = (id) => made.push(id);
+  await second.send('hello');
+  assert.deepEqual(made, ['ses_1']);
+  hub.dispose();
+});
+
+test('a compacted context reaches the view as compacted, not as empty', async () => {
+  const { hub, chat, client } = await readyHub();
+  client.experimental = { session: { contextUsage: async () => ({ compacted: true, window: { measured: 0, limit: 32000 } }) } };
+  await chat.open('ses_1');
+  await settle();
+  assert.equal(chat.state().context?.compacted, true);
+  hub.dispose();
+});
+
+test('reading the chat again clears a compaction whose end was missed', async () => {
+  const { hub, chat } = await readyHub();
+  await chat.open('ses_1');
+  chat.onEvent('session.compaction.started', { sessionID: 'ses_1' });
+  await chat.open('ses_1');
+  assert.equal(chat.state().compacting, false);
+  hub.dispose();
+});
+
+test('compaction progress brings the indicator back once and posts no state after that', async () => {
+  const { hub, chat, posted } = await readyHub();
+  await chat.open('ses_1');
+  const before = posted.length;
+  chat.onEvent('session.compaction.delta', { sessionID: 'ses_1' });
+  assert.equal(chat.state().compacting, true);
+  const afterFirst = posted.length;
+  assert.ok(afterFirst > before);
+  chat.onEvent('session.compaction.delta', { sessionID: 'ses_1' });
+  assert.equal(posted.length, afterFirst);
+  hub.dispose();
+});
+
+test('a bulk archive leaves chats in use alone and says when it stopped for a lost connection', async () => {
+  const { hub, client } = await readyHub();
+  hub.parents.set('child', 'ses_2');
+  hub.active.add('child');
+  client.session.update = async () => {};
+  assert.deepEqual(await hub.archiveMany(['ses_1', 'ses_2'], true), { done: ['ses_1'], failed: [], skipped: ['ses_2'] });
+  hub.onStatus('error', 'gone');
+  const undone = await hub.archiveMany(['ses_1'], false);
+  assert.deepEqual(undone, { done: [], failed: [], skipped: [], stopped: 'disconnected' });
+  assert.match(archiveReport('Restored', 1, undone), /0 of 1 chats\. Stopped because OpenCode is disconnected/);
+  hub.dispose();
+});
+
+const listedSession = (id: string) => ({ id, title: id, time: { updated: 1 }, location: { directory: '/work' } });
+
+test('a chat whose background subagent is running is not offered as idle', async () => {
+  const { hub, client } = await readyHub();
+  client.session.list = async () => ({ data: [listedSession('ses_1')], cursor: {} });
+  client.session.active = async () => ({ ses_child: {} });
+  client.session.get = async ({ sessionID }: any) => ({ parentID: sessionID === 'ses_child' ? 'ses_1' : undefined });
+  assert.equal((await hub.allSessions())[0].busy, true);
+  hub.dispose();
+});
+
+test('the picker lists models first, keeps a lone agent, and says why a dropped favorite cannot be picked', async () => {
+  const { hub, chat, ui, posted } = await readyHub();
+  ui.set('favorites', ['gone/model']);
+  let seen: PickRequest | undefined;
+  let listed: PickItem[] = [];
+  ui.pick = async (request) => {
+    seen = request;
+    listed = await request.items();
+    return 'gone/model';
+  };
+  await chat.pickModel();
+  assert.ok(listed.find((item) => !item.separator)?.id.includes('/'));
+  assert.ok(listed.some((item) => item.id === '\u0000agent:plan'));
+  assert.deepEqual(seen?.buttons?.map((button) => button.id), ['provider', 'agent']);
+  assert.match(errors(posted).join(' '), /gone\/model is not offered/);
   hub.dispose();
 });

@@ -4,7 +4,8 @@ import { hasReplyText, presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
-import { Message } from './messages';
+import { Message, Response } from './messages';
+import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
 import { post, vscode } from './vscode';
 
@@ -115,6 +116,13 @@ function Context({ state }: { state: ViewState }) {
   }, [open]);
   const usage = state.context;
   if (!usage) return null;
+  if (usage.compacted) {
+    return (
+      <span class="meter" title="Compacted. The context is measured again after your next message.">
+        Compacted
+      </span>
+    );
+  }
   const share = Math.min(100, Math.round((usage.measured / usage.limit) * 100));
   const level = share >= 90 ? 'full' : share >= 75 ? 'near' : '';
   return (
@@ -150,7 +158,6 @@ function Header({ state }: { state: ViewState }) {
   return (
     <header>
       <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
-      <Context state={state} />
       {!!state.changedFiles && (
         <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
           ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
@@ -222,6 +229,9 @@ function Composer({
 
   const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
   const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
+  // OpenCode never cuts off a model call: a steer is read before the next one.
+  const meaning = (delivery: Delivery) =>
+    delivery === 'steer' ? 'Read at the next step. Text being written finishes first.' : 'Sent after the response finishes.';
   const sendable = ready && !state.blocked && !!(text.trim() || attachments.length);
   const send = (delivery = followUp) => {
     if (!ready || state.blocked || (!text.trim() && !attachments.length)) return;
@@ -286,7 +296,7 @@ function Composer({
           !busy
             ? 'Ask OpenCode... (@ adds a file)'
             : followUp === 'steer'
-              ? 'Steer the running response... (Alt+Enter to queue)'
+              ? 'Add to the response at its next step... (Alt+Enter to queue)'
               : 'Queue a follow-up... (Alt+Enter to steer)'
         }
         onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
@@ -345,15 +355,13 @@ function Composer({
         >
           /
         </button>
-        <button class="chip" disabled={!ready || busy} title="Agent" onClick={() => post({ type: 'pickAgent' })}>
-          {selection.agent ?? 'agent'}
-        </button>
         <button
           class="chip model"
           disabled={!ready || busy}
-          title={selection.modelDetail ?? 'Model'}
+          title={`Agent and model${selection.modelDetail ? `: ${selection.modelDetail}` : ''}`}
           onClick={() => post({ type: 'pickModel' })}
         >
+          <b>{selection.agent ?? 'agent'}</b>
           <span>{selection.model ?? 'no model'}</span>
           {selection.source && <small>{selection.source}</small>}
         </button>
@@ -363,12 +371,18 @@ function Composer({
           </button>
         )}
         <span class="spacer" />
+        {!!state.agentsRunning && (
+          <span class="chip muted" role="status" title="Subagents of this chat that are running">
+            {state.agentsRunning > 1 ? `${state.agentsRunning} agents` : '1 agent'} running
+          </span>
+        )}
+        <Context state={state} />
         {busy && (text.trim() || attachments.length > 0) ? (
           <>
             <button class="chip" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
               ■
             </button>
-            <button disabled={!sendable} title="Alt+Enter" onClick={() => send(other)}>
+            <button disabled={!sendable} title={`${meaning(other)} (Alt+Enter)`} onClick={() => send(other)}>
               {label(other)}
             </button>
           </>
@@ -378,7 +392,7 @@ function Composer({
             Stop
           </button>
         ) : (
-          <button class="primary" disabled={!sendable} onClick={() => send()}>
+          <button class="primary" disabled={!sendable} title={busy ? meaning(followUp) : undefined} onClick={() => send()}>
             {busy ? label(followUp) : 'Send'}
           </button>
         )}
@@ -481,15 +495,21 @@ function Pending({ state, items, error }: { state: ViewState; items: ItemView[];
   const queued = [...state.queued].sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
   return (
     <div class="pending">
-      {state.busy && <Activity state={state} items={items} />}
+      {state.compacting ? (
+        <div class="working">
+          <span role="status">Compacting the conversation...</span>
+        </div>
+      ) : (
+        state.busy && <Activity state={state} items={items} />
+      )}
       <Requests state={state} />
       {queued.length > 0 && (
         <div class="queue" aria-label="Pending messages">
           {queued.map((entry, index) => (
             <div class="queued" key={entry.id}>
-              <span class="tag">
-                {entry.delivery === 'steer' ? 'Steer' : 'Queued'}
-                {queued.length > 1 && (index === 0 ? ' · next' : ` · #${index + 1}`)}
+              <span class="tag" title={entry.delivery === 'steer' ? 'Read at the next step. Text being written finishes first.' : 'Sent after the response finishes.'}>
+                {entry.delivery === 'steer' ? 'Steer · at next step' : 'Queued'}
+                {queued.length > 1 && ` · #${index + 1}`}
               </span>
               <span class="text" title={entry.text}>
                 {entry.text}
@@ -639,17 +659,43 @@ function App() {
             <h2>Ignition</h2>
             <p>Put that fuel to work.</p>
             <p class="muted">Type a message, add context with + or @, or right-click a selection in the editor.</p>
+            {state.selection.model && (
+              <p class="muted">
+                Your message will use {state.selection.agent ?? 'no agent'} with {state.selection.model}.
+              </p>
+            )}
+            <div class="row">
+              <button onClick={() => post({ type: 'attach' })}>Add context</button>
+              <button onClick={() => post({ type: 'pickModel' })}>Choose model</button>
+              <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
+            </div>
           </div>
         )}
-        {shown.map((item, index) => (
-          <Message
-            key={item.id}
-            item={item}
-            footer={copyable(index)}
-            hasText={copyable(index) && hasReplyText(shown, index)}
-            busy={state.busy}
-          />
-        ))}
+        {shown.map((item, index) => {
+          if (item.kind !== 'assistant') return <Message key={item.id} item={item} busy={state.busy} />;
+          // Consecutive steps are drawn as one reply, from the first of them.
+          if (shown[index - 1]?.kind === 'assistant') return null;
+          const steps: (ItemView & { kind: 'assistant' })[] = [];
+          for (let at = index; shown[at]?.kind === 'assistant'; at++) steps.push(shown[at] as ItemView & { kind: 'assistant' });
+          const end = index + steps.length - 1;
+          const footer = copyable(end);
+          let asked = index;
+          while (asked >= 0 && shown[asked].kind !== 'user') asked--;
+          return (
+            <Response
+              key={item.id}
+              steps={steps}
+              footer={footer}
+              hasText={footer && hasReplyText(shown, end)}
+              // Not offered when the start of the response has not been loaded.
+              took={footer && asked >= 0 ? responseDuration(shown.slice(asked + 1, end + 1)) : undefined}
+              busy={state.busy}
+              running={state.busy && end === shown.length - 1}
+              // Only the last turn's changes are known, so only its reply offers them.
+              changes={footer && end === shown.length - 1 ? state.changedFiles : undefined}
+            />
+          );
+        })}
       </div>
       {away && (
         <div class="jump">

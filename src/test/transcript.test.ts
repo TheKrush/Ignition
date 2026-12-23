@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { markdownHtml } from '../webview/markdown';
-import { Transcript } from '../core/transcript';
+import { activitySummary, responseBlocks, responseDuration, Transcript, type AssistantItem } from '../core/transcript';
 
 const model = { providerID: 'p', id: 'm' };
 const step = (id: string) => ({ assistantMessageID: id, agent: 'build', model });
@@ -39,7 +39,10 @@ test('streamed events build the same parts as stored messages', () => {
       ],
     },
   ]);
-  assert.deepEqual(JSON.parse(JSON.stringify(live)), JSON.parse(JSON.stringify(stored.list()[0])));
+  // Times come only from what OpenCode stored.
+  const { startedAt, endedAt, ...kept } = stored.list()[0] as AssistantItem;
+  assert.deepEqual([startedAt, endedAt], [1, 2]);
+  assert.deepEqual(JSON.parse(JSON.stringify(live)), JSON.parse(JSON.stringify(kept)));
 });
 
 test('copying a response joins the text of every step and skips reasoning and tools', () => {
@@ -95,4 +98,43 @@ test('raw HTML from a model stays text, also after an inline code tag', () => {
     const html = markdownHtml(text, { highlight: true });
     assert.doesNotMatch(html, /<(button|div|img)\b/i, html);
   }
+});
+
+const reply = (id: string, parts: AssistantItem['parts'], extra: Partial<AssistantItem> = {}): AssistantItem => ({
+  kind: 'assistant',
+  id,
+  agent: 'build',
+  model,
+  parts,
+  done: true,
+  ...extra,
+});
+
+test('thinking and tool calls across steps collapse into one group between pieces of text', () => {
+  const tool = (key: string, status: 'completed' | 'error') => ({ type: 'tool' as const, key, name: 'read', status, input: {} });
+  const blocks = responseBlocks([
+    reply('a1', [{ type: 'reasoning', key: 'reasoning:0', text: 'hm', ms: 2000 }, tool('tool:1', 'completed')]),
+    reply('a2', [tool('tool:2', 'error')]),
+    reply('a3', [{ type: 'text', key: 'text:0', text: 'done' }]),
+  ]);
+  assert.deepEqual(blocks.map((block) => block.kind), ['activity', 'text']);
+  const [group] = blocks;
+  assert.ok(group.kind === 'activity' && group.failed === 1 && !group.live);
+  assert.equal(activitySummary(group.parts, (ms) => `${ms / 1000}s`), 'Thought for 2s · read ×2');
+});
+
+test('a response duration is given only when every step recorded both times', () => {
+  assert.equal(responseDuration([reply('a', [], { startedAt: 10, endedAt: 20 }), reply('b', [], { startedAt: 25, endedAt: 50 })]), 40);
+  assert.equal(responseDuration([reply('a', [], { startedAt: 10, endedAt: 20 }), reply('b', [], { startedAt: 25 })]), undefined);
+  assert.equal(responseDuration([]), undefined);
+});
+
+test('a group spanning steps keys each part apart, and stays live between steps of a running reply', () => {
+  const thought = { type: 'reasoning' as const, key: 'reasoning:0', text: 'hm' };
+  const steps = [reply('a1', [thought]), reply('a2', [thought])];
+  const [group] = responseBlocks(steps, true);
+  assert.ok(group.kind === 'activity' && group.live);
+  assert.equal(new Set(group.parts.map((part) => part.key)).size, 2);
+  const [ended] = responseBlocks(steps);
+  assert.ok(ended.kind === 'activity' && !ended.live);
 });

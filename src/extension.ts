@@ -152,6 +152,7 @@ function showPicker(request: PickRequest): Promise<string | undefined> {
           label: item.label,
           description: item.description,
           detail: item.detail,
+          alwaysShow: item.alwaysShow,
           kind: item.separator ? vscode.QuickPickItemKind.Separator : vscode.QuickPickItemKind.Default,
           buttons: item.buttons?.map((button) => ({
             iconPath: new vscode.ThemeIcon(button.icon),
@@ -172,6 +173,12 @@ function showPicker(request: PickRequest): Promise<string | undefined> {
         void vscode.window.showErrorMessage(`Ignition: ${errorText(error)}`);
       }
     });
+    picker.buttons = request.buttons?.map((button) => ({
+      iconPath: new vscode.ThemeIcon(button.icon),
+      tooltip: button.tooltip,
+      id: button.id,
+    })) ?? [];
+    picker.onDidTriggerButton((button) => finish((button as vscode.QuickInputButton & { id: string }).id));
     picker.onDidAccept(() => finish(picker.selectedItems[0]?.id));
     picker.onDidHide(() => finish());
     picker.show();
@@ -390,7 +397,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const createPanel = (chat?: Chat): [vscode.WebviewPanel, Chat] => {
     const column =
-      lastPanel?.viewColumn ?? (vscode.window.activeTextEditor ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
+      lastPanel?.viewColumn ??
+      (vscode.window.activeTextEditor && vscode.workspace.getConfiguration('ignition').get('editorPlacement') !== 'active'
+        ? vscode.ViewColumn.Beside
+        : vscode.ViewColumn.Active);
     const panel = vscode.window.createWebviewPanel(PANEL, NEW_TITLE, column, { retainContextWhenHidden: true });
     return [panel, attach(panel, chat)];
   };
@@ -495,8 +505,8 @@ export function activate(context: vscode.ExtensionContext): void {
     dragAndDropController: sidebar,
     showCollapseAll: true,
   });
-  // With several folders open, the list has to say which one it is for.
-  if (several) view.description = folder?.name;
+  // The list is for one folder, so it says which.
+  view.description = folder?.name;
 
   /**
    * The chat a global command means: the focused tab, or the only candidate. With several and
@@ -579,6 +589,21 @@ export function activate(context: vscode.ExtensionContext): void {
     command('moveFolderDown', (node: Node) => sidebar.moveFolder(node, 1)),
     command('searchChats', () => sidebar.search((sessionID) => openChat(sessionID))),
     command('loadOlderChats', () => hub.loadOlderSessions()),
+    command('loadAllChats', () => hub.loadAllSessions()),
+    command('archiveOlderChats', () => sidebar.archiveOlder()),
+    command('newChatInFolder', (node: Node) => {
+      if (node?.type !== 'group' || node.group.kind !== 'folder') return;
+      const [, chat] = createPanel();
+      const folderID = node.group.id;
+      chat.onCreated = (sessionID) => sidebar.file(sessionID, folderID);
+    }),
+    command('switchSidebarChat', () =>
+      sidebar.search(async (sessionID) => {
+        await openChat(sessionID);
+        const entry = [...panels].find(([, chat]) => chat.sessionID === sessionID);
+        if (entry) await moveToSide(entry[0]);
+      }),
+    ),
     vscode.window.registerWebviewViewProvider('ignition.chatView', sideView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),

@@ -1,5 +1,8 @@
 // What the hub and chats need from their surroundings. VS Code implements it in
 // `extension.ts`; tests and the live harness implement it without VS Code.
+/** Text for a QuickPick row, where `$(name)` would otherwise draw an icon. */
+export const plain = (text: string): string => text.replaceAll('$(', '$\u200b(');
+
 export interface PickButton {
   id: string;
   icon: string;
@@ -13,6 +16,8 @@ export interface PickItem {
   detail?: string;
   /** A heading row. */
   separator?: boolean;
+  /** Stays listed whatever is typed in the search box. */
+  alwaysShow?: boolean;
   buttons?: PickButton[];
 }
 
@@ -21,6 +26,8 @@ export interface PickRequest {
   placeholder?: string;
   items: () => PickItem[] | Promise<PickItem[]>;
   onButton?: (itemID: string, buttonID: string) => Promise<void>;
+  /** Buttons in the title bar. Pressing one closes the picker, and its id is the answer. */
+  buttons?: PickButton[];
 }
 
 export interface Attachment {

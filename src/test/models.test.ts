@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cleanRef, formatRef, modelDetail, resolveSelection, sameRef, type Catalog } from '../core/models';
+import { cleanRef, formatRef, modelDetail, modelKey, pickerSections, resolveSelection, sameRef, type Catalog } from '../core/models';
 
 const MIMO = { providerID: 'opencode', id: 'mimo' };
 const QWEN = { providerID: 'lmstudio', id: 'qwen' };
@@ -112,4 +112,28 @@ test('refs compare `default` as no variant, and aliases show the upstream id', (
   assert.ok(!sameRef(MIMO, { ...MIMO, variant: 'high' }));
   assert.equal(formatRef({ ...MIMO, variant: 'high' }), 'opencode/mimo#high');
   assert.equal(modelDetail(catalog, { providerID: 'opencode', id: 'fast' }), 'opencode/fast -> vendor/real-model');
+});
+
+test('the picker keeps favorites on top and in their provider group, and lists recents once', () => {
+  const sections = pickerSections(catalog, ['lmstudio/qwen'], ['opencode/mimo', 'lmstudio/qwen', 'gone/model']);
+  assert.deepEqual(
+    sections.map((section) => [section.kind, section.models.map(modelKey)[0]]),
+    [
+      ['favorite', 'lmstudio/qwen'],
+      ['recent', 'opencode/mimo'],
+      ...sections.filter((section) => section.kind === 'provider').map((section) => ['provider', modelKey(section.models[0])]),
+    ],
+  );
+  const grouped = sections.filter((section) => section.kind === 'provider').flatMap((section) => section.models.map(modelKey));
+  assert.ok(grouped.includes('lmstudio/qwen'));
+  assert.ok(!grouped.includes('opencode/mimo'));
+});
+
+test('a provider filter shows only that provider, and what is picked is what resolves', () => {
+  const sections = pickerSections(catalog, ['lmstudio/qwen'], ['opencode/mimo'], 'lmstudio');
+  const listed = sections.flatMap((section) => section.models);
+  assert.ok(listed.length);
+  assert.ok(listed.every((entry) => entry.providerID === 'lmstudio'));
+  const picked = { providerID: listed[0].providerID, id: listed[0].id };
+  assert.deepEqual(resolveSelection({ catalog, pickedModel: picked }).model, picked);
 });

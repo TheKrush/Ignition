@@ -202,8 +202,24 @@ const CHOICES: Record<PrefKey, { title: string; desc: string; labels: [string, s
     title: 'Follow-Up Delivery While Running',
     desc: 'What Enter does during a running response. Alt+Enter uses the other way.',
     labels: [
-      ['steer', 'Steer (join the running response)'],
+      ['steer', 'Steer (read at the next step of the response)'],
       ['queue', 'Queue (wait until it finishes)'],
+    ],
+  },
+  editorPlacement: {
+    title: 'First Chat Tab',
+    desc: 'Where the first chat tab opens. Later ones join it.',
+    labels: [
+      ['beside', 'Beside the file you are editing'],
+      ['active', 'In the current editor group'],
+    ],
+  },
+  notifications: {
+    title: 'Waiting-Chat Notifications',
+    desc: 'Tell me when OpenCode is waiting for an answer in a chat that is not open.',
+    labels: [
+      ['on', 'On'],
+      ['off', 'Off'],
     ],
   },
 };
@@ -245,7 +261,7 @@ function Appearance({ data, act }: Actions & { data: PrefsData }) {
   return (
     <>
       <div class="card">
-        {(['chatWidth', 'density', 'codeWrapDefault'] as const).map((name) => (
+        {(['chatWidth', 'density', 'codeWrapDefault', 'editorPlacement'] as const).map((name) => (
           <Preference key={name} data={data} name={name} act={act} />
         ))}
       </div>
@@ -259,6 +275,7 @@ function Input({ data, act }: Actions & { data: PrefsData }) {
     <>
       <div class="card">
         <Preference data={data} name="followUpDelivery" act={act} />
+        <Preference data={data} name="notifications" act={act} />
         <Row
           title={
             <>
@@ -426,9 +443,15 @@ function Named({ title, rows, prefix = '', empty }: { title: string; rows: Named
   );
 }
 
-function Agents({ data }: { data: AgentsData }) {
+function Agents({ data, act }: Actions & { data: AgentsData }) {
   return (
     <>
+      <div class="card note">
+        An agent's model is OpenCode configuration, not an Ignition preference. Changing it writes OpenCode's <strong>global</strong>{' '}
+        configuration file through an experimental OpenCode API, for every project and client; a project configuration still takes
+        precedence, and OpenCode reloads by itself. The default model cannot be written from here: edit it in the configuration file
+        (Config Files).
+      </div>
       <div class="card">
         <h3>Agents ({data.agents.length})</h3>
         {data.agents.length === 0 && <Empty>OpenCode lists no agents for this folder.</Empty>}
@@ -437,12 +460,15 @@ function Agents({ data }: { data: AgentsData }) {
             key={index}
             title={
               <>
-                {agent.name} <Pill tone={agent.mode === 'primary' ? 'info' : 'neutral'}>{agent.mode}</Pill>
+                {agent.name} {agent.id !== agent.name && <code>{agent.id}</code>} <Pill tone={agent.mode === 'primary' ? 'info' : 'neutral'}>{agent.mode}</Pill>
               </>
             }
             desc={agent.description}
           >
             <span class="mono desc">{agent.model ?? 'No pinned model (inherit)'}</span>
+            <button class="secondary" onClick={() => act({ type: 'agentModel', id: agent.id })}>
+              Change model...
+            </button>
           </Row>
         ))}
       </div>
@@ -520,8 +546,8 @@ function Mcp({ data, act }: Actions & { data: McpRow[] }) {
   return (
     <>
       <div class="card note">
-        Connecting or disconnecting affects other OpenCode clients. Add or remove servers in OpenCode's configuration or
-        terminal.
+        Connecting or disconnecting affects other OpenCode clients and lasts until OpenCode restarts. Add or remove servers in
+        OpenCode's configuration or terminal.
       </div>
       {data.length === 0 ? (
         <Empty>No MCP servers are configured.</Empty>
@@ -621,7 +647,7 @@ function body(section: SectionID, data: unknown, actions: Actions) {
     case 'models':
       return <Models data={data as ModelRow[]} {...actions} />;
     case 'agents':
-      return <Agents data={data as AgentsData} />;
+      return <Agents {...actions} data={data as AgentsData} />;
     case 'permissions':
       return <Permissions data={data as PermissionRow[]} {...actions} />;
     case 'mcp':
@@ -645,6 +671,12 @@ function App() {
   const pending = useRef(false);
   const [notice, setNotice] = useState<Notice>();
   const shown = useRef(section);
+  // A routine success does not have to stay; an error does.
+  useEffect(() => {
+    if (notice?.tone !== 'info') return;
+    const timer = setTimeout(() => setNotice(undefined), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const tabs = useRef<HTMLElement>(null);
 
   const load = () => api.postMessage({ type: 'load', section: shown.current });

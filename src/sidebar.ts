@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import * as organize from './core/organize';
 import { errorText, type Hub, type SessionSummary } from './host/hub';
+import { plain } from './host/ui';
 
 const STORE = 'organization';
 const DRAG = 'application/vnd.code.tree.ignition.sessions';
@@ -14,7 +15,7 @@ export type Node =
   | { type: 'more' }
   | { type: 'error' };
 
-function age(updated: number): string {
+function ageOf(updated: number): string {
   const minutes = Math.max(0, Math.round((Date.now() - updated) / 60_000));
   if (minutes < 1) return 'now';
   if (minutes < 60) return `${minutes}m`;
@@ -64,8 +65,6 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
       const { rows, more } = await this.list();
       const groups = organize.groupChats(this.org, rows);
       const tail: Node[] = more ? [{ type: 'more' }] : [];
-      // With nothing organized the list stays flat.
-      if (groups.length === 1 && groups[0].kind === 'ungrouped') return [...this.rows(groups[0]), ...tail];
       return [...groups.map((group): Node => ({ type: 'group', group })), ...tail];
     } catch (error) {
       this.log(`could not list chats: ${errorText(error)}`);
@@ -76,7 +75,8 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
 
   private rows(group: organize.Group<SessionSummary>): Node[] {
     if (!group.rows.length) {
-      const text = group.kind === 'pinned' ? 'Drag a chat here to pin' : 'Empty. Drag chats here';
+      const text =
+        group.kind === 'pinned' ? 'Drag a chat here to pin' : group.kind === 'archived' ? 'No archived chats' : 'Empty. Drag chats here';
       return [{ type: 'empty', groupID: group.id, text }];
     }
     return group.rows.map((row) => ({ type: 'chat', row, groupID: group.id }));
@@ -115,7 +115,7 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
     item.id = node.groupID === 'attention' ? `attention:${row.id}` : row.id;
     const pinned = this.org.pinned.includes(row.id);
     item.contextValue = row.archived ? 'ignition.chat.archived' : pinned ? 'ignition.chat.pinned' : 'ignition.chat';
-    item.description = row.waiting ? 'needs your answer' : row.busy ? 'running' : age(row.updated);
+    item.description = row.waiting ? 'needs your answer' : row.busy ? 'running' : ageOf(row.updated);
     item.tooltip = `${row.title}\n${new Date(row.updated).toLocaleString()}`;
     item.iconPath = row.waiting
       ? new vscode.ThemeIcon('bell', new vscode.ThemeColor('editorWarning.foreground'))
@@ -145,6 +145,64 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
   }
 
   // --- commands ---------------------------------------------------------------------
+
+  /** Files a chat that was just created into the folder it was started from. */
+  file(sessionID: string, folderID: string): void {
+    this.save(organize.moveToFolder(this.org, sessionID, folderID));
+  }
+
+  /** Offers old, unorganized chats for archiving. Nothing is deleted, and it can be undone. */
+  async archiveOlder(): Promise<void> {
+    const age = await vscode.window.showQuickPick(
+      [7, 30, 90, 180].map((days) => ({ label: `Not used for ${days} days`, days })),
+      { title: 'Archive older chats' },
+    );
+    if (!age) return;
+    let rows: SessionSummary[];
+    try {
+      rows = await this.hub.allSessions();
+    } catch (error) {
+      this.log(`could not list chats: ${errorText(error)}`);
+      return void vscode.window.showWarningMessage('Ignition: The chats could not all be listed, so nothing was archived.');
+    }
+    const before = Date.now() - age.days * 86_400_000;
+    const found = organize.archivable(this.org, rows, before);
+    if (!found.length) return void vscode.window.showInformationMessage('Ignition: No chat matches. Pinned and filed chats are left alone.');
+    const chosen = await vscode.window.showQuickPick(
+      found.map((row) => ({ label: plain(row.title), description: ageOf(row.updated), id: row.id, picked: true })),
+      { title: `Archive these chats? Uncheck any to keep (${found.length})`, canPickMany: true },
+    );
+    if (!chosen?.length) return;
+    // The preview may have been open a while, so each chosen chat is checked again.
+    let ids: string[];
+    try {
+      const still = new Set(organize.archivable(this.org, await this.hub.allSessions(), before).map((row) => row.id));
+      ids = chosen.map((entry) => entry.id).filter((id) => still.has(id));
+    } catch (error) {
+      this.log(`could not recheck chats: ${errorText(error)}`);
+      return void vscode.window.showWarningMessage('Ignition: The chats could not be checked again, so nothing was archived.');
+    }
+    const changed = chosen.map((entry) => entry.id).filter((id) => !ids.includes(id));
+    const result = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'Ignition: Archiving chats', cancellable: true },
+      (progress, token) =>
+        this.hub.archiveMany(ids, true, (done) => {
+          progress.report({ message: `${done} of ${ids.length}`, increment: 100 / ids.length });
+          return !token.isCancellationRequested;
+        }),
+    );
+    result.skipped.push(...changed);
+    const summary = `Ignition: ${organize.archiveReport('Archived', chosen.length, result)}`;
+    if (!result.done.length) return void vscode.window.showWarningMessage(summary);
+    // Not awaited: the notification may stay up, and nothing waits on it.
+    void vscode.window.showInformationMessage(summary, 'Undo').then(async (answer) => {
+      if (!answer) return;
+      const undone = await this.hub.archiveMany(result.done, false);
+      if (undone.done.length < result.done.length) {
+        void vscode.window.showWarningMessage(`Ignition: ${organize.archiveReport('Restored', result.done.length, undone)}`);
+      }
+    });
+  }
 
   pin(node: Node, pinned: boolean): void {
     if (node.type === 'chat') this.save((pinned ? organize.pin : organize.unpin)(this.org, node.row.id));
@@ -219,8 +277,8 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
         if (asked !== latest) return;
         picker.items = rows.map((row) => ({
           id: row.id,
-          label: row.title.replaceAll('$(', '$\u200b('),
-          description: row.archived ? 'archived' : age(row.updated),
+          label: plain(row.title),
+          description: row.archived ? 'archived' : ageOf(row.updated),
           // The server did the matching; the picker must not filter its answer again.
           alwaysShow: true,
         }));

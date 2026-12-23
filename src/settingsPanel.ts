@@ -30,7 +30,7 @@ function preferences(): PrefsData {
   const config = configuration();
   const keys = Object.keys(PREFS) as PrefKey[];
   const value = (key: PrefKey): string => {
-    const set = config.get<string>(key);
+    const set = key === 'notifications' ? (config.get<boolean>(key) === false ? 'off' : 'on') : config.get<string>(key);
     const allowed: readonly string[] = PREFS[key];
     return set && allowed.includes(set) ? set : allowed[0];
   };
@@ -170,12 +170,15 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
         // Written where it currently takes effect.
         const workspace = configuration().inspect(request.key)?.workspaceValue !== undefined;
         const target = workspace ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-        return void (await configuration().update(request.key, request.value, target));
+        const value = request.key === 'notifications' ? request.value === 'on' : request.value;
+        return void (await configuration().update(request.key, value, target));
       }
       case 'signIn':
         return void terminal('OpenCode: sign in', await management.signInArgs(request.id));
       case 'favorite':
         return void management.toggleFavorite(request.key);
+      case 'agentModel':
+        return (await management.setAgentModel(request.id)) ? 'OpenCode accepted the change to its global configuration.' : undefined;
       case 'revoke':
         return (await management.revoke(request.id)) ? 'Saved permission revoked.' : undefined;
       case 'mcp':

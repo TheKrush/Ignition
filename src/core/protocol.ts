@@ -80,12 +80,16 @@ export interface ContextView {
   /** Set when the reading was taken with another model than the one now selected. */
   measuredWith?: string;
   cost?: number;
+  /** Compacted, and nothing has been measured since. */
+  compacted?: boolean;
 }
 
 export interface ViewState {
   context?: ContextView;
   /** Files the last turn changed. */
   changedFiles?: number;
+  /** Subagents of this chat that are running. */
+  agentsRunning?: number;
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
   title?: string;
@@ -106,6 +110,8 @@ export interface ViewState {
   hasEarlier: boolean;
   /** Set when the running OpenCode is newer than what Ignition was tested with. */
   versionNote?: { tone: 'info' | 'warning'; text: string };
+  /** OpenCode is summarizing earlier messages. */
+  compacting?: boolean;
   /** What typing `/` offers. */
   slash?: SlashEntry[];
   blocked?: BlockedView;

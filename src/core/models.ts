@@ -184,3 +184,39 @@ export function modelDetail(catalog: Catalog, ref: ModelRef): string {
   const upstream = findModel(catalog, ref)?.modelID;
   return upstream && upstream !== ref.id ? `${formatRef(ref)} -> ${upstream}` : formatRef(ref);
 }
+
+export interface PickerSection {
+  kind: 'favorite' | 'recent' | 'provider';
+  label: string;
+  models: CatalogModel[];
+}
+
+/**
+ * What the model picker lists, optionally for one provider. Favorites lead and also stay in their
+ * provider's group; recent picks that are not favorites are listed once, under Recent.
+ * `recent` is newest first. Every entry is a catalog model, so picking it submits exactly it.
+ */
+export function pickerSections(
+  catalog: Catalog,
+  favorites: readonly string[],
+  recent: readonly string[],
+  providerID?: string,
+): PickerSection[] {
+  const models = catalog.models.filter((model) => !providerID || model.providerID === providerID);
+  const starred = new Set(favorites);
+  const top = models.filter((model) => starred.has(modelKey(model)));
+  const lately = recent.filter((key) => !starred.has(key)).flatMap((key) => models.filter((model) => modelKey(model) === key));
+  const listed = new Set(lately.map(modelKey));
+  const providers = new Map<string, PickerSection>();
+  for (const model of models) {
+    if (listed.has(modelKey(model))) continue;
+    const group = providers.get(model.providerID) ?? { kind: 'provider' as const, label: model.providerName, models: [] };
+    group.models.push(model);
+    providers.set(model.providerID, group);
+  }
+  return [
+    ...(top.length ? [{ kind: 'favorite' as const, label: 'Favorites', models: top }] : []),
+    ...(lately.length ? [{ kind: 'recent' as const, label: 'Recent', models: lately }] : []),
+    ...providers.values(),
+  ];
+}

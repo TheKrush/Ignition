@@ -11,5 +11,8 @@ First release.
 * Stop, steered or queued follow-ups and automatic reconnection.
 * Chat folders, pins, search and archive; a side bar chat; a context meter, compaction and last-turn patches.
 * Allow for this session, and removal of saved permission rules.
-* A settings tab for Ignition and OpenCode.
+* A settings tab for Ignition and OpenCode, including the model an agent pins.
+* One agent and model picker with favorites, recent picks and a provider filter.
+* Thinking and tool calls folded into one line, copy buttons, and response durations.
+* Loading the whole history and archiving older chats in one step.
 * A message whose delivery is unknown is not resent on its own; you can check it, send it again under the same id or take it back. A model, chat or folder that changed elsewhere is shown instead of being overwritten.
