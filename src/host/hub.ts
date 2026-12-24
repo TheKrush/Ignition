@@ -1,5 +1,6 @@
 // State shared by every chat tab: the connection, model catalog, pending requests,
 // running sessions and the session list.
+import { readBookmarkStore, removeBookmarkEntry, toggleBookmarkEntry, type BookmarkEntry } from '../core/bookmarks';
 import { slashEntries, type SlashEntry } from '../core/slash';
 import { safeErrorText } from '../core/errors';
 import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
@@ -39,6 +40,7 @@ export const KEY = {
   variants: 'variants',
   lastModel: 'lastModel',
   lastAgent: 'lastAgent',
+  bookmarks: 'bookmarks',
 };
 
 // A folder OpenCode is still loading answers with nothing, then with only the built-in
@@ -753,6 +755,31 @@ export class Hub {
     this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
     this.sessionsChanged();
     return true;
+  }
+
+  /** Local bookmarks for `sessionID` (workspace-scoped; does not sync across profiles or CLI clients). */
+  sessionBookmarks(sessionID: string): BookmarkEntry[] {
+    return readBookmarkStore(this.ui.get(KEY.bookmarks))[sessionID] ?? [];
+  }
+
+  toggleSessionBookmark(sessionID: string, entry: BookmarkEntry): void {
+    const store = readBookmarkStore(this.ui.get(KEY.bookmarks));
+    const current = store[sessionID] ?? [];
+    const { items } = toggleBookmarkEntry(current, entry);
+    if (items.length) store[sessionID] = items;
+    else delete store[sessionID];
+    this.ui.set(KEY.bookmarks, store);
+    this.chats.forEach((chat) => chat.sessionID === sessionID && chat.postState());
+  }
+
+  removeSessionBookmark(sessionID: string, key: string): void {
+    const store = readBookmarkStore(this.ui.get(KEY.bookmarks));
+    const current = store[sessionID] ?? [];
+    const items = removeBookmarkEntry(current, key);
+    if (items.length) store[sessionID] = items;
+    else delete store[sessionID];
+    this.ui.set(KEY.bookmarks, store);
+    this.chats.forEach((chat) => chat.sessionID === sessionID && chat.postState());
   }
 
   // --- permissions and questions ----------------------------------------------------

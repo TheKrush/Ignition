@@ -173,6 +173,21 @@ export function parseMessage(raw: unknown): Parsed {
       const sessionID = id(raw.sessionID);
       return sessionID ? { message: { type, sessionID } } : bad('sessionID');
     }
+    case 'removeBookmark':
+    case 'jumpToBookmark': {
+      const key = id(raw.key);
+      return key ? { message: { type, key } } : bad('key');
+    }
+    case 'toggleBookmark': {
+      const key = id(raw.key);
+      const messageID = id(raw.messageID);
+      const partKey = id(raw.partKey);
+      const preview = text(raw.preview, MAX_TEXT);
+      const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : undefined;
+      return key && messageID && partKey && preview !== undefined
+        ? { message: { type, key, messageID, partKey, preview, ...(at !== undefined ? { at } : {}) } }
+        : bad('bookmark');
+    }
     default:
       return { error: `unknown message type` };
   }

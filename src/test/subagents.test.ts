@@ -75,6 +75,58 @@ test('Hub.subagents orders waiting > running > completed/failed/unknown and pres
   assert.equal(chat.state().agentsWaiting, 1);
 });
 
+test('Hub.subagents maps failed and interrupted terminal outcomes independently', async () => {
+  const { hub, client, posted } = await readyHub();
+  client.session.list = async (input: any) => {
+    if (input?.parentID === 'ses_1') {
+      return {
+        data: [
+          {
+            id: 'sub_fail',
+            parentID: 'ses_1',
+            title: 'Failing child',
+            agent: 'reviewer',
+            model: { providerID: 'openrouter', id: 'glm-5.3' },
+            outcome: 'failed',
+            time: { created: 1000, busy: 1000, idle: 4000 },
+          },
+          {
+            id: 'sub_int',
+            parentID: 'ses_1',
+            title: 'Interrupted child',
+            agent: 'explorer',
+            outcome: 'interrupted',
+            time: { created: 1000, busy: 1000, idle: 3000 },
+          },
+          {
+            id: 'sub_ok',
+            parentID: 'ses_1',
+            title: 'Completed child',
+            outcome: 'succeeded',
+            time: { created: 1000, busy: 1000, idle: 2000 },
+          },
+        ],
+        cursor: {},
+      };
+    }
+    return { data: [], cursor: {} };
+  };
+
+  const chat = hub.createChat((m) => posted.push(m));
+  await chat.open('ses_1');
+  await chat.handle({ type: 'listSubagents' });
+  const subMsg = [...posted].reverse().find((m) => m.type === 'subagents');
+  assert.ok(subMsg && subMsg.type === 'subagents');
+  assert.deepEqual(
+    subMsg.items.map((i: any) => ({ id: i.id, status: i.status, agent: i.agent })),
+    [
+      { id: 'sub_fail', status: 'failed', agent: 'reviewer' },
+      { id: 'sub_int', status: 'interrupted', agent: 'explorer' },
+      { id: 'sub_ok', status: 'completed', agent: undefined },
+    ],
+  );
+});
+
 test('child session exposes parentSessionID and openChat routes through onOpenChat', async () => {
   const { hub, client, chat } = await readyHub();
   const baseGet = client.session.get;

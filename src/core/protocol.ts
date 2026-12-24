@@ -1,5 +1,6 @@
 // Messages between the extension host and the chat webview. The webview only renders:
 // it never talks to OpenCode and never sees the server address or password.
+import type { BookmarkEntry } from './bookmarks';
 import type { ScheduledStatus } from './schedule';
 import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
@@ -155,6 +156,8 @@ export interface ViewState {
   changes?: SessionChangesSummary;
   /** True when OpenCode could not retrieve session diffs. */
   changesUnavailable?: boolean;
+  /** Bookmarked assistant responses for this chat, stored locally in workspaceState. */
+  bookmarks?: BookmarkEntry[];
   /** Subagents of this chat that are running. */
   agentsRunning?: number;
   /** Subagents of this chat that are waiting on a permission or question. */
@@ -217,7 +220,8 @@ export type HostMessage =
   | { type: 'copied'; copyID: string; ok: boolean; error?: string }
   | { type: 'renamed'; ok: boolean; error?: string }
   | { type: 'recentChats'; items: RecentChatItem[]; more: boolean; query: string; scope: 'loaded' | 'server'; error?: string; disconnected?: boolean }
-  | { type: 'subagents'; sessionID: string; items: SubagentView[]; error?: string; disconnected?: boolean };
+  | { type: 'subagents'; sessionID: string; items: SubagentView[]; error?: string; disconnected?: boolean }
+  | { type: 'revealBookmark'; key: string; unavailable?: boolean; error?: string };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -255,6 +259,9 @@ export type WebviewMessage =
   | { type: 'listRecentChats'; query?: string }
   | { type: 'loadOlderRecentChats' }
   | { type: 'listSubagents' }
+  | { type: 'toggleBookmark'; key: string; messageID: string; partKey: string; preview: string; at?: number }
+  | { type: 'removeBookmark'; key: string }
+  | { type: 'jumpToBookmark'; key: string }
   | { type: 'openChat'; sessionID: string }
   /** For a message whose delivery could not be confirmed. */
   | { type: 'checkSubmission' }

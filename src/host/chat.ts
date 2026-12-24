@@ -1,4 +1,5 @@
 // One chat tab: its session, transcript, model selection and sending.
+import { makeBookmarkPreview } from '../core/bookmarks';
 import { versionNote } from '../core/compatibility';
 import { parseSlash } from '../core/slash';
 import {
@@ -352,6 +353,7 @@ export class Chat {
       forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
       compacting: this.compacting,
+      ...(id ? { bookmarks: this.hub.sessionBookmarks(id) } : {}),
       agentsRunning: id ? this.hub.runningAgents(id) : 0,
       agentsWaiting: id ? this.hub.waitingAgents(id) : 0,
       ...(id && this.subagentCount?.sessionID === id ? { agentsTotal: this.subagentCount.count } : {}),
@@ -1784,6 +1786,12 @@ export class Chat {
         return this.listRecentChats('');
       case 'listSubagents':
         return this.listSubagents();
+      case 'toggleBookmark':
+        return this.toggleBookmark(message.key, message.messageID, message.partKey, message.preview, message.at);
+      case 'removeBookmark':
+        return this.removeBookmark(message.key);
+      case 'jumpToBookmark':
+        return this.jumpToBookmark(message.key);
       case 'openChat':
         return this.onOpenChat ? this.onOpenChat(message.sessionID) : void this.open(message.sessionID);
       case 'checkSubmission':
@@ -1887,6 +1895,93 @@ export class Chat {
     return requests
       .filter((request) => this.hub.belongsTo(request.sessionID, id))
       .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
+  }
+
+  private toggleBookmark(key: string, messageID: string, partKey: string, preview: string, at?: number): void {
+    const sessionID = this.session?.id;
+    if (!sessionID) return;
+    const savedAt = Date.now();
+    this.hub.toggleSessionBookmark(sessionID, {
+      key,
+      messageID,
+      partKey,
+      preview: makeBookmarkPreview(preview),
+      at: at ?? savedAt,
+      savedAt,
+    });
+  }
+
+  private removeBookmark(key: string): void {
+    const sessionID = this.session?.id;
+    if (!sessionID) return;
+    this.hub.removeSessionBookmark(sessionID, key);
+  }
+
+  private hasResponsePart(messageID: string, partKey: string): boolean {
+    return this.transcript
+      .list()
+      .some((item) => item.kind === 'assistant' && item.id === messageID && item.parts.some((p) => p.type === 'text' && p.key === partKey));
+  }
+
+  private async jumpToBookmark(key: string): Promise<void> {
+    const sessionID = this.session?.id;
+    if (!sessionID) return;
+    const entry = this.hub.sessionBookmarks(sessionID).find((b) => b.key === key);
+    if (!entry) {
+      this.post({ type: 'revealBookmark', key, unavailable: true, error: 'Bookmark was not found.' });
+      return;
+    }
+    if (this.hasResponsePart(entry.messageID, entry.partKey)) {
+      this.post({ type: 'revealBookmark', key });
+      return;
+    }
+    if (!this.hub.client || !this.earlier) {
+      this.post({
+        type: 'revealBookmark',
+        key,
+        unavailable: true,
+        error: 'This bookmarked response is no longer available in the session history (it may have been compacted or deleted).',
+      });
+      return;
+    }
+
+    const generation = this.generation;
+    let loadedAny = false;
+    try {
+      for (let pageCount = 0; pageCount < COPY_PAGES && this.earlier; pageCount++) {
+        const page = await this.hub.client.message.list(
+          { sessionID, limit: PAGE, cursor: this.earlier },
+          within(),
+        );
+        if (generation !== this.generation || this.session?.id !== sessionID) return;
+        this.earlier = page.data.length === PAGE ? (page.cursor.next ?? undefined) : undefined;
+        this.transcript.prepend([...page.data].reverse());
+        loadedAny = true;
+        if (this.hasResponsePart(entry.messageID, entry.partKey)) {
+          this.postTranscript();
+          this.postState();
+          this.post({ type: 'revealBookmark', key });
+          return;
+        }
+      }
+      if (loadedAny) {
+        this.postTranscript();
+        this.postState();
+      }
+      this.post({
+        type: 'revealBookmark',
+        key,
+        unavailable: true,
+        error: 'This bookmarked response is no longer available in the session history (it may have been compacted or deleted).',
+      });
+    } catch (error) {
+      if (generation !== this.generation || this.session?.id !== sessionID) return;
+      if (loadedAny) {
+        this.postTranscript();
+        this.postState();
+      }
+      this.post({ type: 'revealBookmark', key, unavailable: true, error: errorText(error) });
+    }
   }
 
   private async listSubagents(): Promise<void> {

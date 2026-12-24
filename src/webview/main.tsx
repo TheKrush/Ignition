@@ -582,6 +582,158 @@ function subagentGlyph(status: SubagentView['status']): string {
   return '?';
 }
 
+function HeaderBookmarkIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      {filled ? (
+        <path fill="currentColor" d="M4 2.5A1.5 1.5 0 0 1 5.5 1h5A1.5 1.5 0 0 1 12 2.5v12l-4-2.5-4 2.5v-12Z" />
+      ) : (
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.35"
+          stroke-linejoin="round"
+          d="M4.2 2.5A1.2 1.2 0 0 1 5.4 1.3h5.2a1.2 1.2 0 0 1 1.2 1.2v11.7L8 11.8l-3.8 2.4V2.5Z"
+        />
+      )}
+    </svg>
+  );
+}
+
+function BookmarkNavigator({ state }: { state: ViewState }) {
+  const [open, setOpen] = useState(false);
+  const [jumpingKey, setJumpingKey] = useState<string | undefined>();
+  const [jumpError, setJumpError] = useState<string | undefined>();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const bookmarks = state.bookmarks ?? [];
+
+  useEffect(() => {
+    setOpen(false);
+    setJumpingKey(undefined);
+    setJumpError(undefined);
+  }, [state.sessionID]);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'revealBookmark') return;
+      setJumpingKey(undefined);
+      if (message.unavailable) {
+        setJumpError(message.error ?? 'Bookmarked response is no longer available.');
+        return;
+      }
+      setJumpError(undefined);
+      setOpen(false);
+      const highlight = () => {
+        const el = document.querySelector<HTMLElement>(`[data-response-key="${CSS.escape(message.key)}"]`);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('bookmark-highlight');
+        void el.offsetWidth;
+        el.classList.add('bookmark-highlight');
+        window.setTimeout(() => el.classList.remove('bookmark-highlight'), 1600);
+      };
+      requestAnimationFrame(() => requestAnimationFrame(highlight));
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!state.sessionID) return null;
+
+  return (
+    <div class="bookmarks-wrap" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        class={`icon bookmarks-trigger${bookmarks.length > 0 ? ' has-items' : ''}`}
+        aria-label={bookmarks.length > 0 ? `Bookmarks (${bookmarks.length})` : 'Bookmarks'}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={bookmarks.length > 0 ? `Bookmarks (${bookmarks.length})` : 'Bookmarks'}
+        onClick={() => {
+          setJumpError(undefined);
+          setOpen((was) => !was);
+        }}
+      >
+        <HeaderBookmarkIcon filled={bookmarks.length > 0} />
+        {bookmarks.length > 0 && <span class="bookmark-count">{bookmarks.length}</span>}
+      </button>
+      {open && (
+        <div class="bookmarks-popover" role="dialog" aria-label="Bookmarked responses">
+          <div class="bookmarks-head">
+            <span class="bookmarks-title">Bookmarks</span>
+            <span class="bookmarks-total">{bookmarks.length}</span>
+          </div>
+          {jumpError && (
+            <div class="bookmarks-notice error" role="alert">
+              {jumpError}
+            </div>
+          )}
+          {bookmarks.length === 0 ? (
+            <div class="bookmarks-empty">No bookmarked responses in this chat yet.</div>
+          ) : (
+            <ul class="bookmarks-list" role="list">
+              {bookmarks.map((entry) => (
+                <li key={entry.key} class="bookmark-item">
+                  <button
+                    type="button"
+                    class="bookmark-jump"
+                    disabled={jumpingKey === entry.key}
+                    title={entry.preview}
+                    onClick={() => {
+                      setJumpError(undefined);
+                      setJumpingKey(entry.key);
+                      post({ type: 'jumpToBookmark', key: entry.key });
+                    }}
+                  >
+                    <span class="bookmark-preview">{entry.preview}</span>
+                    <span class="bookmark-age">
+                      {jumpingKey === entry.key ? 'Loading…' : formatAge(entry.at)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="bookmark-remove"
+                    aria-label="Remove bookmark"
+                    title="Remove bookmark"
+                    onClick={() => {
+                      setJumpError(undefined);
+                      post({ type: 'removeBookmark', key: entry.key });
+                    }}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -660,30 +812,38 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
       <button
         ref={trigger}
         type="button"
-        class={`chip agents-chip${waiting > 0 ? ' attention' : running > 0 ? ' active' : ' muted'}`}
+        class="chip agents-chip"
         aria-expanded={open}
         aria-haspopup="dialog"
         disabled={!ready && !open}
         title="Inspect associated subagents"
         onClick={() => setOpen((was) => !was)}
       >
-        {chipLabel}
+        {(waiting > 0 || running > 0) && (
+          <span class={`agent-dot ${waiting > 0 ? 'waiting' : 'running'}`} aria-hidden="true" />
+        )}
+        <span>{chipLabel}</span>
       </button>
       {open && (
         <div class="agents-popover" role="dialog" aria-label="Associated subagents">
           <div class="agents-head">
             <span class="agents-title">Agents</span>
-            <button
-              type="button"
-              class="link"
-              disabled={loading}
-              onClick={() => {
-                setLoading(true);
-                post({ type: 'listSubagents' });
-              }}
-            >
-              {loading ? 'Refreshing…' : 'Refresh'}
-            </button>
+            <div class="agents-head-actions">
+              <span class="agents-total">{items.length} total</span>
+              <button
+                type="button"
+                class="icon agents-refresh"
+                aria-label="Refresh subagents"
+                title="Refresh subagents"
+                disabled={loading}
+                onClick={() => {
+                  setLoading(true);
+                  post({ type: 'listSubagents' });
+                }}
+              >
+                {'\u21BB'}
+              </button>
+            </div>
           </div>
           {error || disconnected ? (
             <div class="agents-state error" role="alert">
@@ -704,13 +864,14 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
                         ? formatDurationShort(item.endedAt - item.startedAt)
                         : undefined
                     : undefined;
-                const detail = [item.model, item.agent, subagentStatusLabel(item), elapsed].filter(Boolean).join(' · ');
+                const identityParts = [item.model, item.agent].filter(Boolean);
+                const statusParts = [subagentStatusLabel(item), elapsed].filter(Boolean);
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} class="agent-list-item">
                     <button
                       type="button"
                       class={`agent-row ${item.status}`}
-                      title={`Open subagent conversation: ${item.title}`}
+                      title={`Open subagent conversation: ${item.title}${item.agent ? `\nAgent: ${item.agent}` : ''}`}
                       onClick={() => {
                         setOpen(false);
                         post({ type: 'openChat', sessionID: item.id });
@@ -721,7 +882,13 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
                       </span>
                       <span class="agent-info">
                         <span class="agent-title">{item.title}</span>
-                        <span class="agent-meta">{detail}</span>
+                        {identityParts.length > 0 && (
+                          <span class="agent-meta-primary">{identityParts.join(' · ')}</span>
+                        )}
+                        <span class="agent-meta-status">{statusParts.join(' · ')}</span>
+                      </span>
+                      <span class="agent-chevron" aria-hidden="true">
+                        {'\u203A'}
                       </span>
                     </button>
                   </li>
@@ -928,6 +1095,7 @@ function Header({ state }: { state: ViewState }) {
             </button>
           )
         )}
+        <BookmarkNavigator state={state} />
         <RecentChats state={state} />
         <button class="icon" aria-label="New chat" title="New chat" disabled={!ready} onClick={() => post({ type: 'startNewChat' })}>
           <PlusIcon />
@@ -1535,6 +1703,8 @@ function App() {
               running={running}
               // Only the last turn's changes are known, so only its reply offers them.
               changes={footer && end === shown.length - 1 ? state.changedFiles : undefined}
+              bookmarks={new Set((state.bookmarks ?? []).map((b) => b.key))}
+              canBookmark={!!state.sessionID}
             />
           );
         })}

@@ -312,6 +312,40 @@ export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
 }
 
 /** The consecutive steps of one reply, read as one. */
+function BookmarkIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      {filled ? (
+        <path fill="currentColor" d="M4 2.5A1.5 1.5 0 0 1 5.5 1h5A1.5 1.5 0 0 1 12 2.5v12l-4-2.5-4 2.5v-12Z" />
+      ) : (
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+          d="M4.2 2.5A1.2 1.2 0 0 1 5.4 1.3h5.2a1.2 1.2 0 0 1 1.2 1.2v11.7L8 11.8l-3.8 2.4V2.5Z"
+        />
+      )}
+    </svg>
+  );
+}
+
+function BookmarkButton({ active, disabled, onToggle }: { active: boolean; disabled: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      class={`link response-bookmark${active ? ' active' : ''}`}
+      aria-pressed={active}
+      aria-label={active ? 'Remove bookmark' : 'Bookmark response'}
+      title={active ? 'Remove bookmark' : 'Bookmark response'}
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <BookmarkIcon filled={active} />
+    </button>
+  );
+}
+
 export function Response({
   steps,
   footer,
@@ -320,6 +354,8 @@ export function Response({
   busy,
   running,
   changes,
+  bookmarks,
+  canBookmark,
 }: {
   steps: (ItemView & { kind: 'assistant' })[];
   footer: boolean;
@@ -331,6 +367,8 @@ export function Response({
   running: boolean;
   /** Files this reply's turn changed. */
   changes?: number;
+  bookmarks?: ReadonlySet<string>;
+  canBookmark?: boolean;
 }) {
   const last = steps[steps.length - 1];
   const rerouted = new Map(steps.flatMap((step) => (step.route?.requested ? [[step.route.requested, step.route.label] as const] : [])));
@@ -338,13 +376,33 @@ export function Response({
     <div class="assistant">
       {responseBlocks(steps, running).map((block) =>
         block.kind === 'text' ? (
-          <div class="response-text-wrap" key={block.key}>
+          <div class="response-text-wrap" key={block.key} data-response-key={block.key}>
             <Markdown text={block.part.text} final={block.final} />
-            {block.part.text.trim() && (
-              <div class="response-actions">
-                <CopyButton label="Copy response" onCopy={(copyID) => post({ type: 'copy', text: block.part.text, copyID })} />
-              </div>
-            )}
+            {block.part.text.trim() && (() => {
+              const sep = block.key.indexOf(':');
+              const messageID = sep >= 0 ? block.key.slice(0, sep) : block.key;
+              const partKey = sep >= 0 ? block.key.slice(sep + 1) : 'text:0';
+              const step = steps.find((s) => s.id === messageID);
+              return (
+                <div class="response-actions">
+                  <CopyButton label="Copy response" onCopy={(copyID) => post({ type: 'copy', text: block.part.text, copyID })} />
+                  <BookmarkButton
+                    active={bookmarks?.has(block.key) ?? false}
+                    disabled={!canBookmark}
+                    onToggle={() =>
+                      post({
+                        type: 'toggleBookmark',
+                        key: block.key,
+                        messageID,
+                        partKey,
+                        preview: block.part.text,
+                        ...(step?.startedAt !== undefined ? { at: step.startedAt } : {}),
+                      })
+                    }
+                  />
+                </div>
+              );
+            })()}
           </div>
         ) : block.kind === 'activity' ? (
           <Activity key={block.key} block={block} />

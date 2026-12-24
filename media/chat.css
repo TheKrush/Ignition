@@ -163,21 +163,36 @@ header {
   position: relative;
 }
 
-.agents-chip.attention {
-  color: var(--vscode-charts-yellow, #cca700);
-  border-color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 45%, var(--border));
+.agents-chip {
+  color: var(--muted);
 }
 
-.agents-chip.active {
-  color: var(--accent);
+.agents-chip:hover:not(:disabled),
+.agents-chip:focus-visible:not(:disabled) {
+  color: var(--vscode-foreground);
+}
+
+.agent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.agent-dot.running {
+  background: var(--accent);
+}
+
+.agent-dot.waiting {
+  background: var(--vscode-charts-yellow, #cca700);
 }
 
 .agents-popover {
   position: absolute;
   bottom: calc(100% + 6px);
   right: 0;
-  width: min(360px, calc(100vw - 24px));
-  max-height: 280px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: 300px;
   display: flex;
   flex-direction: column;
   background: var(--vscode-editorWidget-background, var(--surface-card));
@@ -192,8 +207,24 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.agents-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agents-total {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.agents-refresh {
+  font-size: 13px;
+  padding: 2px 5px;
 }
 
 .agents-title {
@@ -204,21 +235,23 @@ header {
 .agents-list {
   list-style: none;
   margin: 0;
-  padding: 4px;
+  padding: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+}
+
+.agent-list-item + .agent-list-item {
+  border-top: 1px solid var(--border);
 }
 
 .agent-row {
   width: 100%;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 6px 8px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
   border: none;
-  border-radius: 5px;
   background: transparent;
   color: var(--vscode-foreground);
   text-align: left;
@@ -238,7 +271,8 @@ header {
   text-align: center;
   font-weight: 700;
   flex-shrink: 0;
-  line-height: 1.35;
+  align-self: flex-start;
+  line-height: 1.4;
 }
 
 .agent-glyph.running {
@@ -265,11 +299,143 @@ header {
 .agent-info {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
 .agent-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-meta-primary {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-meta-status {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-chevron {
+  font-size: 16px;
+  color: var(--muted);
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.bookmarks-wrap {
+  position: relative;
+}
+
+.bookmarks-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.bookmark-count {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.bookmarks-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(360px, calc(100vw - 24px));
+  max-height: 320px;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editorWidget-background, var(--surface-card));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  z-index: 40;
+  overflow: hidden;
+}
+
+.bookmarks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bookmarks-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.bookmarks-total {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bookmarks-notice.error {
+  padding: 7px 12px;
+  font-size: 11.5px;
+  color: var(--vscode-errorForeground);
+  border-bottom: 1px solid var(--border);
+}
+
+.bookmarks-empty {
+  padding: 14px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.bookmarks-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+.bookmark-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 4px;
+}
+
+.bookmark-item + .bookmark-item {
+  border-top: 1px solid var(--border);
+}
+
+.bookmark-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bookmark-jump:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.bookmark-preview {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -277,12 +443,48 @@ header {
   text-overflow: ellipsis;
 }
 
-.agent-meta {
+.bookmark-age {
   font-size: 11px;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.bookmark-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 4px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bookmark-remove:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.response-bookmark {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 4px;
+}
+
+.response-bookmark.active {
+  color: var(--vscode-foreground);
+}
+
+.bookmark-highlight {
+  animation: bookmarkPulse 1.5s ease-out;
+  border-radius: 6px;
+}
+
+@keyframes bookmarkPulse {
+  0% {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 .agents-state {
