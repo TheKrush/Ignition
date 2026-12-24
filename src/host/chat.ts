@@ -851,7 +851,7 @@ export class Chat {
     this.postState();
   }
 
-  async send(text: string, delivery: Delivery = 'steer'): Promise<void> {
+  async send(text: string, delivery: Delivery = 'queue'): Promise<void> {
     const trimmed = text.trim();
     const restore = () => this.post({ type: 'draft', text });
     if (!trimmed && !this.attachments.length) return;

@@ -56,6 +56,7 @@ header {
 }
 
 .header-inner {
+  position: relative;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -659,8 +660,10 @@ summary:active {
 
 .queue {
   flex: none;
-  max-height: 7.5em;
+  max-height: 10em;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
 }
 
 .pending > .working,
@@ -684,8 +687,38 @@ summary:active {
   background: var(--vscode-editorWidget-background, transparent);
 }
 
-.card-title {
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 4px;
+}
+
+.card-badge {
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+
+.card-title {
+  margin-bottom: 0;
+}
+
+.card-desc,
+.card-meta,
+.field-desc {
+  margin: 3px 0;
+  font-size: 0.92em;
+}
+
+.card-expand-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: 2px 0 4px;
 }
 
 /* Wrapped and never cut off: the buttons come after the whole command. */
@@ -695,25 +728,75 @@ summary:active {
   overflow-wrap: anywhere;
 }
 
+.resources.clipped {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
 .card .note {
   width: 100%;
-  padding: 3px 6px;
+  padding: 4px 6px;
+  margin-top: 4px;
+  border-radius: 4px;
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--border));
 }
 
 fieldset.field {
-  border: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
   margin: 6px 0;
-  padding: 0;
+  padding: 6px 8px;
+}
+
+fieldset.field legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.field-kind {
+  font-weight: 400;
+}
+
+.options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
 }
 
 .option {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: flex-start;
-  margin: 3px 0;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.option:hover:not(:has(input:disabled)) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--vscode-list-activeSelectionBackground, var(--code-bg));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.option-desc {
+  color: inherit;
+  opacity: 0.85;
 }
 
 input[type='checkbox'],
@@ -789,13 +872,25 @@ input[type='radio']:disabled {
 
 .queued {
   display: flex;
+  flex-wrap: nowrap;
   gap: 8px;
   align-items: center;
+  padding: 2px 0;
   color: var(--muted);
+}
+
+.queued.expanded {
+  flex-wrap: wrap;
+  align-items: flex-start;
 }
 
 .queued span {
   white-space: nowrap;
+}
+
+.queued .tag.steer {
+  border-color: var(--accent);
+  color: var(--vscode-foreground);
 }
 
 .queued .text {
@@ -803,6 +898,14 @@ input[type='radio']:disabled {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.queued.expanded .text {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  color: var(--vscode-foreground);
 }
 
 .queued button.link {
@@ -978,6 +1081,10 @@ textarea::placeholder {
     padding-left: 12px;
     padding-right: 12px;
   }
+
+  .popover.recent-popover {
+    right: 12px;
+  }
 }
 
 @container (max-width: 440px) {
@@ -987,6 +1094,10 @@ textarea::placeholder {
   .composer {
     padding-left: 8px;
     padding-right: 8px;
+  }
+
+  .popover.recent-popover {
+    right: 8px;
   }
 }
 
@@ -1167,31 +1278,36 @@ textarea::placeholder {
 }
 
 .recent-wrap {
-  position: relative;
   display: inline-flex;
 }
 
 .popover.recent-popover {
   top: calc(100% + 4px);
   bottom: auto;
-  right: 0;
-  width: min(340px, calc(100vw - 16px));
+  right: var(--pad-x);
+  width: min(420px, calc(100vw - 16px));
   max-height: min(60vh, 420px);
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .recent-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+.recent-scope {
+  font-size: 0.85em;
+  white-space: nowrap;
 }
 
 .recent-search {
-  width: 100%;
-  padding: 4px 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 7px;
   border: 1px solid var(--vscode-input-border, var(--border));
   border-radius: 4px;
   background: var(--vscode-input-background);
@@ -1202,9 +1318,11 @@ textarea::placeholder {
 .recent-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   overflow-y: auto;
   min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
 }
 
 .recent-item {
@@ -1213,7 +1331,7 @@ textarea::placeholder {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 4px 6px;
   border: none;
   border-radius: 4px;
   background: transparent;

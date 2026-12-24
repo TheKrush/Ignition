@@ -456,31 +456,30 @@ function RecentChats({ state }: { state: ViewState }) {
       {open && (
         <div ref={panel} class="popover recent-popover" role="dialog" aria-label="Recent chats">
           <div class="recent-head">
-            <b>Recent chats</b>
-            <span class="muted">{scope === 'server' ? 'Server search' : 'Loaded history'}</span>
+            <input
+              ref={searchInput}
+              type="search"
+              class="recent-search"
+              aria-label="Search recent chats"
+              placeholder="Search recent chats..."
+              value={query}
+              onInput={(event) => onQuery((event.target as HTMLInputElement).value)}
+              onKeyDown={(event) => {
+                if (event.isComposing) return;
+                if (event.key === 'ArrowDown' && sorted.length) {
+                  event.preventDefault();
+                  setActiveIndex((i) => Math.min(sorted.length - 1, i + 1));
+                } else if (event.key === 'ArrowUp' && sorted.length) {
+                  event.preventDefault();
+                  setActiveIndex((i) => Math.max(0, i - 1));
+                } else if (event.key === 'Enter' && sorted[activeIndex]) {
+                  event.preventDefault();
+                  select(sorted[activeIndex].id);
+                }
+              }}
+            />
+            <span class="muted recent-scope">{scope === 'server' ? 'Server' : 'Loaded'}</span>
           </div>
-          <input
-            ref={searchInput}
-            type="search"
-            class="recent-search"
-            aria-label="Search recent chats"
-            placeholder="Search chat titles..."
-            value={query}
-            onInput={(event) => onQuery((event.target as HTMLInputElement).value)}
-            onKeyDown={(event) => {
-              if (event.isComposing) return;
-              if (event.key === 'ArrowDown' && sorted.length) {
-                event.preventDefault();
-                setActiveIndex((i) => Math.min(sorted.length - 1, i + 1));
-              } else if (event.key === 'ArrowUp' && sorted.length) {
-                event.preventDefault();
-                setActiveIndex((i) => Math.max(0, i - 1));
-              } else if (event.key === 'Enter' && sorted[activeIndex]) {
-                event.preventDefault();
-                select(sorted[activeIndex].id);
-              }
-            }}
-          />
           {loading && <div class="muted recent-status" role="status">Loading chats...</div>}
           {!loading && error && (
             <div class="recent-status">
@@ -543,16 +542,22 @@ function Header({ state }: { state: ViewState }) {
   const [renameError, setRenameError] = useState('');
   const titleInput = useRef<HTMLInputElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
+  const committing = useRef(false);
+  const cancelling = useRef(false);
   const shownTitle = state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat');
 
   useEffect(() => {
     setEditing(false);
     setSaving(false);
     setRenameError('');
+    committing.current = false;
+    cancelling.current = false;
   }, [state.sessionID]);
 
   useEffect(() => {
     if (!editing) return;
+    committing.current = false;
+    cancelling.current = false;
     titleInput.current?.focus();
     titleInput.current?.select();
   }, [editing]);
@@ -561,6 +566,7 @@ function Header({ state }: { state: ViewState }) {
     const listen = (event: MessageEvent<HostMessage>) => {
       const message = event.data;
       if (message?.type !== 'renamed') return;
+      committing.current = false;
       setSaving(false);
       if (message.ok) {
         setEditing(false);
@@ -583,6 +589,8 @@ function Header({ state }: { state: ViewState }) {
   };
 
   const cancelEdit = () => {
+    cancelling.current = true;
+    committing.current = false;
     setEditing(false);
     setSaving(false);
     setRenameError('');
@@ -590,6 +598,7 @@ function Header({ state }: { state: ViewState }) {
   };
 
   const commitEdit = () => {
+    if (committing.current || saving || cancelling.current) return;
     const next = draft.trim();
     if (!next) {
       setRenameError('Chat title cannot be empty.');
@@ -600,6 +609,7 @@ function Header({ state }: { state: ViewState }) {
       cancelEdit();
       return;
     }
+    committing.current = true;
     setSaving(true);
     setRenameError('');
     post({ type: 'renameChat', title: next });
@@ -631,7 +641,7 @@ function Header({ state }: { state: ViewState }) {
                 }
               }}
               onBlur={() => {
-                if (!saving) cancelEdit();
+                if (!cancelling.current && !committing.current && !saving) commitEdit();
               }}
             />
             {renameError && (
@@ -897,14 +907,9 @@ function Composer({
         <InactivityControl state={state} />
         <Context state={state} />
         {busy && (text.trim() || attachments.length > 0) ? (
-          <>
-            <button class="chip" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
-              ■
-            </button>
-            <button disabled={!sendable} title={`${meaning(other)} (Alt+Enter)`} onClick={() => send(other)}>
-              {label(other)}
-            </button>
-          </>
+          <button class="chip" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
+            ■
+          </button>
         ) : null}
         {/* The clock stays beside the send button when a narrow view wraps the toolbar. */}
         <span class="send-group">
@@ -1049,6 +1054,7 @@ function Pending({
 }) {
   // In the order they will be read: steering goes in before anything waiting for the end of the turn.
   const queued = [...state.queued].sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
+  const [expandedQueued, setExpandedQueued] = useState<Record<string, boolean>>({});
   return (
     <div class="pending">
       {state.compacting ? (
@@ -1061,33 +1067,49 @@ function Pending({
       <Requests state={state} />
       {queued.length > 0 && (
         <div class="queue" aria-label="Pending messages">
-          {queued.map((entry, index) => (
-            <div class="queued" key={entry.id}>
-              <span class="tag" title={entry.delivery === 'steer' ? 'Read at the next step. Text being written finishes first.' : 'Sent after the response finishes.'}>
-                {entry.delivery === 'steer' ? 'Steer · at next step' : 'Queued'}
-                {queued.length > 1 && ` · #${index + 1}`}
-              </span>
-              <span class="text" title={entry.text}>
-                {entry.text}
-              </span>
-              {entry.files > 0 && (
-                <span>
-                  +{entry.files} file{entry.files > 1 ? 's' : ''}
+          {queued.map((entry, index) => {
+            const expanded = !!expandedQueued[entry.id];
+            const longText = entry.text.length > 90 || entry.text.includes('\n');
+            return (
+              <div class={`queued ${entry.delivery === 'steer' ? 'is-steer' : 'is-queue'} ${expanded ? 'expanded' : ''}`} key={entry.id}>
+                <span
+                  class={`tag ${entry.delivery === 'steer' ? 'steer' : 'queue'}`}
+                  title={entry.delivery === 'steer' ? 'Read at the next execution boundary.' : 'Queued to send after the current turn finishes.'}
+                >
+                  {entry.delivery === 'steer' ? 'Steer · next boundary' : 'Queued · after turn'}
+                  {queued.length > 1 && ` · #${index + 1}`}
                 </span>
-              )}
-              {entry.delivery === 'queue' && (
-                <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
-                  Steer now
+                <span class="text" title={entry.text}>
+                  {entry.text}
+                </span>
+                {entry.files > 0 && (
+                  <span>
+                    +{entry.files} file{entry.files > 1 ? 's' : ''}
+                  </span>
+                )}
+                {longText && (
+                  <button
+                    class="link"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedQueued((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))}
+                  >
+                    {expanded ? 'Less' : 'More'}
+                  </button>
+                )}
+                {entry.delivery === 'queue' && (
+                  <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
+                    Steer now
+                  </button>
+                )}
+                <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
+                  Edit
                 </button>
-              )}
-              <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
-                Edit
-              </button>
-              <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
-                ×
-              </button>
-            </div>
-          ))}
+                <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
+                  ×
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
       <Scheduled state={state} onEdit={onEdit} />
@@ -1109,7 +1131,7 @@ function App() {
   const follow = useRef(true);
   const [away, setAway] = useState(false);
   const [editing, setEditing] = useState('');
-  const [prefs, setPrefs] = useState<Prefs>({ followUp: 'steer', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
+  const [prefs, setPrefs] = useState<Prefs>({ followUp: 'queue', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
   /** The message that was at the top, and where it stood, while earlier ones are being fetched. */
   const anchor = useRef<{ node: Element; top: number } | undefined>(undefined);
 

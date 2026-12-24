@@ -33,11 +33,11 @@ test('picking a model and variant switches the session before the next prompt', 
   hub.dispose();
 });
 
-test('a follow-up while running steers by default and never switches the model', async () => {
+test('a follow-up while running queues by default and never switches the model', async () => {
   const { chat, calls, hub } = await readyHub();
   await chat.send('first');
   await chat.send('second');
-  assert.equal(named(calls, 'session.prompt')[1].delivery, 'steer');
+  assert.equal(named(calls, 'session.prompt')[1].delivery, 'queue');
   assert.equal(named(calls, 'session.switchModel').length, 0);
   hub.dispose();
 });
@@ -588,5 +588,33 @@ test('recent-session picker lists loaded sessions, searches server-side, and del
 
   await chat.handle({ type: 'openChat', sessionID: 'ses_match' });
   assert.equal(opened, 'ses_match');
+  hub.dispose();
+});
+
+test('sending during an active turn defaults to queue and explicit promoteQueued steers', async () => {
+  const { chat, client, calls, hub } = await readyHub();
+  const updates: any[] = [];
+  Object.assign(client.session, {
+    inbox: {
+      list: async () => [],
+      update: async (input: any) => {
+        updates.push(input);
+      },
+    },
+  });
+  await chat.open('ses_1');
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+
+  await chat.handle({ type: 'send', text: 'queued follow-up' });
+  const sent = calls.find((c) => c.method === 'session.prompt' && c.input.text === 'queued follow-up');
+  assert.equal(sent?.input.delivery, 'queue');
+
+  chat.onEvent('session.inbox.enqueued', {
+    sessionID: 'ses_1',
+    inboxID: 'msg_q1',
+    item: { type: 'user', delivery: 'queue', payload: { text: 'queued follow-up' } },
+  });
+  await chat.handle({ type: 'promoteQueued', id: 'msg_q1' });
+  assert.deepEqual(updates, [{ sessionID: 'ses_1', inboxID: 'msg_q1', delivery: 'steer' }]);
   hub.dispose();
 });

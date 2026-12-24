@@ -195,7 +195,7 @@ function preferences(): Prefs {
     return allowed.includes(value) ? value : fallback;
   };
   return {
-    followUp: one('followUpDelivery', ['steer', 'queue'], 'steer'),
+    followUp: one('followUpDelivery', ['steer', 'queue'], 'queue'),
     width: one('chatWidth', ['focused', 'adaptive', 'full'], 'adaptive'),
     density: one('density', ['comfortable', 'compact'], 'comfortable'),
     codeWrap: one('codeWrapDefault', ['off', 'auto', 'on'], 'auto'),

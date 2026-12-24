@@ -608,7 +608,7 @@
             "Read before the response's next model call; text already being written finishes first",
             "Wait until the running response finishes"
           ],
-          "default": "steer",
+          "default": "queue",
           "description": "How a message sent while a response is running is delivered. Alt+Enter uses the other way."
         },
         "ignition.editorPlacement": {

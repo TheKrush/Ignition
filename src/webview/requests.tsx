@@ -21,32 +21,44 @@ function useSent(requestID: string): [boolean, (sent: boolean) => void] {
 export function PermissionCard({ request }: { request: PermissionView }) {
   const [note, setNote] = useState('');
   const [sent, setSent] = useSent(request.id);
+  const [expanded, setExpanded] = useState(false);
+  const commandText = request.resources.join('\n');
+  const longCommand = commandText.length > 360 || request.resources.length > 6;
   const reply = (decision: 'once' | 'session' | 'always' | 'reject', message?: string) => {
     setSent(true);
     post({ type: 'permissionReply', requestID: request.id, decision, ...(message?.trim() ? { message: message.trim() } : {}) });
   };
   return (
-    <section class="card" role="group" aria-label="Permission request">
-      <div class="card-title">
-        Allow <b>{request.action}</b>?
+    <section class="card permission-card" role="group" aria-label="Permission request">
+      <div class="card-head">
+        <span class="card-badge">Approval required</span>
+        <b class="card-title">{request.action}</b>
       </div>
-      {request.subagent && <div class="muted">Asked by a subagent working for this chat.</div>}
-      {request.message && <div class="muted">{request.message}</div>}
-      <pre class="resources">{request.resources.join('\n')}</pre>
-      {!!request.save?.length && (
-        <div class="muted">"Always allow in this project" saves: {request.save.join(', ')}</div>
+      {request.subagent && <div class="muted card-meta">Asked by a subagent working for this chat.</div>}
+      {request.message && <div class="card-desc">{request.message}</div>}
+      <pre class={`resources ${longCommand && !expanded ? 'clipped' : ''}`}>{commandText}</pre>
+      {longCommand && (
+        <div class="card-expand-row">
+          <button type="button" class="link" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? 'Show less' : 'Show full command'}
+          </button>
+        </div>
       )}
-      <div class="row">
+      <div class="row card-actions">
         <button class="primary" disabled={sent} onClick={() => reply('once')}>
           Allow once
         </button>
         {!!request.save?.length && !request.message && (
-          <button disabled={sent} title="This chat only, while you keep it" onClick={() => reply('session')}>
+          <button disabled={sent} title={`Covers ${request.save.join(', ')} for this chat only`} onClick={() => reply('session')}>
             Allow for this session
           </button>
         )}
         {!!request.save?.length && (
-          <button disabled={sent} onClick={() => reply('always')}>
+          <button
+            disabled={sent}
+            title={`Persists in OpenCode project config: ${request.save.join(', ')}`}
+            onClick={() => reply('always')}
+          >
             Always allow in this project
           </button>
         )}
@@ -54,17 +66,18 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Deny
         </button>
       </div>
-      {!!request.save?.length && !request.message && (
-        <div class="muted">
-          "Allow for this session" covers {request.save.join(', ')} for this chat and its subagents: Ignition answers for you.
-          Remove it with "Ignition: Manage Saved Permissions".
+      {!!request.save?.length && (
+        <div class="muted card-meta">
+          {!request.message
+            ? `"Allow for this session" covers ${request.save.join(', ')} for this chat; "Always allow" saves for the whole project.`
+            : `"Always allow in this project" saves: ${request.save.join(', ')}`}
         </div>
       )}
       <input
         type="text"
         class="note"
         aria-label="Note to OpenCode when denying"
-        placeholder="Optional note: OpenCode reads it and carries on"
+        placeholder="Optional guidance when denying (OpenCode reads it and carries on)"
         maxLength={2000}
         value={note}
         onInput={(event) => setNote((event.target as HTMLInputElement).value)}
@@ -108,8 +121,12 @@ function Field({ field, value, onChange }: { field: FormFieldView; value: Value;
       <legend>
         {label}
         {field.required ? ' *' : ''}
+        {field.options?.length ? (
+          <small class="muted field-kind">{field.type === 'multiselect' ? ' · Choose any' : ' · Choose one'}</small>
+        ) : null}
       </legend>
-      {field.description && <div class="muted">{field.description}</div>}
+      {field.description && <div class="muted field-desc">{field.description}</div>}
+      <div class="options-list">
       {field.options?.map((option) => (
         <label class="option" key={option.value}>
           <input
@@ -122,12 +139,13 @@ function Field({ field, value, onChange }: { field: FormFieldView; value: Value;
               onChange((e.target as HTMLInputElement).checked ? [...rest, option.value] : rest);
             }}
           />
-          <span>
-            {option.label}
-            {option.description && <small class="muted"> {option.description}</small>}
+          <span class="option-body">
+            <span class="option-label">{option.label}</span>
+            {option.description && <small class="muted option-desc">{option.description}</small>}
           </span>
         </label>
       ))}
+      </div>
       {(!field.options || field.custom) && (
         <input
           {...({ type: field.type === 'number' || field.type === 'integer' ? 'number' : 'text' } as { type: 'text' })}
@@ -160,9 +178,12 @@ export function FormCard({ form }: { form: FormView }) {
     post({ type: 'formReply', formID: form.id, answer: buildAnswer(form.fields, values) });
   };
   return (
-    <form class="card" onSubmit={submit} aria-label="Question from OpenCode">
-      <div class="card-title">{form.title}</div>
-      {form.subagent && <div class="muted">Asked by a subagent working for this chat.</div>}
+    <form class="card question-card" onSubmit={submit} aria-label="Question from OpenCode">
+      <div class="card-head">
+        <span class="card-badge">Waiting for your answer</span>
+        <b class="card-title">{form.title}</b>
+      </div>
+      {form.subagent && <div class="muted card-meta">Asked by a subagent working for this chat.</div>}
       {shown.map((field) => (
         <div key={field.key}>
           <Field

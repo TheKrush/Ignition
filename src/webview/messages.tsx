@@ -189,19 +189,22 @@ function Thought({ part, final }: { part: TextPart; final: boolean }) {
   );
 }
 
-/** One line for what was done between two pieces of the reply; open while it runs or after a failure. */
+/** One line for what was done between two pieces of the reply; collapsed by default except on failure. */
 function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
   const status = block.live ? 'running' : block.failed ? 'error' : 'completed';
-  // Once the user has opened or closed it, their choice stands.
+  // Once the user has opened or closed it, their choice stands across streaming updates.
   const [chosen, setChosen] = useState<boolean>();
-  const open = chosen ?? (block.live || block.failed > 0);
+  const open = chosen ?? block.failed > 0;
   return (
     <details class={`activity ${status}`} open={open}>
       <summary onClick={(event) => (event.preventDefault(), setChosen(!open))}>
         <span class="status" role="img" aria-label={status === 'error' ? 'failed' : status}>
           {STATUS[status]}
         </span>
-        <span class="summary">{activitySummary(block.parts, duration)}</span>
+        <span class="summary">
+          {block.live ? 'Running · ' : ''}
+          {activitySummary(block.parts, duration)}
+        </span>
         {block.failed > 0 && <span class="failed">{block.failed} failed</span>}
       </summary>
       <div class="steps">
@@ -366,8 +369,8 @@ export function Response({
             </span>
           )}
           {footer && (
-            <span class="ran" title={`${last.model.providerID}/${last.model.id}`}>
-              Ran with {last.route?.label} · {last.agent}
+            <span class="ran" title={`Model: ${last.model.providerID}/${last.model.id}${last.model.variant ? `#${last.model.variant}` : ''}\nAgent: ${last.agent}`}>
+              Model: {last.route?.label} · Agent: {last.agent}
             </span>
           )}
         </div>
