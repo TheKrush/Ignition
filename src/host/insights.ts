@@ -134,7 +134,15 @@ export async function readInsights(
             ? { sessionID, from: range.from, to: range.to, context: 3 }
             : { sessionID, from: range.from, context: 3 };
         const diff = await api.diff(query, within());
-        return { files: mapDiffEntries(diff), scope };
+        const mapped = mapDiffEntries(diff);
+        if (mapped.length > 0 || !range.to || range.to === range.from) {
+          return { files: mapped, scope };
+        }
+        // Multi-turn range returned empty (e.g. older boundary without snapshots); check default latest turn.
+        const latest = await api.diff({ sessionID, context: 3 }, within()).catch(() => undefined);
+        const latestMapped = mapDiffEntries(latest);
+        if (latestMapped.length > 0) return { files: latestMapped, scope: 'turn' };
+        return { files: [], scope };
       } catch (rangeError) {
         // Multi-turn range can fail (e.g. location change across turns); fall back to the latest turn if possible.
         try {

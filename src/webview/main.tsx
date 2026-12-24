@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hasReplyText, presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
-import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type ViewState } from '../core/protocol';
+import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type SubagentView, type ViewState } from '../core/protocol';
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
@@ -550,6 +550,191 @@ function StopIcon() {
   );
 }
 
+function formatDurationShort(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (mins < 60) return `${mins}m ${rem}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
+function subagentStatusLabel(item: SubagentView): string {
+  if (item.status === 'waiting') {
+    if (item.waiting === 'both') return 'Needs approval & answer';
+    if (item.waiting === 'question') return 'Needs answer';
+    return 'Needs approval';
+  }
+  if (item.status === 'running') return 'Running';
+  if (item.status === 'completed') return 'Completed';
+  if (item.status === 'failed') return 'Failed';
+  if (item.status === 'interrupted') return 'Interrupted';
+  return 'Unknown';
+}
+
+function subagentGlyph(status: SubagentView['status']): string {
+  if (status === 'waiting') return '!';
+  if (status === 'running') return '●';
+  if (status === 'completed') return '✓';
+  if (status === 'failed') return '✕';
+  if (status === 'interrupted') return '■';
+  return '?';
+}
+
+function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<SubagentView[]>([]);
+  const [error, setError] = useState<string | undefined>();
+  const [disconnected, setDisconnected] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  const running = state.agentsRunning ?? 0;
+  const waiting = state.agentsWaiting ?? 0;
+  const total = state.agentsTotal ?? 0;
+  const visible = running > 0 || waiting > 0 || total > 0;
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    post({ type: 'listSubagents' });
+  }, [open, state.sessionID, running, waiting, total]);
+
+  useEffect(() => {
+    if (!open) return;
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'subagents') return;
+      if (state.sessionID && message.sessionID && message.sessionID !== state.sessionID) return;
+      setLoading(false);
+      setItems(message.items);
+      setError(message.error);
+      setDisconnected(!!message.disconnected);
+      setNow(Date.now());
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, [open, state.sessionID]);
+
+  useEffect(() => {
+    if (!open) return;
+    const hasLive = items.some((item) => (item.status === 'running' || item.status === 'waiting') && typeof item.startedAt === 'number');
+    if (!hasLive) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [open, items]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!visible) return null;
+
+  const chipLabel =
+    waiting > 0
+      ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} attention`
+      : running > 0
+        ? `${running} ${running === 1 ? 'agent' : 'agents'} running`
+        : `${total} ${total === 1 ? 'agent' : 'agents'}`;
+
+  return (
+    <div class="agents-wrap" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        class={`chip agents-chip${waiting > 0 ? ' attention' : running > 0 ? ' active' : ' muted'}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        disabled={!ready && !open}
+        title="Inspect associated subagents"
+        onClick={() => setOpen((was) => !was)}
+      >
+        {chipLabel}
+      </button>
+      {open && (
+        <div class="agents-popover" role="dialog" aria-label="Associated subagents">
+          <div class="agents-head">
+            <span class="agents-title">Agents</span>
+            <button
+              type="button"
+              class="link"
+              disabled={loading}
+              onClick={() => {
+                setLoading(true);
+                post({ type: 'listSubagents' });
+              }}
+            >
+              {loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+          {error || disconnected ? (
+            <div class="agents-state error" role="alert">
+              <span>{error ?? 'OpenCode is not connected.'}</span>
+            </div>
+          ) : loading && items.length === 0 ? (
+            <div class="agents-state">Loading subagents…</div>
+          ) : items.length === 0 ? (
+            <div class="agents-state">No associated subagents recorded.</div>
+          ) : (
+            <ul class="agents-list" role="list">
+              {items.map((item) => {
+                const elapsed =
+                  typeof item.startedAt === 'number'
+                    ? item.status === 'running' || item.status === 'waiting'
+                      ? formatDurationShort(now - item.startedAt)
+                      : typeof item.endedAt === 'number' && item.endedAt >= item.startedAt
+                        ? formatDurationShort(item.endedAt - item.startedAt)
+                        : undefined
+                    : undefined;
+                const detail = [item.model, item.agent, subagentStatusLabel(item), elapsed].filter(Boolean).join(' · ');
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      class={`agent-row ${item.status}`}
+                      title={`Open subagent conversation: ${item.title}`}
+                      onClick={() => {
+                        setOpen(false);
+                        post({ type: 'openChat', sessionID: item.id });
+                      }}
+                    >
+                      <span class={`agent-glyph ${item.status}`} aria-hidden="true">
+                        {subagentGlyph(item.status)}
+                      </span>
+                      <span class="agent-info">
+                        <span class="agent-title">{item.title}</span>
+                        <span class="agent-meta">{detail}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
   const ready = state.connection.status === 'ready';
   const [editing, setEditing] = useState(false);
@@ -668,6 +853,16 @@ function Header({ state }: { state: ViewState }) {
           </div>
         ) : (
           <div class="header-title-group">
+            {state.parentSessionID && (
+              <button
+                type="button"
+                class="chip parent-link"
+                title="Return to parent conversation"
+                onClick={() => post({ type: 'openChat', sessionID: state.parentSessionID! })}
+              >
+                {'\u2190'} Parent
+              </button>
+            )}
             <button
               type="button"
               class="title-button"
@@ -691,23 +886,47 @@ function Header({ state }: { state: ViewState }) {
             )}
           </div>
         )}
-        {state.changes && state.changes.files > 0 && (
-          <button
-            type="button"
-            class="header-changes"
-            aria-label={
-              `${state.changes.scope === 'session' ? 'Session' : state.changes.scope === 'loaded' ? 'Loaded turns' : 'Latest turn'} changes: ` +
-              `+${state.changes.added} \u2212${state.changes.removed} across ${state.changes.files} file${state.changes.files === 1 ? '' : 's'}. Click to review.`
-            }
-            title={
-              `${state.changes.scope === 'session' ? 'Session changes' : state.changes.scope === 'loaded' ? 'Loaded turns changes' : 'Latest turn changes'} ` +
-              `(${state.changes.files} file${state.changes.files === 1 ? '' : 's'}, as recorded by OpenCode). Click to review.`
-            }
-            onClick={() => post({ type: 'showChanges' })}
-          >
-            <span class="diff-added">+{state.changes.added}</span>
-            <span class="diff-removed">{'\u2212'}{state.changes.removed}</span>
-          </button>
+        {state.sessionID && (
+          state.changes && state.changes.files > 0 ? (
+            <button
+              type="button"
+              class="header-changes"
+              aria-label={
+                `${state.changes.scope === 'session' ? 'Session' : state.changes.scope === 'loaded' ? 'Loaded turns' : 'Latest turn'} changes: ` +
+                `+${state.changes.added} \u2212${state.changes.removed} across ${state.changes.files} file${state.changes.files === 1 ? '' : 's'}. Click to review.`
+              }
+              title={
+                `${state.changes.scope === 'session' ? 'Session changes' : state.changes.scope === 'loaded' ? 'Loaded turns changes' : 'Latest turn changes'} ` +
+                `(${state.changes.files} file${state.changes.files === 1 ? '' : 's'}, as recorded by OpenCode). Click to review.`
+              }
+              onClick={() => post({ type: 'showChanges' })}
+            >
+              <span class="diff-added">+{state.changes.added}</span>
+              <span class="diff-removed">{'\u2212'}{state.changes.removed}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              class="header-changes muted"
+              aria-label={
+                state.changesUnavailable
+                  ? 'Session changes unavailable. Click to open Changes.'
+                  : state.changes
+                    ? 'No file changes recorded by OpenCode. Click to open Changes.'
+                    : 'Review session changes'
+              }
+              title={
+                state.changesUnavailable
+                  ? 'Session changes could not be read from OpenCode. Click to open Changes and retry.'
+                  : state.changes
+                    ? 'No file changes recorded by OpenCode for this session. Click to open Changes.'
+                    : 'Review session changes recorded by OpenCode.'
+              }
+              onClick={() => post({ type: 'showChanges' })}
+            >
+              Changes
+            </button>
+          )
         )}
         <RecentChats state={state} />
         <button class="icon" aria-label="New chat" title="New chat" disabled={!ready} onClick={() => post({ type: 'startNewChat' })}>
@@ -934,11 +1153,7 @@ function Composer({
           </button>
         )}
         <span class="spacer" />
-        {!!state.agentsRunning && (
-          <span class="chip muted" role="status" title="Subagents of this chat that are running">
-            {state.agentsRunning > 1 ? `${state.agentsRunning} agents` : '1 agent'} running
-          </span>
-        )}
+        <SubagentInspector state={state} ready={ready} />
         <InactivityControl state={state} />
         <Context state={state} />
         <span class="send-group">

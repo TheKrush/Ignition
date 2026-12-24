@@ -149,6 +149,7 @@ export class Chat {
   onChangesUpdated?: (snapshot: ChangesSnapshot) => void;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
+  private subagentCount?: { sessionID: string; count: number };
   private insightReads = 0;
   private lastActivityAt?: number;
   /** Armed by stop() so a queued inbox item is dispatched once interruption is confirmed. */
@@ -311,9 +312,16 @@ export class Chat {
           }
         : {}),
       ...(insights?.files.length ? { changedFiles: insights.files.length } : {}),
-      ...(insights?.files.length ? { changes: summarizeChanges(insights.files, insights.diffScope ?? 'turn') } : {}),
+      ...(insights?.filesUnavailable
+        ? { changesUnavailable: true }
+        : insights
+          ? { changes: summarizeChanges(insights.files, insights.diffScope ?? 'turn') }
+          : {}),
       connection: this.hub.connection,
       sessionID: this.sessionID,
+      ...(this.session?.id && this.hub.parents.get(this.session.id)
+        ? { parentSessionID: this.hub.parents.get(this.session.id) }
+        : {}),
       title: this.session?.title,
       ...(typeof this.lastActivityAt === 'number' ? { lastActivityAt: this.lastActivityAt } : {}),
       busy: this.busy,
@@ -345,6 +353,8 @@ export class Chat {
       hasEarlier: !!this.earlier,
       compacting: this.compacting,
       agentsRunning: id ? this.hub.runningAgents(id) : 0,
+      agentsWaiting: id ? this.hub.waitingAgents(id) : 0,
+      ...(id && this.subagentCount?.sessionID === id ? { agentsTotal: this.subagentCount.count } : {}),
       slash: this.hub.slash,
       versionNote: versionNote(this.hub.version),
       ...this.scheduledState(),
@@ -663,6 +673,20 @@ export class Chat {
     }
     this.postState();
     this.onChangesUpdated?.(this.changesSnapshot());
+    void this.refreshSubagentCount(sessionID);
+  }
+
+  private async refreshSubagentCount(sessionID: string): Promise<void> {
+    if (!this.hub.client) return;
+    try {
+      const items = await this.hub.subagents(sessionID);
+      if (this.session?.id !== sessionID) return;
+      if (this.subagentCount?.sessionID === sessionID && this.subagentCount.count === items.length) return;
+      this.subagentCount = { sessionID, count: items.length };
+      this.postState();
+    } catch {
+      // Leave existing count or omit when unavailable.
+    }
   }
 
   private async showChanges(): Promise<void> {
@@ -1758,6 +1782,8 @@ export class Chat {
       case 'loadOlderRecentChats':
         this.hub.loadOlderSessions();
         return this.listRecentChats('');
+      case 'listSubagents':
+        return this.listSubagents();
       case 'openChat':
         return this.onOpenChat ? this.onOpenChat(message.sessionID) : void this.open(message.sessionID);
       case 'checkSubmission':
@@ -1861,6 +1887,28 @@ export class Chat {
     return requests
       .filter((request) => this.hub.belongsTo(request.sessionID, id))
       .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
+  }
+
+  private async listSubagents(): Promise<void> {
+    const sessionID = this.session?.id;
+    if (!sessionID) {
+      this.post({ type: 'subagents', sessionID: '', items: [] });
+      return;
+    }
+    if (!this.hub.client) {
+      this.post({ type: 'subagents', sessionID, items: [], disconnected: true, error: 'OpenCode is not connected.' });
+      return;
+    }
+    try {
+      const items = await this.hub.subagents(sessionID);
+      if (this.session?.id !== sessionID) return;
+      this.subagentCount = { sessionID, count: items.length };
+      this.post({ type: 'subagents', sessionID, items });
+      this.postState();
+    } catch (error) {
+      if (this.session?.id !== sessionID) return;
+      this.post({ type: 'subagents', sessionID, items: [], error: errorText(error) });
+    }
   }
 
   private async listRecentChats(query: string): Promise<void> {

@@ -131,6 +131,20 @@ export interface SessionChangesSummary {
   scope: DiffScope;
 }
 
+export type SubagentStatus = 'waiting' | 'running' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+
+export interface SubagentView {
+  id: string;
+  title: string;
+  agent?: string;
+  model?: string;
+  status: SubagentStatus;
+  startedAt?: number;
+  endedAt?: number;
+  waiting?: 'permission' | 'question' | 'both';
+  parentID: string;
+}
+
 export interface ViewState {
   /** Prompts scheduled for this chat. */
   scheduled?: ScheduledView[];
@@ -139,10 +153,17 @@ export interface ViewState {
   changedFiles?: number;
   /** Session-attributed line and file change summary from OpenCode. */
   changes?: SessionChangesSummary;
+  /** True when OpenCode could not retrieve session diffs. */
+  changesUnavailable?: boolean;
   /** Subagents of this chat that are running. */
   agentsRunning?: number;
+  /** Subagents of this chat that are waiting on a permission or question. */
+  agentsWaiting?: number;
+  /** Total known subagents of this chat (including completed). */
+  agentsTotal?: number;
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
+  parentSessionID?: string;
   title?: string;
   /** Epoch ms of the last recorded session activity (idle or updated time). */
   lastActivityAt?: number;
@@ -195,7 +216,8 @@ export type HostMessage =
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'copied'; copyID: string; ok: boolean; error?: string }
   | { type: 'renamed'; ok: boolean; error?: string }
-  | { type: 'recentChats'; items: RecentChatItem[]; more: boolean; query: string; scope: 'loaded' | 'server'; error?: string; disconnected?: boolean };
+  | { type: 'recentChats'; items: RecentChatItem[]; more: boolean; query: string; scope: 'loaded' | 'server'; error?: string; disconnected?: boolean }
+  | { type: 'subagents'; sessionID: string; items: SubagentView[]; error?: string; disconnected?: boolean };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -232,6 +254,7 @@ export type WebviewMessage =
   | { type: 'renameChat'; title: string }
   | { type: 'listRecentChats'; query?: string }
   | { type: 'loadOlderRecentChats' }
+  | { type: 'listSubagents' }
   | { type: 'openChat'; sessionID: string }
   /** For a message whose delivery could not be confirmed. */
   | { type: 'checkSubmission' }

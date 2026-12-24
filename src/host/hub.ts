@@ -3,8 +3,8 @@
 import { slashEntries, type SlashEntry } from '../core/slash';
 import { safeErrorText } from '../core/errors';
 import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
-import type { Catalog, ModelRef } from '../core/models';
-import type { FormView, PermissionView, ViewState } from '../core/protocol';
+import { modelLabel, type Catalog, type ModelRef } from '../core/models';
+import type { FormView, PermissionView, SubagentStatus, SubagentView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
 import type { Client, ServerEvent } from './connection';
 import type { Scheduler } from './scheduler';
@@ -511,6 +511,104 @@ export class Hub {
   /** How many subagents below this chat are running. */
   runningAgents(sessionID: string): number {
     return [...this.active].filter((id) => id !== sessionID && this.belongsTo(id, sessionID)).length;
+  }
+
+  /** How many distinct subagents below this chat are waiting on a permission or question. */
+  waitingAgents(sessionID: string): number {
+    const ids = new Set<string>();
+    for (const request of [...this.permissions, ...this.forms]) {
+      if (request.sessionID !== sessionID && this.belongsTo(request.sessionID, sessionID)) {
+        ids.add(request.sessionID);
+      }
+    }
+    return ids.size;
+  }
+
+  /** Associated subagent sessions of `sessionID` from OpenCode, ordered by attention > running > recency. */
+  async subagents(sessionID: string): Promise<SubagentView[]> {
+    if (!this.client) throw new Error('OpenCode is not connected.');
+    const client = this.client;
+    const response: any = await client.session.list(
+      { directory: this.directory, parentID: sessionID, order: 'desc' as const, limit: 50 },
+      within(),
+    );
+    const listed: any[] = Array.isArray(response?.data) ? response.data : [];
+    const byId = new Map<string, any>();
+    for (const child of listed) {
+      if (!child?.id) continue;
+      this.parents.set(child.id, child.parentID ?? sessionID);
+      byId.set(child.id, child);
+    }
+
+    // Include any active or waiting descendant (e.g. nested subagent) not already in the direct list.
+    const extraIds = new Set<string>();
+    for (const id of this.active) {
+      if (id !== sessionID && !byId.has(id) && this.belongsTo(id, sessionID)) extraIds.add(id);
+    }
+    for (const req of [...this.permissions, ...this.forms]) {
+      if (req.sessionID !== sessionID && !byId.has(req.sessionID) && this.belongsTo(req.sessionID, sessionID)) {
+        extraIds.add(req.sessionID);
+      }
+    }
+    for (const id of extraIds) {
+      const info = await client.session.get({ sessionID: id }, within()).catch(() => undefined);
+      if (info?.id) {
+        this.parents.set(info.id, info.parentID ?? sessionID);
+        byId.set(info.id, info);
+      } else {
+        byId.set(id, { id, parentID: this.parents.get(id) ?? sessionID, title: '' });
+      }
+    }
+
+    const toNum = (v: unknown): number | undefined => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string') {
+        const parsed = Date.parse(v);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return undefined;
+    };
+
+    const items: SubagentView[] = [];
+    for (const child of byId.values()) {
+      const id = String(child.id);
+      const hasPerm = this.permissions.some((p) => this.belongsTo(p.sessionID, id));
+      const hasForm = this.forms.some((f) => this.belongsTo(f.sessionID, id));
+      const waiting: SubagentView['waiting'] =
+        hasPerm && hasForm ? 'both' : hasPerm ? 'permission' : hasForm ? 'question' : undefined;
+      const running = this.active.has(id) || this.runningAgents(id) > 0;
+      const startedAt = toNum(child.time?.busy) ?? toNum(child.time?.created);
+      const endedAt = !waiting && !running ? toNum(child.time?.idle) : undefined;
+      let status: SubagentStatus = 'unknown';
+      if (waiting) status = 'waiting';
+      else if (running) status = 'running';
+      else if (child.outcome === 'succeeded') status = 'completed';
+      else if (child.outcome === 'failed') status = 'failed';
+      else if (child.outcome === 'interrupted') status = 'interrupted';
+      else if (endedAt !== undefined) status = 'completed';
+
+      const modelRef =
+        child.model?.providerID && child.model?.id
+          ? { providerID: String(child.model.providerID), id: String(child.model.id), ...(child.model.variant ? { variant: String(child.model.variant) } : {}) }
+          : undefined;
+      const model = modelRef ? (this.catalog ? modelLabel(this.catalog, modelRef) : `${modelRef.providerID}/${modelRef.id}`) : undefined;
+
+      items.push({
+        id,
+        title: typeof child.title === 'string' && child.title.trim() ? child.title.trim() : `Subagent ${id.slice(0, 8)}`,
+        ...(typeof child.agent === 'string' && child.agent ? { agent: child.agent } : {}),
+        ...(model ? { model } : {}),
+        status,
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(waiting ? { waiting } : {}),
+        parentID: typeof child.parentID === 'string' ? child.parentID : sessionID,
+      });
+    }
+
+    const rank = (s: SubagentStatus): number => (s === 'waiting' ? 0 : s === 'running' ? 1 : 2);
+    items.sort((a, b) => rank(a.status) - rank(b.status) || (b.startedAt ?? 0) - (a.startedAt ?? 0));
+    return items;
   }
 
   /** True when a permission approval or question is waiting on this chat or any of its subagents. */

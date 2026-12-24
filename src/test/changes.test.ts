@@ -110,8 +110,35 @@ test('Chat exposes session-attributed change summary, triggers onShowChanges, an
   failDiff = true;
   await chat.refreshChanges();
   assert.equal(chat.state().changes, undefined);
+  assert.equal(chat.state().changesUnavailable, true);
   assert.equal(chat.changesSnapshot().unavailable, true);
   assert.equal(chat.changesSnapshot().error, 'diff unavailable');
+});
+
+test('readInsights checks latest turn when multi-turn range returns empty, and Chat distinguishes zero changes from unavailable', async () => {
+  const queries: any[] = [];
+  const client = {
+    experimental: { session: { contextUsage: async () => ({}) } },
+    session: {
+      diff: async (q: any) => {
+        queries.push(q);
+        if (q.from && q.to) return [];
+        return [{ file: 'src/latest.ts', status: 'modified', additions: 3, deletions: 1, patch: '@@' }];
+      },
+    },
+  } as never;
+
+  const res = await readInsights(client, 'ses_1', undefined, { from: 'u1', to: 'u2', partial: false });
+  assert.equal(queries.length, 2);
+  assert.equal(res.diffScope, 'turn');
+  assert.equal(res.files.length, 1);
+
+  const { client: hubClient, chat } = await readyHub();
+  (hubClient.session as any).diff = async () => [];
+  await chat.open('ses_1');
+  await chat.refreshChanges();
+  assert.deepEqual(chat.state().changes, { files: 0, added: 0, removed: 0, scope: 'session' });
+  assert.equal(chat.state().changesUnavailable, undefined);
 });
 
 test('parseChangesRequest validates webview requests', () => {

@@ -25,6 +25,7 @@ const NO_FIELDS = new Set([
   'refreshChat',
   'startNewChat',
   'loadOlderRecentChats',
+  'listSubagents',
   'checkSubmission',
   'resendSubmission',
   'discardSubmission',
