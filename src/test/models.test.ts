@@ -137,3 +137,24 @@ test('a provider filter shows only that provider, and what is picked is what res
   const picked = { providerID: listed[0].providerID, id: listed[0].id };
   assert.deepEqual(resolveSelection({ catalog, pickedModel: picked }).model, picked);
 });
+
+test('favorites are sorted alphabetically by display name with provider tie-breaker while recents stay in recency order', () => {
+  const multi: Catalog = {
+    models: [
+      model('zprov', 'm1', { name: 'Alpha' }),
+      model('aprov', 'm2', { name: 'Alpha' }),
+      model('aprov', 'm3', { name: 'Zeta' }),
+      model('aprov', 'm4', { name: 'Beta' }),
+    ],
+    agents: [agent('free')],
+  };
+  const sections = pickerSections(
+    multi,
+    ['aprov/m3', 'zprov/m1', 'aprov/m2'],
+    ['aprov/m4', 'aprov/m3'],
+  );
+  const favs = sections.find((s) => s.kind === 'favorite')!.models.map(modelKey);
+  assert.deepEqual(favs, ['aprov/m2', 'zprov/m1', 'aprov/m3']);
+  const recents = sections.find((s) => s.kind === 'recent')!.models.map(modelKey);
+  assert.deepEqual(recents, ['aprov/m4']);
+});

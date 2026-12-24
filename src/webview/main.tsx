@@ -911,7 +911,12 @@ function Composer({
           {selection.source && <small>({selection.source})</small>}
         </button>
         {selection.hasVariants && (
-          <button class="chip" disabled={!ready || busy} title="Reasoning effort" onClick={() => post({ type: 'pickVariant' })}>
+          <button
+            class="chip"
+            disabled={!ready || busy}
+            title={`Reasoning effort: ${selection.variant ?? 'default (model/provider default)'}`}
+            onClick={() => post({ type: 'pickVariant' })}
+          >
             <small>Reasoning:</small> <span>{selection.variant ?? 'default'}</span>
           </button>
         )}

@@ -204,7 +204,9 @@ export function pickerSections(
 ): PickerSection[] {
   const models = catalog.models.filter((model) => !providerID || model.providerID === providerID);
   const starred = new Set(favorites);
-  const top = models.filter((model) => starred.has(modelKey(model)));
+  const top = models
+    .filter((model) => starred.has(modelKey(model)))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.providerName.localeCompare(b.providerName) || modelKey(a).localeCompare(modelKey(b)));
   const lately = recent.filter((key) => !starred.has(key)).flatMap((key) => models.filter((model) => modelKey(model) === key));
   const listed = new Set(lately.map(modelKey));
   const providers = new Map<string, PickerSection>();

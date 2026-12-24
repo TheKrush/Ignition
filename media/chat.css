@@ -5,98 +5,41 @@
   --muted: var(--vscode-descriptionForeground);
   --code-bg: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12));
   --surface-card: var(--vscode-input-background, var(--vscode-editorWidget-background));
+  --scroll-thumb: color-mix(in srgb, var(--vscode-foreground) 30%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--vscode-foreground) 48%, transparent);
+  --scroll-thumb-active: color-mix(in srgb, var(--vscode-foreground) 65%, transparent);
 }
 
-.transcript,
-.queue,
-.requests,
-.recent-list,
-.markdown pre,
-.tool pre,
-.resources,
-textarea,
-.user-text.expanded,
-.popover,
-.scheduled,
-.slash {
-  scrollbar-width: thin;
-  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
+.vscode-high-contrast,
+.vscode-high-contrast-light {
+  --scroll-thumb: var(--vscode-contrastBorder, var(--vscode-foreground));
+  --scroll-thumb-hover: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
+  --scroll-thumb-active: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
 }
 
-.transcript::-webkit-scrollbar,
-.queue::-webkit-scrollbar,
-.requests::-webkit-scrollbar,
-.recent-list::-webkit-scrollbar,
-.markdown pre::-webkit-scrollbar,
-.tool pre::-webkit-scrollbar,
-.resources::-webkit-scrollbar,
-textarea::-webkit-scrollbar,
-.user-text.expanded::-webkit-scrollbar,
-.popover::-webkit-scrollbar,
-.scheduled::-webkit-scrollbar,
-.slash::-webkit-scrollbar {
+*::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-.transcript::-webkit-scrollbar-thumb,
-.queue::-webkit-scrollbar-thumb,
-.requests::-webkit-scrollbar-thumb,
-.recent-list::-webkit-scrollbar-thumb,
-.markdown pre::-webkit-scrollbar-thumb,
-.tool pre::-webkit-scrollbar-thumb,
-.resources::-webkit-scrollbar-thumb,
-textarea::-webkit-scrollbar-thumb,
-.user-text.expanded::-webkit-scrollbar-thumb,
-.popover::-webkit-scrollbar-thumb,
-.scheduled::-webkit-scrollbar-thumb,
-.slash::-webkit-scrollbar-thumb {
-  background: var(--vscode-scrollbarSlider-background, var(--border));
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
   border-radius: 3px;
 }
 
-.transcript::-webkit-scrollbar-thumb:hover,
-.queue::-webkit-scrollbar-thumb:hover,
-.requests::-webkit-scrollbar-thumb:hover,
-.recent-list::-webkit-scrollbar-thumb:hover,
-.markdown pre::-webkit-scrollbar-thumb:hover,
-.tool pre::-webkit-scrollbar-thumb:hover,
-.resources::-webkit-scrollbar-thumb:hover,
-textarea::-webkit-scrollbar-thumb:hover,
-.user-text.expanded::-webkit-scrollbar-thumb:hover,
-.popover::-webkit-scrollbar-thumb:hover,
-.scheduled::-webkit-scrollbar-thumb:hover,
-.slash::-webkit-scrollbar-thumb:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--muted));
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
 }
 
-.transcript::-webkit-scrollbar-track,
-.queue::-webkit-scrollbar-track,
-.requests::-webkit-scrollbar-track,
-.recent-list::-webkit-scrollbar-track,
-.markdown pre::-webkit-scrollbar-track,
-.tool pre::-webkit-scrollbar-track,
-.resources::-webkit-scrollbar-track,
-textarea::-webkit-scrollbar-track,
-.user-text.expanded::-webkit-scrollbar-track,
-.popover::-webkit-scrollbar-track,
-.scheduled::-webkit-scrollbar-track,
-.slash::-webkit-scrollbar-track {
+*::-webkit-scrollbar-thumb:active {
+  background: var(--scroll-thumb-active);
+}
+
+*::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.transcript::-webkit-scrollbar-button,
-.queue::-webkit-scrollbar-button,
-.requests::-webkit-scrollbar-button,
-.recent-list::-webkit-scrollbar-button,
-.markdown pre::-webkit-scrollbar-button,
-.tool pre::-webkit-scrollbar-button,
-.resources::-webkit-scrollbar-button,
-textarea::-webkit-scrollbar-button,
-.user-text.expanded::-webkit-scrollbar-button,
-.popover::-webkit-scrollbar-button,
-.scheduled::-webkit-scrollbar-button,
-.slash::-webkit-scrollbar-button {
+*::-webkit-scrollbar-button {
   display: none;
 }
 
@@ -783,8 +726,6 @@ summary:active {
   flex: none;
   max-height: 10em;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
 }
 
 .pending > .working,
@@ -1491,8 +1432,6 @@ textarea::placeholder {
   gap: 1px;
   overflow-y: auto;
   min-height: 0;
-  scrollbar-width: thin;
-  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
 }
 
 .recent-item {

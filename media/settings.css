@@ -3,6 +3,42 @@
   --accent: var(--vscode-charts-blue);
   --border: var(--vscode-widget-border, var(--vscode-panel-border));
   --muted: var(--vscode-descriptionForeground);
+  --scroll-thumb: color-mix(in srgb, var(--vscode-foreground) 30%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--vscode-foreground) 48%, transparent);
+  --scroll-thumb-active: color-mix(in srgb, var(--vscode-foreground) 65%, transparent);
+}
+
+.vscode-high-contrast,
+.vscode-high-contrast-light {
+  --scroll-thumb: var(--vscode-contrastBorder, var(--vscode-foreground));
+  --scroll-thumb-hover: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
+  --scroll-thumb-active: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 3px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--scroll-thumb-active);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
 }
 
 * {

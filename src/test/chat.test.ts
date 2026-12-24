@@ -643,3 +643,35 @@ test('tab activity precedence prefers waiting over running over idle and include
   assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'idle');
   hub.dispose();
 });
+
+test('switching from a variant-capable model to a variantless model clears incompatible variant and hides control', async () => {
+  const picks = ['opencode/mimo', 'high', 'lmstudio/qwen'];
+  const { chat, client, calls, hub } = await readyHub({}, picks);
+  await chat.pickModel();
+  assert.equal(chat.state().selection.hasVariants, true);
+  await chat.pickVariant();
+  assert.equal(chat.state().selection.variant, 'high');
+  await chat.send('with high effort');
+  const created = calls.find((c) => c.method === 'session.create');
+  assert.equal(created?.input.model.variant, 'high');
+
+  client.session.active = async () => ({});
+  client.session.get = async () => ({
+    id: 'ses_1',
+    title: 'Chat',
+    agent: 'plan',
+    model: { providerID: 'opencode', id: 'mimo', variant: 'high' },
+    location: { directory: '/work' },
+  });
+  chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
+
+  // Switch to qwen (no variants): hasVariants becomes false, incompatible variant is stripped.
+  await chat.pickModel();
+  assert.equal(chat.state().selection.hasVariants, false);
+  assert.equal(chat.state().selection.variant, undefined);
+  await chat.send('without variants');
+  const switched = calls.filter((c) => c.method === 'session.switchModel').at(-1);
+  assert.equal(switched?.input.model.id, 'qwen');
+  assert.equal(switched?.input.model.variant, undefined);
+  hub.dispose();
+});
