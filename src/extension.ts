@@ -12,6 +12,7 @@ import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, tabActivityState, type TabActivityState } from './host/hub';
 import { openSettings } from './settingsPanel';
+import { ChangesReviewManager } from './changesPanel';
 import { Sidebar, type Node } from './sidebar';
 import { plain, type Attachment, type PickRequest, type Ui } from './host/ui';
 
@@ -381,6 +382,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const changesReview = new ChangesReviewManager(context, hub, ui);
+
   const newChat = (): Chat => {
     const chat: Chat = hub.createChat((message) => {
       // A view a chat has just moved to is not listening yet. Text handed back now is kept for it.
@@ -391,6 +394,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       void sinks.get(chat)?.postMessage(message);
     });
+    chat.onShowChanges = (snapshot) => changesReview.open(snapshot, () => chat.refreshChanges());
+    chat.onChangesUpdated = (snapshot) => changesReview.update(snapshot);
     return chat;
   };
 
@@ -759,6 +764,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }),
     command('openSettings', () => openSettings(context, hub)),
+    changesReview,
     command('managePermissions', async () => {
       try {
         const safe = (value: string) => value.replaceAll('$(', '$\u200b(');

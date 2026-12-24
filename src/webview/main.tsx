@@ -691,9 +691,22 @@ function Header({ state }: { state: ViewState }) {
             )}
           </div>
         )}
-        {!!state.changedFiles && (
-          <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
-            ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
+        {state.changes && state.changes.files > 0 && (
+          <button
+            type="button"
+            class="header-changes"
+            aria-label={
+              `${state.changes.scope === 'session' ? 'Session' : state.changes.scope === 'loaded' ? 'Loaded turns' : 'Latest turn'} changes: ` +
+              `+${state.changes.added} \u2212${state.changes.removed} across ${state.changes.files} file${state.changes.files === 1 ? '' : 's'}. Click to review.`
+            }
+            title={
+              `${state.changes.scope === 'session' ? 'Session changes' : state.changes.scope === 'loaded' ? 'Loaded turns changes' : 'Latest turn changes'} ` +
+              `(${state.changes.files} file${state.changes.files === 1 ? '' : 's'}, as recorded by OpenCode). Click to review.`
+            }
+            onClick={() => post({ type: 'showChanges' })}
+          >
+            <span class="diff-added">+{state.changes.added}</span>
+            <span class="diff-removed">{'\u2212'}{state.changes.removed}</span>
           </button>
         )}
         <RecentChats state={state} />

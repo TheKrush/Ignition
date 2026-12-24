@@ -46,6 +46,18 @@ if (tests) {
       jsxImportSource: 'preact',
       minify: !watch,
     },
+    {
+      bundle: true,
+      platform: 'browser',
+      format: 'iife',
+      target: 'es2022',
+      logLevel: 'warning',
+      entryPoints: ['src/webview/changes.tsx'],
+      outfile: 'out/changes.js',
+      jsx: 'automatic',
+      jsxImportSource: 'preact',
+      minify: !watch,
+    },
   ];
   for (const options of builds) {
     if (watch) await (await esbuild.context(options)).watch();

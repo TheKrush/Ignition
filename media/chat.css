@@ -5,9 +5,9 @@
   --muted: var(--vscode-descriptionForeground);
   --code-bg: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12));
   --surface-card: var(--vscode-input-background, var(--vscode-editorWidget-background));
-  --scroll-thumb: color-mix(in srgb, var(--vscode-foreground) 30%, transparent);
-  --scroll-thumb-hover: color-mix(in srgb, var(--vscode-foreground) 48%, transparent);
-  --scroll-thumb-active: color-mix(in srgb, var(--vscode-foreground) 65%, transparent);
+  --scroll-thumb: color-mix(in srgb, var(--vscode-foreground) 42%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--vscode-foreground) 60%, transparent);
+  --scroll-thumb-active: color-mix(in srgb, var(--vscode-foreground) 75%, transparent);
 }
 
 .vscode-high-contrast,
@@ -17,34 +17,10 @@
   --scroll-thumb-active: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
 }
 
-*::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-*::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
-  border-radius: 3px;
-}
-
-*::-webkit-scrollbar-thumb:hover {
-  background: var(--scroll-thumb-hover);
-}
-
-*::-webkit-scrollbar-thumb:active {
-  background: var(--scroll-thumb-active);
-}
-
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-*::-webkit-scrollbar-button {
-  display: none;
-}
-
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 html,
@@ -146,6 +122,38 @@ header {
 
 .title-button:hover:not(:disabled) {
   background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.header-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.header-changes:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.header-changes:active:not(:disabled) {
+  background: var(--vscode-list-activeSelectionBackground);
+}
+
+.diff-added {
+  color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-testing-iconPassed, #2ea043));
+}
+
+.diff-removed {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-testing-iconFailed, #f85149));
 }
 
 .title-button:disabled {

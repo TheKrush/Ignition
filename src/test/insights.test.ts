@@ -16,12 +16,20 @@ test('context and changed files are read, and a reading that is missing is left 
   assert.equal(unmeasured.context, undefined);
 });
 
-test('a server without these reads marks context unavailable and keeps files empty', async () => {
+test('a server without these reads marks context and files unavailable and keeps files empty', async () => {
   const fail = () => {
     throw new Error('not found');
   };
-  assert.deepEqual(await readInsights(client(fail, fail), 'ses_1', undefined), { contextUnavailable: true, files: [] });
-  assert.deepEqual(await readInsights({} as never, 'ses_1', undefined), { contextUnavailable: true, files: [] });
+  const first = await readInsights(client(fail, fail), 'ses_1', undefined);
+  assert.equal(first.contextUnavailable, true);
+  assert.equal(first.filesUnavailable, true);
+  assert.equal(first.filesError, 'not found');
+  assert.deepEqual(first.files, []);
+
+  const second = await readInsights({} as never, 'ses_1', undefined);
+  assert.equal(second.contextUnavailable, true);
+  assert.equal(second.filesUnavailable, true);
+  assert.deepEqual(second.files, []);
 });
 
 test('historical compaction keeps current measured context and observed cache stats', async () => {

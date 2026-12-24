@@ -1,4 +1,6 @@
-// How full the context is and what the last turn changed. Read after a chat loads; either part may be missing.
+// How full the context is and what the session or turn changed. Read after a chat loads; either part may be missing.
+import { safeErrorText } from '../core/errors';
+import type { DiffScope, SessionChangesSummary } from '../core/protocol';
 import type { Client } from './connection';
 import { within } from './deadline';
 
@@ -10,6 +12,13 @@ export interface ChangedFile {
   patch: string;
   /** OpenCode cut the patch short. */
   more?: boolean;
+}
+
+export interface DiffRange {
+  from?: string;
+  to?: string;
+  /** True when earlier messages exist on the server that are not loaded yet. */
+  partial?: boolean;
 }
 
 export interface CacheTokens {
@@ -38,6 +47,31 @@ export interface Insights {
   /** True when contextUsage failed or returned no window accounting. */
   contextUnavailable?: boolean;
   files: ChangedFile[];
+  diffScope?: DiffScope;
+  filesUnavailable?: boolean;
+  filesError?: string;
+}
+
+export function summarizeChanges(files: readonly ChangedFile[], scope: DiffScope): SessionChangesSummary {
+  let added = 0;
+  let removed = 0;
+  for (const file of files) {
+    added += file.additions;
+    removed += file.deletions;
+  }
+  return { files: files.length, added, removed, scope };
+}
+
+function mapDiffEntries(diff: unknown): ChangedFile[] {
+  if (!Array.isArray(diff)) return [];
+  return diff.map((entry: any) => ({
+    file: String(entry.file),
+    status: entry.status === 'added' || entry.status === 'deleted' ? entry.status : 'modified',
+    additions: Number(entry.additions) || 0,
+    deletions: Number(entry.deletions) || 0,
+    patch: String(entry.patch ?? ''),
+    ...(entry.more ? { more: true } : {}),
+  }));
 }
 
 function readCacheTokens(raw: any): CacheTokens | undefined {
@@ -49,7 +83,12 @@ function readCacheTokens(raw: any): CacheTokens | undefined {
   return { input, cacheRead, cacheWrite };
 }
 
-export async function readInsights(client: Client, sessionID: string, cost: unknown): Promise<Insights> {
+export async function readInsights(
+  client: Client,
+  sessionID: string,
+  cost: unknown,
+  range?: DiffRange,
+): Promise<Insights> {
   // Context usage is experimental upstream, so anything unexpected only hides the meter or marks it unavailable.
   const context = async (): Promise<{ context?: ContextInfo; unavailable?: boolean }> => {
     const usage: any = await (client as any).experimental.session.contextUsage({ sessionID }, within());
@@ -82,24 +121,47 @@ export async function readInsights(client: Client, sessionID: string, cost: unkn
     }
     return { unavailable: true };
   };
-  const files = async (): Promise<ChangedFile[]> => {
-    const diff: any[] = await (client as any).session.diff({ sessionID, context: 3 }, within());
-    return diff.map((entry) => ({
-      file: String(entry.file),
-      status: entry.status,
-      additions: Number(entry.additions) || 0,
-      deletions: Number(entry.deletions) || 0,
-      patch: String(entry.patch ?? ''),
-      ...(entry.more ? { more: true } : {}),
-    }));
+  const files = async (): Promise<{ files: ChangedFile[]; scope?: DiffScope; unavailable?: boolean; error?: string }> => {
+    if (range && !range.from) {
+      return { files: [], scope: 'session' };
+    }
+    const api = (client as any).session;
+    if (range?.from) {
+      const scope: DiffScope = range.partial ? 'loaded' : 'session';
+      try {
+        const query =
+          range.to && range.to !== range.from
+            ? { sessionID, from: range.from, to: range.to, context: 3 }
+            : { sessionID, from: range.from, context: 3 };
+        const diff = await api.diff(query, within());
+        return { files: mapDiffEntries(diff), scope };
+      } catch (rangeError) {
+        // Multi-turn range can fail (e.g. location change across turns); fall back to the latest turn if possible.
+        try {
+          const diff = await api.diff({ sessionID, context: 3 }, within());
+          return { files: mapDiffEntries(diff), scope: 'turn' };
+        } catch (turnError) {
+          return { files: [], unavailable: true, error: safeErrorText(turnError ?? rangeError) };
+        }
+      }
+    }
+    try {
+      const diff = await api.diff({ sessionID, context: 3 }, within());
+      return { files: mapDiffEntries(diff), scope: 'turn' };
+    } catch (error) {
+      return { files: [], unavailable: true, error: safeErrorText(error) };
+    }
   };
   const [usage, changed] = await Promise.all([
     context().catch(() => ({ context: undefined, unavailable: true })),
-    files().catch(() => []),
+    files(),
   ]);
   return {
     ...(usage.context ? { context: usage.context } : {}),
     ...(usage.unavailable ? { contextUnavailable: true } : {}),
-    files: changed,
+    files: changed.files,
+    ...(changed.scope ? { diffScope: changed.scope } : {}),
+    ...(changed.unavailable ? { filesUnavailable: true } : {}),
+    ...(changed.error ? { filesError: changed.error } : {}),
   };
 }

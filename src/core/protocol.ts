@@ -122,12 +122,23 @@ export interface ScheduledView {
 
 export type ScheduledAction = 'sendNow' | 'cancel' | 'restore' | 'dismiss';
 
+export type DiffScope = 'session' | 'loaded' | 'turn';
+
+export interface SessionChangesSummary {
+  files: number;
+  added: number;
+  removed: number;
+  scope: DiffScope;
+}
+
 export interface ViewState {
   /** Prompts scheduled for this chat. */
   scheduled?: ScheduledView[];
   context?: ContextView;
   /** Files the last turn changed. */
   changedFiles?: number;
+  /** Session-attributed line and file change summary from OpenCode. */
+  changes?: SessionChangesSummary;
   /** Subagents of this chat that are running. */
   agentsRunning?: number;
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };

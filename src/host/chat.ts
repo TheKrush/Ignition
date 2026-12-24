@@ -33,7 +33,8 @@ import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
 import { errorText, KEY, type Hub } from './hub';
-import { readInsights, type Insights } from './insights';
+import { readInsights, summarizeChanges, type DiffRange, type Insights } from './insights';
+import type { ChangesSnapshot } from '../core/changes-protocol';
 import type { Attachment, PickItem } from './ui';
 import { plain } from './ui';
 import { parseMessage } from './validate';
@@ -142,6 +143,10 @@ export class Chat {
   onCreated?: (sessionID: string) => void;
   /** Called when the user selects another chat from the header picker. */
   onOpenChat?: (sessionID: string) => Promise<void>;
+  /** Called when the user requests the dedicated session changes editor. */
+  onShowChanges?: (snapshot: ChangesSnapshot) => void;
+  /** Called when the active session's change summary or title updates. */
+  onChangesUpdated?: (snapshot: ChangesSnapshot) => void;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
   private insightReads = 0;
@@ -173,6 +178,46 @@ export class Chat {
 
   get title(): string | undefined {
     return this.session?.title;
+  }
+
+  private diffRange(): DiffRange {
+    const items = this.transcript.list();
+    let first: string | undefined;
+    let last: string | undefined;
+    for (const item of items) {
+      if (item.kind !== 'user') continue;
+      if (!first) first = item.id;
+      last = item.id;
+    }
+    return {
+      ...(first ? { from: first } : {}),
+      ...(last ? { to: last } : {}),
+      ...(this.earlier ? { partial: true } : {}),
+    };
+  }
+
+  changesSnapshot(loading = false): ChangesSnapshot {
+    const sessionID = this.session?.id ?? this.pendingID ?? '';
+    const insights = sessionID && this.insights?.sessionID === sessionID ? this.insights : undefined;
+    const files = insights?.files ?? [];
+    const scope = insights?.diffScope ?? 'turn';
+    const summary = summarizeChanges(files, scope);
+    return {
+      sessionID,
+      title: this.session?.title,
+      loading,
+      files,
+      added: summary.added,
+      removed: summary.removed,
+      scope,
+      ...(insights?.filesUnavailable ? { unavailable: true } : {}),
+      ...(insights?.filesError ? { error: insights.filesError } : {}),
+    };
+  }
+
+  async refreshChanges(): Promise<void> {
+    if (!this.hub.client || !this.session) return;
+    await this.refreshInsights(this.hub.client, this.session.id, (this.session as { cost?: unknown }).cost);
   }
 
   // --- state ------------------------------------------------------------------------
@@ -266,6 +311,7 @@ export class Chat {
           }
         : {}),
       ...(insights?.files.length ? { changedFiles: insights.files.length } : {}),
+      ...(insights?.files.length ? { changes: summarizeChanges(insights.files, insights.diffScope ?? 'turn') } : {}),
       connection: this.hub.connection,
       sessionID: this.sessionID,
       title: this.session?.title,
@@ -589,7 +635,7 @@ export class Chat {
 
   private async refreshInsights(client: NonNullable<Hub['client']>, sessionID: string, cost: unknown): Promise<void> {
     const read = ++this.insightReads;
-    const insights = await readInsights(client, sessionID, cost);
+    const insights = await readInsights(client, sessionID, cost, this.diffRange());
     // A later read has the newer answer.
     if (read !== this.insightReads || this.session?.id !== sessionID) return;
     const prev = this.insights?.sessionID === sessionID ? this.insights : undefined;
@@ -616,9 +662,14 @@ export class Chat {
       this.insights = { ...insights, sessionID };
     }
     this.postState();
+    this.onChangesUpdated?.(this.changesSnapshot());
   }
 
   private async showChanges(): Promise<void> {
+    if (this.onShowChanges && this.sessionID) {
+      this.onShowChanges(this.changesSnapshot());
+      return;
+    }
     const files = this.insights && this.insights.sessionID === this.session?.id ? this.insights.files : [];
     if (!files.length) return this.error('No changes are recorded for the last turn.');
     const chosen = await this.hub.ui.pick({
@@ -647,6 +698,7 @@ export class Chat {
     this.transcript.prepend([...page.data].reverse());
     this.postTranscript();
     this.postState();
+    void this.refreshInsights(this.hub.client, this.session.id, (this.session as { cost?: unknown }).cost);
   }
 
   // --- selection pickers ------------------------------------------------------------
@@ -1496,6 +1548,7 @@ export class Chat {
       case 'session.renamed':
         session.title = data.title;
         this.onTitle(data.title);
+        this.onChangesUpdated?.(this.changesSnapshot());
         break;
       case 'session.deleted':
         this.reset();
