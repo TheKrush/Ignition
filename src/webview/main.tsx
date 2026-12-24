@@ -89,6 +89,116 @@ function Blocked({ state }: { state: ViewState }) {
 /** Tokens in the thousands, as people say them. */
 const thousands = (value: number) => (value < 1000 ? String(value) : `${(value / 1000).toFixed(value < 100_000 ? 1 : 0)}k`);
 
+function formatIdle(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+function InactivityIcon() {
+  return (
+    <svg class="clock" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 4.5V8l2.5 1.5" />
+    </svg>
+  );
+}
+
+function InactivityControl({ state }: { state: ViewState }) {
+  const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (state.busy || state.lastActivityAt === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [state.busy, state.lastActivityAt]);
+
+  useEffect(() => {
+    if (!open) return;
+    panel.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
+    const outside = (event: Event) => {
+      const at = event.target as Node;
+      if (!panel.current?.contains(at) && !button.current?.contains(at)) setOpen(false);
+    };
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('pointerdown', outside, true);
+    return () => {
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('pointerdown', outside, true);
+    };
+  }, [open]);
+
+  if (!state.sessionID || (state.lastActivityAt === undefined && !state.context?.cache)) return null;
+
+  const idleLabel = state.busy
+    ? 'Active'
+    : state.lastActivityAt !== undefined
+      ? `Idle ${formatIdle(now - state.lastActivityAt)}`
+      : 'Idle';
+  const last = state.context?.cache?.last;
+  const sessionCache = state.context?.cache?.session;
+  const lastTotal = last ? last.input + last.cacheRead + last.cacheWrite : 0;
+  const lastPct = last && lastTotal > 0 ? ((last.cacheRead / lastTotal) * 100).toFixed(1) : undefined;
+
+  return (
+    <span>
+      <button
+        ref={button}
+        class="meter"
+        aria-expanded={open}
+        aria-label="Session activity and observed cache"
+        title={lastPct ? `${idleLabel} · ${lastPct}% cached (last step)` : idleLabel}
+        onClick={() => setOpen(!open)}
+      >
+        <InactivityIcon />
+        <span>{idleLabel}</span>
+      </button>
+      {open && (
+        <div ref={panel} class="popover" role="dialog" aria-label="Session activity and observed cache">
+          <b>Session activity &amp; cache</b>
+          <div>
+            {state.busy
+              ? 'Session is currently active.'
+              : state.lastActivityAt !== undefined
+                ? `Idle for ${formatIdle(now - state.lastActivityAt)} since last recorded activity.`
+                : 'Last activity time unavailable.'}
+          </div>
+          {last && lastTotal > 0 ? (
+            <div class="muted">
+              Last step cache: {lastPct}% cached (Read {thousands(last.cacheRead)} · Write {thousands(last.cacheWrite)} · Input{' '}
+              {thousands(last.input)})
+            </div>
+          ) : (
+            <div class="muted">Observed cache (last step): unavailable from provider.</div>
+          )}
+          {sessionCache && (
+            <div class="muted">
+              Cumulative session cache: Read {thousands(sessionCache.cacheRead)} · Write {thousands(sessionCache.cacheWrite)}
+            </div>
+          )}
+          <div class="row">
+            <button onClick={() => setOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
 function Context({ state }: { state: ViewState }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -117,7 +227,7 @@ function Context({ state }: { state: ViewState }) {
   }, [open]);
   const usage = state.context;
   if (!usage) return null;
-  if (usage.compacted) {
+  if (usage.compacted && !(usage.limit > 0 && usage.measured > 0)) {
     return (
       <span class="meter" title="Compacted. The context is measured again after your next message.">
         Compacted
@@ -154,6 +264,9 @@ function Context({ state }: { state: ViewState }) {
   const share = Math.min(100, Math.round((usage.measured / usage.limit) * 100));
   const level = share >= 90 ? 'full' : share >= 75 ? 'near' : '';
   const staleClass = usage.stale ? 'stale' : '';
+  const lastCache = usage.cache?.last;
+  const lastTotal = lastCache ? lastCache.input + lastCache.cacheRead + lastCache.cacheWrite : 0;
+  const lastPct = lastCache && lastTotal > 0 ? ((lastCache.cacheRead / lastTotal) * 100).toFixed(1) : undefined;
   return (
     <span>
       <button
@@ -173,6 +286,8 @@ function Context({ state }: { state: ViewState }) {
             {share}% · {thousands(usage.measured)} of {thousands(usage.limit)} tokens{' '}
             {usage.stale ? '(last measured; may be out of date)' : 'at the last measured step'}
           </div>
+          {usage.compacted && <div class="muted">Session includes prior compaction.</div>}
+          {lastPct && <div class="muted">Observed cache (last step): {lastPct}% cached</div>}
           {usage.measuredWith && <div class="muted">Measured with {usage.measuredWith}, not the selected model.</div>}
           {usage.trigger && <div class="muted">OpenCode compacts at about {thousands(usage.trigger)} tokens.</div>}
           <div class="muted">
@@ -431,12 +546,13 @@ function Composer({
         <button
           class="chip model"
           disabled={!ready || busy}
-          title={`Agent and model${selection.modelDetail ? `: ${selection.modelDetail}` : ''}`}
+          title={`Agent: ${selection.agent ?? 'none'}\nModel: ${selection.modelDetail ?? selection.model ?? 'none'}${selection.source ? `\nSource: ${selection.source}` : ''}`}
           onClick={() => post({ type: 'pickModel' })}
         >
-          <b>{selection.agent ?? 'agent'}</b>
+          <small>Agent:</small> <b>{selection.agent ?? 'agent'}</b>
+          <small>·</small>
           <span>{selection.model ?? 'no model'}</span>
-          {selection.source && <small>{selection.source}</small>}
+          {selection.source && <small>({selection.source})</small>}
         </button>
         {selection.hasVariants && (
           <button class="chip" disabled={!ready || busy} title="Reasoning" onClick={() => post({ type: 'pickVariant' })}>
@@ -449,6 +565,7 @@ function Composer({
             {state.agentsRunning > 1 ? `${state.agentsRunning} agents` : '1 agent'} running
           </span>
         )}
+        <InactivityControl state={state} />
         <Context state={state} />
         {busy && (text.trim() || attachments.length > 0) ? (
           <>

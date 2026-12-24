@@ -74,6 +74,12 @@ export interface Prefs {
   codeWrap: 'off' | 'auto' | 'on';
 }
 
+export interface CacheStats {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 export interface ContextView {
   measured: number;
   limit: number;
@@ -81,12 +87,17 @@ export interface ContextView {
   /** Set when the reading was taken with another model than the one now selected. */
   measuredWith?: string;
   cost?: number;
-  /** Compacted, and nothing has been measured since. */
+  /** Historical compaction has occurred on this session (or compacted with no new measurement yet). */
   compacted?: boolean;
   /** Preserved from an earlier step because a newer refresh had no measurement. */
   stale?: boolean;
   /** Provider did not report context accounting for this session. */
   unavailable?: boolean;
+  /** Observed cache accounting from OpenCode's contextUsage. */
+  cache?: {
+    last?: CacheStats;
+    session?: CacheStats;
+  };
 }
 
 export interface ScheduledView {
@@ -113,6 +124,8 @@ export interface ViewState {
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
   title?: string;
+  /** Epoch ms of the last recorded session activity (idle or updated time). */
+  lastActivityAt?: number;
   busy: boolean;
   selection: {
     agent?: string;

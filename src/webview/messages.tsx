@@ -254,13 +254,43 @@ function Failure({ text, busy }: { text: string; busy: boolean }) {
 }
 
 export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
+  const textRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [collapsible, setCollapsible] = useState(false);
+
+  useLayoutEffect(() => {
+    if (item.kind !== 'user' || expanded) return;
+    const el = textRef.current;
+    if (!el) return;
+    setCollapsible(el.scrollHeight > el.clientHeight + 2);
+  }, [item.id, item.kind === 'user' ? item.text : '', expanded]);
+
   if (item.kind === 'notice' && item.outcome === 'failed') return <Failure text={item.text} busy={busy} />;
   if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
   if (item.kind !== 'user') return null;
   return (
     <div class="user" role="group" aria-label="Your message">
       <div class="bubble">
-        <div class="user-text">{item.text}</div>
+        <div ref={textRef} class={`user-text ${expanded ? 'expanded' : 'collapsed'}`}>
+          {item.text}
+        </div>
+        {collapsible && (
+          <div class="user-toggle-row">
+            <button class="link user-toggle" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+              {expanded ? 'Show less' : 'Show more'}
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'}
+                />
+              </svg>
+            </button>
+          </div>
+        )}
         {item.files.length > 0 && (
           <div class="row">
             {item.files.map((name) => (

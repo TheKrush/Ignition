@@ -23,3 +23,26 @@ test('a server without these reads marks context unavailable and keeps files emp
   assert.deepEqual(await readInsights(client(fail, fail), 'ses_1', undefined), { contextUnavailable: true, files: [] });
   assert.deepEqual(await readInsights({} as never, 'ses_1', undefined), { contextUnavailable: true, files: [] });
 });
+
+test('historical compaction keeps current measured context and observed cache stats', async () => {
+  const usage = {
+    compacted: true,
+    window: { measured: 107_167, limit: 200_000, compactionTrigger: 160_000 },
+    cache: {
+      last: { input: 320, cacheRead: 106_847, cacheWrite: 0 },
+      session: { input: 500, cacheRead: 200_000, cacheWrite: 1_000 },
+    },
+  };
+  const read = await readInsights(client(() => usage, () => []), 'ses_1', 0.25);
+  assert.deepEqual(read.context, {
+    measured: 107_167,
+    limit: 200_000,
+    trigger: 160_000,
+    cost: 0.25,
+    compacted: true,
+    cache: {
+      last: { input: 320, cacheRead: 106_847, cacheWrite: 0 },
+      session: { input: 500, cacheRead: 200_000, cacheWrite: 1_000 },
+    },
+  });
+});

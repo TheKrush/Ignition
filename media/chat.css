@@ -272,6 +272,29 @@ button[data-copied='true'] {
   overflow-wrap: anywhere;
 }
 
+.user-text.collapsed {
+  max-height: min(140px, 24vh);
+  overflow: hidden;
+}
+
+.user-text.expanded {
+  max-height: min(420px, 55vh);
+  overflow-y: auto;
+}
+
+.user-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.user-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.9em;
+}
+
 .assistant {
   min-width: 0;
   margin: var(--gap) 0;

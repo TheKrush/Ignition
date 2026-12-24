@@ -424,3 +424,12 @@ test('context usage updates during active steps and preserves last reliable meas
   assert.equal(chat.state().context?.cost, 0.06);
   hub.dispose();
 });
+
+test('session lastActivityAt is read from session.time and cleared on new chat', async () => {
+  const { chat, hub } = await readyHub({ info: { time: { created: 1000, updated: 2000, idle: 5000 } } });
+  await chat.open('ses_1');
+  assert.equal(chat.state().lastActivityAt, 5000);
+  chat.reset();
+  assert.equal(chat.state().lastActivityAt, undefined);
+  hub.dispose();
+});

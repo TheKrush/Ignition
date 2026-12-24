@@ -143,6 +143,7 @@ export class Chat {
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
   private insightReads = 0;
+  private lastActivityAt?: number;
 
   constructor(
     private readonly hub: Hub,
@@ -252,6 +253,7 @@ export class Chat {
               ...(usage.compacted ? { compacted: true } : {}),
               ...(usage.stale ? { stale: true } : {}),
               ...(usage.unavailable ? { unavailable: true } : {}),
+              ...(usage.cache ? { cache: usage.cache } : {}),
               ...(catalog && ref && usage.model && (usage.model.id !== ref.id || usage.model.providerID !== ref.providerID)
                 ? { measuredWith: modelLabel(catalog, usage.model) }
                 : {}),
@@ -262,6 +264,7 @@ export class Chat {
       connection: this.hub.connection,
       sessionID: this.sessionID,
       title: this.session?.title,
+      ...(typeof this.lastActivityAt === 'number' ? { lastActivityAt: this.lastActivityAt } : {}),
       busy: this.busy,
       selection: {
         agent: this.shownAgent(selection),
@@ -432,6 +435,8 @@ export class Chat {
     this.abandonSubmission();
     this.nextSessionID = undefined;
     this.clearTransient();
+    this.insights = undefined;
+    this.lastActivityAt = undefined;
     this.failedID = undefined;
     this.problem = undefined;
     this.busy = false;
@@ -539,6 +544,9 @@ export class Chat {
       this.pendingID = undefined;
       this.failedID = undefined;
       this.problem = undefined;
+      const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
+      const activity = typeof time?.idle === 'number' ? time.idle : typeof time?.updated === 'number' ? time.updated : Date.parse(String(time?.idle ?? time?.updated ?? ''));
+      this.lastActivityAt = Number.isFinite(activity) ? activity : undefined;
       this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
       this.busy = active ? id in active : this.hub.active.has(id);
@@ -952,7 +960,10 @@ export class Chat {
           return;
         }
         if (info.revert) {
-          this.revert = info.revert;
+          const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
+      const activity = typeof time?.idle === 'number' ? time.idle : typeof time?.updated === 'number' ? time.updated : Date.parse(String(time?.idle ?? time?.updated ?? ''));
+      this.lastActivityAt = Number.isFinite(activity) ? activity : undefined;
+      this.revert = info.revert;
           restore();
           this.error(`${this.blocked()!.message} Your message was not sent.`);
           return;
@@ -1380,6 +1391,7 @@ export class Chat {
         this.running = undefined;
         this.submitted = undefined;
         this.compacting = false;
+        this.lastActivityAt = Date.now();
         this.flush();
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
         void this.open(session.id);
