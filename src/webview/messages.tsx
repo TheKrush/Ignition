@@ -338,7 +338,14 @@ export function Response({
     <div class="assistant">
       {responseBlocks(steps, running).map((block) =>
         block.kind === 'text' ? (
-          <Markdown key={block.key} text={block.part.text} final={block.final} />
+          <div class="response-text-wrap" key={block.key}>
+            <Markdown text={block.part.text} final={block.final} />
+            {block.part.text.trim() && (
+              <div class="response-actions">
+                <CopyButton label="Copy response" onCopy={(copyID) => post({ type: 'copy', text: block.part.text, copyID })} />
+              </div>
+            )}
+          </div>
         ) : block.kind === 'activity' ? (
           <Activity key={block.key} block={block} />
         ) : (
@@ -350,29 +357,21 @@ export function Response({
           Requested {requested}, but OpenCode ran {ran}.
         </div>
       ))}
-      {(footer || (running && hasText)) && (
+      {footer && (
         <div class="footer">
-          {hasText && (
-            <CopyButton
-              label="Copy response"
-              onCopy={(copyID) => post({ type: 'copyResponse', itemID: last.id, copyID })}
-            />
-          )}
-          {footer && !!changes && (
+          {!!changes && (
             <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
               ±{changes} file{changes > 1 ? 's' : ''}
             </button>
           )}
-          {footer && took !== undefined && (
+          {took !== undefined && (
             <span class="took-all" title="From the first step starting to the last one finishing, including tools and waiting for you">
               {duration(took)}
             </span>
           )}
-          {footer && (
-            <span class="ran" title={`Model: ${last.model.providerID}/${last.model.id}${last.model.variant ? `#${last.model.variant}` : ''}\nAgent: ${last.agent}`}>
-              Model: {last.route?.label} · Agent: {last.agent}
-            </span>
-          )}
+          <span class="ran" title={`Model: ${last.model.providerID}/${last.model.id}${last.model.variant ? `#${last.model.variant}` : ''}\nAgent: ${last.agent}`}>
+            Model: {last.route?.label} · Agent: {last.agent}
+          </span>
         </div>
       )}
     </div>

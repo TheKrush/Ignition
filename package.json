@@ -63,6 +63,13 @@
           "title": "Ignition",
           "icon": "media/activity.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "ignition-panel",
+          "title": "Ignition Chat",
+          "icon": "media/activity.svg"
+        }
       ]
     },
     "views": {
@@ -75,8 +82,17 @@
           "type": "webview",
           "id": "ignition.chatView",
           "name": "Chat",
+          "contextualTitle": "Ignition Chat",
           "visibility": "visible",
           "when": "ignition.sideChat"
+        }
+      ],
+      "ignition-panel": [
+        {
+          "type": "webview",
+          "id": "ignition.panelChat",
+          "name": "Ignition Chat",
+          "contextualTitle": "Ignition Chat"
         }
       ]
     },
@@ -609,7 +625,8 @@
             "Wait until the running response finishes"
           ],
           "default": "queue",
-          "description": "How a message sent while a response is running is delivered. Alt+Enter uses the other way."
+          "markdownDeprecationMessage": "Follow-ups now always queue; use **Steer now** on a queued message to steer.",
+          "description": "Obsolete: follow-ups now always queue and can be promoted with Steer now."
         },
         "ignition.editorPlacement": {
           "type": "string",

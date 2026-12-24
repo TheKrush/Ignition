@@ -534,6 +534,22 @@ function RecentChats({ state }: { state: ViewState }) {
   );
 }
 
+function ArrowUpIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
   const ready = state.connection.status === 'ready';
   const [editing, setEditing] = useState(false);
@@ -652,7 +668,15 @@ function Header({ state }: { state: ViewState }) {
           </div>
         ) : (
           <div class="header-title-group">
-            <h1 title={state.title}>{shownTitle}</h1>
+            <button
+              type="button"
+              class="title-button"
+              title={state.sessionID && ready ? `${state.title ?? 'New chat'} (click to rename)` : state.title}
+              disabled={!state.sessionID || !ready}
+              onClick={beginEdit}
+            >
+              <h1>{shownTitle}</h1>
+            </button>
             {state.sessionID && (
               <button
                 ref={editButton}
@@ -748,15 +772,10 @@ function Composer({
   };
 
   const entry = editing ? state.scheduled?.find((candidate) => candidate.id === editing) : undefined;
-  const other: Delivery = followUp === 'steer' ? 'queue' : 'steer';
-  const label = (delivery: Delivery) => (delivery === 'steer' ? 'Steer' : 'Queue');
-  // OpenCode never cuts off a model call: a steer is read before the next one.
-  const meaning = (delivery: Delivery) =>
-    delivery === 'steer' ? 'Read at the next step. Text being written finishes first.' : 'Sent after the response finishes.';
   const sendable = ready && !state.blocked && !!(text.trim() || attachments.length);
-  const send = (delivery = followUp) => {
+  const send = () => {
     if (!ready || state.blocked || (!text.trim() && !attachments.length)) return;
-    post({ type: 'send', text, delivery });
+    post({ type: 'send', text, delivery: 'queue' });
     setText('');
   };
 
@@ -816,9 +835,7 @@ function Composer({
         placeholder={
           !busy
             ? 'Ask OpenCode... (@ adds a file)'
-            : followUp === 'steer'
-              ? 'Add to the response at its next step... (Alt+Enter to queue)'
-              : 'Queue a follow-up... (Alt+Enter to steer)'
+            : 'Queue a follow-up...'
         }
         onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
         onKeyDown={(event) => {
@@ -844,7 +861,7 @@ function Composer({
           }
           if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
             event.preventDefault();
-            send(event.altKey ? other : followUp);
+            send();
           } else if (event.key === 'Escape' && busy && !event.isComposing && !event.defaultPrevented) {
             post({ type: 'stop' });
           } else if (event.key === '@') {
@@ -906,31 +923,32 @@ function Composer({
         )}
         <InactivityControl state={state} />
         <Context state={state} />
-        {busy && (text.trim() || attachments.length > 0) ? (
-          <button class="chip" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
-            ■
-          </button>
-        ) : null}
-        {/* The clock stays beside the send button when a narrow view wraps the toolbar. */}
         <span class="send-group">
-        <button
-          class="chip schedule"
-          aria-label="Schedule prompt"
-          title={state.sessionID ? 'Schedule prompt...' : 'Send a first message to schedule in this chat'}
-          disabled={!ready || !!state.blocked || !state.sessionID}
-          onClick={() => setScheduling(true)}
-        >
-          <ClockIcon />
-        </button>
-        {busy && !text.trim() && !attachments.length ? (
-          <button class="primary" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
-            Stop
+          <button
+            class="chip schedule"
+            aria-label="Schedule prompt"
+            title={state.sessionID ? 'Schedule prompt...' : 'Send a first message to schedule in this chat'}
+            disabled={!ready || !!state.blocked || !state.sessionID}
+            onClick={() => setScheduling(true)}
+          >
+            <ClockIcon />
           </button>
-        ) : (
-          <button class="primary" disabled={!sendable} title={busy ? meaning(followUp) : undefined} onClick={() => send()}>
-            {busy ? label(followUp) : 'Send'}
-          </button>
-        )}
+          {busy && (
+            <button class="composer-act" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
+              <StopIcon />
+            </button>
+          )}
+          {(!busy || text.trim() || attachments.length > 0) && (
+            <button
+              class="primary composer-act"
+              disabled={!sendable}
+              aria-label={busy ? 'Queue follow-up' : 'Send message'}
+              title={busy ? 'Queue follow-up (Enter)' : 'Send message (Enter)'}
+              onClick={() => send()}
+            >
+              <ArrowUpIcon />
+            </button>
+          )}
         </span>
       </div>
       </div>

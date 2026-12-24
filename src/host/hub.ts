@@ -70,6 +70,14 @@ async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise
   }
 }
 
+export type TabActivityState = 'waiting' | 'running' | 'idle';
+
+export function tabActivityState(waiting: boolean, running: boolean): TabActivityState {
+  if (waiting) return 'waiting';
+  if (running) return 'running';
+  return 'idle';
+}
+
 export class Hub {
   client?: Client;
   catalog?: Catalog;
@@ -503,6 +511,16 @@ export class Hub {
   /** How many subagents below this chat are running. */
   runningAgents(sessionID: string): number {
     return [...this.active].filter((id) => id !== sessionID && this.belongsTo(id, sessionID)).length;
+  }
+
+  /** True when a permission approval or question is waiting on this chat or any of its subagents. */
+  waitingFor(sessionID: string): boolean {
+    return [...this.permissions, ...this.forms].some((request) => this.belongsTo(request.sessionID, sessionID));
+  }
+
+  /** True when this chat or any of its subagents is actively executing. */
+  runningFor(sessionID: string): boolean {
+    return this.active.has(sessionID) || this.runningAgents(sessionID) > 0;
   }
 
   async searchSessions(query: string): Promise<SessionSummary[]> {

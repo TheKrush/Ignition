@@ -10,7 +10,7 @@ import { fileClaims, Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
-import { errorText, Hub } from './host/hub';
+import { errorText, Hub, tabActivityState, type TabActivityState } from './host/hub';
 import { openSettings } from './settingsPanel';
 import { Sidebar, type Node } from './sidebar';
 import { plain, type Attachment, type PickRequest, type Ui } from './host/ui';
@@ -195,7 +195,7 @@ function preferences(): Prefs {
     return allowed.includes(value) ? value : fallback;
   };
   return {
-    followUp: one('followUpDelivery', ['steer', 'queue'], 'queue'),
+    followUp: 'queue',
     width: one('chatWidth', ['focused', 'adaptive', 'full'], 'adaptive'),
     density: one('density', ['comfortable', 'compact'], 'comfortable'),
     codeWrap: one('codeWrapDefault', ['off', 'auto', 'on'], 'auto'),
@@ -357,7 +357,29 @@ export function activate(context: vscode.ExtensionContext): void {
   /** Chats whose typed text is to be put into the view they have just moved to. */
   const moved = new Set<Chat>();
   let side: { view: vscode.WebviewView; chat: Chat } | undefined;
+  let panelSlot: { view: vscode.WebviewView; chat: Chat } | undefined;
   let forSide: Chat | undefined;
+  const tabIconStates = new Map<vscode.WebviewPanel, TabActivityState>();
+  const tabIconPair = (name: string) => ({
+    light: vscode.Uri.joinPath(context.extensionUri, 'assets', `tab-${name}-light.svg`),
+    dark: vscode.Uri.joinPath(context.extensionUri, 'assets', `tab-${name}-dark.svg`),
+  });
+  const tabIcons: Record<TabActivityState, { light: vscode.Uri; dark: vscode.Uri }> = {
+    idle: tabIconPair('idle'),
+    running: tabIconPair('running'),
+    waiting: tabIconPair('waiting'),
+  };
+  const refreshTabIcons = () => {
+    for (const [panel, chat] of panels) {
+      const id = chat.sessionID;
+      const waiting = !!id && hub.waitingFor(id);
+      const running = chat.state().busy || (!!id && hub.runningFor(id));
+      const next = tabActivityState(waiting, running);
+      if (tabIconStates.get(panel) === next) continue;
+      tabIconStates.set(panel, next);
+      panel.iconPath = tabIcons[next];
+    }
+  };
 
   const newChat = (): Chat => {
     const chat: Chat = hub.createChat((message) => {
@@ -433,8 +455,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const attach = (panel: vscode.WebviewPanel, chat = newChat()): Chat => {
     wake();
-    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'assets', 'icon.png');
     panels.set(panel, chat);
+    refreshTabIcons();
     lastPanel = panel;
     connect(panel.webview, chat, (title) => (panel.title = title));
     panel.onDidChangeViewState(() => {
@@ -444,6 +466,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // A chat that moved to the side bar is no longer this tab's to end.
       if (panels.get(panel) === chat) {
         panels.delete(panel);
+        tabIconStates.delete(panel);
         retire(chat);
       }
       if (lastPanel === panel) lastPanel = [...panels.keys()].pop();
@@ -527,11 +550,31 @@ export function activate(context: vscode.ExtensionContext): void {
     showInSide(view, fresh);
   };
 
+  const panelChatView: vscode.WebviewViewProvider = {
+    async resolveWebviewView(view, resolved) {
+      wake();
+      const chat = newChat();
+      const restore = (resolved.state as { sessionID?: string } | undefined)?.sessionID;
+      panelSlot = { view, chat };
+      connect(view.webview, chat, (title) => (view.description = title));
+      view.onDidDispose(() => {
+        if (panelSlot?.view !== view) return;
+        retire(panelSlot.chat);
+        panelSlot = undefined;
+      });
+      if (restore) await chat.open(restore);
+    },
+  };
+
   /** Shows the view for a session, opening a tab if needed. No id means a new chat. */
   const openChat = async (sessionID?: string): Promise<Chat> => {
     if (sessionID && side?.chat.sessionID === sessionID) {
       side.view.show();
       return side.chat;
+    }
+    if (sessionID && panelSlot?.chat.sessionID === sessionID) {
+      panelSlot.view.show();
+      return panelSlot.chat;
     }
     const existing = sessionID ? [...panels].find(([, chat]) => chat.sessionID === sessionID) : undefined;
     if (existing) {
@@ -540,16 +583,18 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const [, chat] = createPanel();
     if (sessionID) await chat.open(sessionID);
+    refreshTabIcons();
     return chat;
   };
 
-  /** The chat that commands act on: the last focused tab, the side bar's, or a new one. */
+  /** The chat that commands act on: the last focused tab, the side bar's, the panel's, or a new one. */
   const currentChat = async (): Promise<Chat> => {
     if (lastPanel) {
       lastPanel.reveal();
       return panels.get(lastPanel)!;
     }
     if (side?.view.visible) return side.chat;
+    if (panelSlot?.view.visible) return panelSlot.chat;
     return openChat();
   };
 
@@ -572,6 +617,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const targetChat = async (title: string, candidate: (chat: Chat) => boolean): Promise<Chat | undefined> => {
     const entries = [...panels].filter(([, chat]) => candidate(chat)).map(([panel, chat]) => ({ label: panel.title, chat, active: panel.active }));
     if (side && candidate(side.chat)) entries.push({ label: `${side.view.description ?? NEW_TITLE} (side bar)`, chat: side.chat, active: false });
+    if (panelSlot && candidate(panelSlot.chat)) entries.push({ label: `${panelSlot.view.description ?? NEW_TITLE} (panel)`, chat: panelSlot.chat, active: false });
     const focused = entries.find((entry) => entry.active);
     if (focused || entries.length <= 1) return (focused ?? entries[0])?.chat;
     const chosen = await vscode.window.showQuickPick(
@@ -586,7 +632,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const waiting = hub.permissions.length + hub.forms.length;
     view.badge = waiting ? { value: waiting, tooltip: 'OpenCode is waiting for your answer' } : undefined;
   };
-  hub.onDidChangeSessions(updateBadge);
+  hub.onDidChangeSessions(() => {
+    updateBadge();
+    refreshTabIcons();
+  });
   // A turn ending or a connection returning is when a waiting prompt can go.
   hub.onDidChangeSessions(() => void scheduler.tick());
   scheduler.onDidChange(() => sidebar.refresh());
@@ -634,6 +683,7 @@ export function activate(context: vscode.ExtensionContext): void {
       async deserializeWebviewPanel(panel, state: { sessionID?: string } | undefined) {
         const chat = attach(panel);
         if (state?.sessionID) await chat.open(state.sessionID);
+        refreshTabIcons();
       },
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -683,6 +733,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }),
     ),
     vscode.window.registerWebviewViewProvider('ignition.chatView', sideView, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.window.registerWebviewViewProvider('ignition.panelChat', panelChatView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     command('openInSidebar', async (node?: Node) => {

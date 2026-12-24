@@ -145,3 +145,18 @@ test('code blocks include tooltips and initial wrap toggle state', () => {
   assert.match(html, /data-act="copy"[^>]*title="Copy code"/);
   assert.match(html, /data-act="insert"[^>]*title="Insert at cursor"/);
 });
+
+test('multiple assistant text responses separated by tool activity keep independent text blocks', () => {
+  const blocks = responseBlocks([
+    reply('a1', [
+      { type: 'text', key: 'text:0', text: 'First response' },
+      { type: 'tool', key: 'tool:1', name: 'read', status: 'completed', input: {} },
+    ]),
+    reply('a2', [{ type: 'text', key: 'text:0', text: 'Second response' }]),
+  ]);
+  const textBlocks = blocks.filter((b): b is Extract<typeof b, { kind: 'text' }> => b.kind === 'text');
+  assert.equal(textBlocks.length, 2);
+  assert.equal(textBlocks[0].part.text, 'First response');
+  assert.equal(textBlocks[1].part.text, 'Second response');
+  assert.notEqual(textBlocks[0].key, textBlocks[1].key);
+});

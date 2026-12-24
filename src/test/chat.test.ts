@@ -1,6 +1,7 @@
 import { slashEntries } from '../core/slash';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { tabActivityState } from '../host/hub';
 import { readyHub } from './fakes';
 
 const QWEN = { providerID: 'lmstudio', id: 'qwen' };
@@ -616,5 +617,29 @@ test('sending during an active turn defaults to queue and explicit promoteQueued
   });
   await chat.handle({ type: 'promoteQueued', id: 'msg_q1' });
   assert.deepEqual(updates, [{ sessionID: 'ses_1', inboxID: 'msg_q1', delivery: 'steer' }]);
+  hub.dispose();
+});
+
+test('tab activity precedence prefers waiting over running over idle and includes subagents', async () => {
+  const requests: any[] = [];
+  const { hub } = await readyHub({ permissions: requests });
+  assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'idle');
+
+  hub.onEvent({ type: 'session.created', data: { sessionID: 'sub_1', parentID: 'ses_1' } });
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'sub_1' } });
+  assert.equal(hub.runningFor('ses_1'), true);
+  assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'running');
+
+  requests.push({ id: 'per_sub', sessionID: 'sub_1', action: 'shell', resources: ['ls'] });
+  await hub.refreshRequests();
+  assert.equal(hub.waitingFor('ses_1'), true);
+  assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'waiting');
+
+  requests.length = 0;
+  await hub.refreshRequests();
+  assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'running');
+
+  hub.onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'sub_1' } });
+  assert.equal(tabActivityState(hub.waitingFor('ses_1'), hub.runningFor('ses_1')), 'idle');
   hub.dispose();
 });

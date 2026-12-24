@@ -7,6 +7,7 @@
 !SUPPORT.md
 !THIRD_PARTY_NOTICES.md
 !assets/icon.png
+!assets/tab-*.svg
 !media/**
 !out/extension.js
 !out/webview.js

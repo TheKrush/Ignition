@@ -4,6 +4,100 @@
   --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.3)));
   --muted: var(--vscode-descriptionForeground);
   --code-bg: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12));
+  --surface-card: var(--vscode-input-background, var(--vscode-editorWidget-background));
+}
+
+.transcript,
+.queue,
+.requests,
+.recent-list,
+.markdown pre,
+.tool pre,
+.resources,
+textarea,
+.user-text.expanded,
+.popover,
+.scheduled,
+.slash {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vscode-scrollbarSlider-background, var(--border)) transparent;
+}
+
+.transcript::-webkit-scrollbar,
+.queue::-webkit-scrollbar,
+.requests::-webkit-scrollbar,
+.recent-list::-webkit-scrollbar,
+.markdown pre::-webkit-scrollbar,
+.tool pre::-webkit-scrollbar,
+.resources::-webkit-scrollbar,
+textarea::-webkit-scrollbar,
+.user-text.expanded::-webkit-scrollbar,
+.popover::-webkit-scrollbar,
+.scheduled::-webkit-scrollbar,
+.slash::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.transcript::-webkit-scrollbar-thumb,
+.queue::-webkit-scrollbar-thumb,
+.requests::-webkit-scrollbar-thumb,
+.recent-list::-webkit-scrollbar-thumb,
+.markdown pre::-webkit-scrollbar-thumb,
+.tool pre::-webkit-scrollbar-thumb,
+.resources::-webkit-scrollbar-thumb,
+textarea::-webkit-scrollbar-thumb,
+.user-text.expanded::-webkit-scrollbar-thumb,
+.popover::-webkit-scrollbar-thumb,
+.scheduled::-webkit-scrollbar-thumb,
+.slash::-webkit-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-background, var(--border));
+  border-radius: 3px;
+}
+
+.transcript::-webkit-scrollbar-thumb:hover,
+.queue::-webkit-scrollbar-thumb:hover,
+.requests::-webkit-scrollbar-thumb:hover,
+.recent-list::-webkit-scrollbar-thumb:hover,
+.markdown pre::-webkit-scrollbar-thumb:hover,
+.tool pre::-webkit-scrollbar-thumb:hover,
+.resources::-webkit-scrollbar-thumb:hover,
+textarea::-webkit-scrollbar-thumb:hover,
+.user-text.expanded::-webkit-scrollbar-thumb:hover,
+.popover::-webkit-scrollbar-thumb:hover,
+.scheduled::-webkit-scrollbar-thumb:hover,
+.slash::-webkit-scrollbar-thumb:hover {
+  background: var(--vscode-scrollbarSlider-hoverBackground, var(--muted));
+}
+
+.transcript::-webkit-scrollbar-track,
+.queue::-webkit-scrollbar-track,
+.requests::-webkit-scrollbar-track,
+.recent-list::-webkit-scrollbar-track,
+.markdown pre::-webkit-scrollbar-track,
+.tool pre::-webkit-scrollbar-track,
+.resources::-webkit-scrollbar-track,
+textarea::-webkit-scrollbar-track,
+.user-text.expanded::-webkit-scrollbar-track,
+.popover::-webkit-scrollbar-track,
+.scheduled::-webkit-scrollbar-track,
+.slash::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.transcript::-webkit-scrollbar-button,
+.queue::-webkit-scrollbar-button,
+.requests::-webkit-scrollbar-button,
+.recent-list::-webkit-scrollbar-button,
+.markdown pre::-webkit-scrollbar-button,
+.tool pre::-webkit-scrollbar-button,
+.resources::-webkit-scrollbar-button,
+textarea::-webkit-scrollbar-button,
+.user-text.expanded::-webkit-scrollbar-button,
+.popover::-webkit-scrollbar-button,
+.scheduled::-webkit-scrollbar-button,
+.slash::-webkit-scrollbar-button {
+  display: none;
 }
 
 * {
@@ -93,6 +187,27 @@ header {
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--border));
+}
+
+.title-button {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--vscode-foreground);
+  text-align: left;
+  overflow: hidden;
+}
+
+.title-button:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.title-button:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 header h1 {
@@ -255,8 +370,8 @@ a:focus-visible {
   max-width: 80%;
   padding: var(--card-pad);
   border-radius: 10px;
-  background: var(--vscode-editorWidget-background, var(--vscode-input-background));
-  border: 1px solid var(--vscode-contrastBorder, transparent);
+  background: var(--surface-card);
+  border: 1px solid var(--vscode-contrastBorder, var(--border));
 }
 
 .user-actions {
@@ -327,6 +442,12 @@ button[data-copied='true'] {
 .assistant {
   min-width: 0;
   margin: var(--gap) 0;
+}
+
+.response-actions {
+  display: flex;
+  justify-content: flex-start;
+  margin: 2px 0 4px;
 }
 
 .markdown {
@@ -682,9 +803,10 @@ summary:active {
 .card {
   margin: 6px 0;
   padding: 8px 10px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: 7px;
-  background: var(--vscode-editorWidget-background, transparent);
+  background: var(--surface-card);
 }
 
 .card-head {
@@ -799,10 +921,58 @@ fieldset.field legend {
   opacity: 0.85;
 }
 
-input[type='checkbox'],
-input[type='radio'] {
-  accent-color: var(--accent);
+.option input[type='checkbox'],
+.option input[type='radio'] {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin: 2px 0 0;
+  border: 1px solid var(--vscode-input-border, var(--border));
+  background: var(--vscode-input-background);
   cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+}
+
+.option input[type='radio'] {
+  border-radius: 50%;
+}
+
+.option input[type='checkbox'] {
+  border-radius: 3px;
+}
+
+.option input[type='radio']:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.option input[type='radio']:checked::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--vscode-button-foreground, Canvas);
+}
+
+.option input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.option input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 7px;
+  border: solid var(--vscode-button-foreground, Canvas);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(42deg) translate(-0.5px, -0.5px);
+}
+
+.option input[type='checkbox']:hover:not(:disabled),
+.option input[type='radio']:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
 }
 
 input[type='checkbox']:disabled,
@@ -1386,5 +1556,15 @@ textarea::placeholder {
 
 .send-group {
   display: inline-flex;
+  align-items: center;
   gap: 4px;
+}
+
+.composer-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
 }
