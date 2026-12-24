@@ -74,6 +74,15 @@ export interface Prefs {
   codeWrap: 'off' | 'auto' | 'on';
 }
 
+export interface RecentChatItem {
+  id: string;
+  title: string;
+  updated: number;
+  busy?: boolean;
+  waiting?: boolean;
+  archived?: boolean;
+}
+
 export interface CacheStats {
   input: number;
   cacheRead: number;
@@ -174,7 +183,8 @@ export type HostMessage =
   | { type: 'setDraft'; text: string }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'copied'; copyID: string; ok: boolean; error?: string }
-  | { type: 'renamed'; ok: boolean; error?: string };
+  | { type: 'renamed'; ok: boolean; error?: string }
+  | { type: 'recentChats'; items: RecentChatItem[]; more: boolean; query: string; scope: 'loaded' | 'server'; error?: string; disconnected?: boolean };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -209,6 +219,9 @@ export type WebviewMessage =
   | { type: 'refreshChat' }
   | { type: 'startNewChat' }
   | { type: 'renameChat'; title: string }
+  | { type: 'listRecentChats'; query?: string }
+  | { type: 'loadOlderRecentChats' }
+  | { type: 'openChat'; sessionID: string }
   /** For a message whose delivery could not be confirmed. */
   | { type: 'checkSubmission' }
   | { type: 'resendSubmission' }

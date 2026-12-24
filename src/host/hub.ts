@@ -91,6 +91,10 @@ export class Hub {
   private catalogLoad = 0;
   /** How many pages of older chats the list has been asked to show. */
   private pages = 1;
+  /** Cached pages 2..N so refreshes after Load All only re-fetch page 1. */
+  private cachedOlder: any[] = [];
+  private cachedOlderPages = 1;
+  private cachedOlderCursor?: string;
   /** Set when the last load failed, so tabs stop saying "loading". */
   catalogFailed = false;
   /** False from a lost connection until the catalog has been read again, so nothing old is sent on. */
@@ -198,6 +202,9 @@ export class Hub {
       if (client !== this.client) return;
       // Without an answer, only what has been reported since this connection is known.
       this.active.clear();
+      this.cachedOlder = [];
+      this.cachedOlderPages = 1;
+      this.cachedOlderCursor = undefined;
       Object.keys(active ?? {}).forEach((id) => this.active.add(id));
       activity.forEach((running, id) => (running ? this.active.add(id) : this.active.delete(id)));
       this.activity = undefined;
@@ -341,7 +348,7 @@ export class Hub {
   async sessions(keep: readonly string[] = []): Promise<{ rows: SessionSummary[]; more: boolean; gone: string[] }> {
     const client = this.client;
     if (!client) return { rows: [], more: false, gone: [] };
-    const { found, cursor } = await this.pageThrough(client, this.pages);
+    const { found, cursor } = await this.pageSessions(client, this.pages);
     const have = new Set(found.map((session) => session.id));
     const gone: string[] = [];
     const older = await Promise.all(
@@ -356,7 +363,13 @@ export class Hub {
           }),
         ),
     );
-    const sessions = [...found, ...older.filter((session) => !!session)].filter((session) => this.listed(session));
+    const seen = new Set<string>();
+    const sessions = [...found, ...older.filter((session) => !!session)]
+      .filter((session) => {
+        if (!session?.id || seen.has(session.id)) return false;
+        seen.add(session.id);
+        return this.listed(session);
+      });
     return { rows: this.summaries(sessions), more: !!cursor, gone };
   }
 
@@ -368,6 +381,41 @@ export class Hub {
   loadAllSessions(): void {
     this.pages = MAX_PAGES;
     this.sessionsChanged();
+  }
+
+  private async pageSessions(client: Client, pages: number): Promise<{ found: any[]; cursor?: string }> {
+    const first: any = await client.session.list(
+      { directory: this.directory, parentID: null, order: 'desc' as const, limit: PAGE },
+      within(),
+    );
+    const page1: any[] = first.data ?? [];
+    const page1Cursor: string | undefined = page1.length === PAGE ? first.cursor?.next : undefined;
+    if (pages <= 1 || !page1Cursor) {
+      this.cachedOlder = [];
+      this.cachedOlderPages = 1;
+      this.cachedOlderCursor = undefined;
+      return { found: page1, cursor: page1Cursor };
+    }
+    // Fetch only pages beyond what is already cached for this connection.
+    if (this.cachedOlderPages < pages) {
+      let cursor: string | undefined = this.cachedOlderPages > 1 ? this.cachedOlderCursor : page1Cursor;
+      const startPage = Math.max(1, this.cachedOlderPages);
+      for (let page = startPage; page < pages && cursor; page++) {
+        const response: any = await client.session.list(
+          { directory: this.directory, parentID: null, order: 'desc' as const, limit: PAGE, cursor },
+          within(),
+        );
+        const batch: any[] = response.data ?? [];
+        this.cachedOlder.push(...batch);
+        cursor = batch.length === PAGE ? response.cursor?.next : undefined;
+        this.cachedOlderPages = page + 1;
+        this.cachedOlderCursor = cursor;
+        if (!cursor) break;
+      }
+    }
+    const seen = new Set<string>(page1.map((s) => s.id));
+    const merged = [...page1, ...this.cachedOlder.filter((s) => s?.id && !seen.has(s.id) && (seen.add(s.id), true))];
+    return { found: merged, cursor: this.cachedOlderCursor };
   }
 
   private async pageThrough(client: Client, pages: number): Promise<{ found: any[]; cursor?: string }> {
@@ -458,7 +506,7 @@ export class Hub {
   }
 
   async searchSessions(query: string): Promise<SessionSummary[]> {
-    if (!this.client) return [];
+    if (!this.client) throw new Error('OpenCode is not connected.');
     const search = query.trim();
     const response: any = await this.client.session.list(
       { directory: this.directory, parentID: null, order: 'desc', limit: PAGE, ...(search ? { search } : {}) },
@@ -468,7 +516,10 @@ export class Hub {
   }
 
   async setArchived(id: string, archived: boolean): Promise<void> {
-    if (!this.client) return;
+    if (!this.client) {
+      this.ui.notify(`Could not ${archived ? 'archive' : 'restore'} the chat: OpenCode is not connected.`);
+      return;
+    }
     try {
       await this.client.session.update({ sessionID: id, archived }, within());
     } catch (error) {
@@ -685,7 +736,21 @@ export class Hub {
       this.reloadCatalogSoon();
       return;
     }
-    if (type === 'session.archived' || type === 'session.unarchived') this.sessionsChanged();
+    if (type === 'session.archived' || type === 'session.unarchived') {
+      const archivedAt = type === 'session.archived' ? Date.now() : undefined;
+      this.cachedOlder = this.cachedOlder.map((s) =>
+        s?.id === data.sessionID ? { ...s, time: { ...s.time, archived: archivedAt } } : s,
+      );
+      this.sessionsChanged();
+    }
+    if (type === 'session.renamed') {
+      this.cachedOlder = this.cachedOlder.map((s) =>
+        s?.id === data.sessionID ? { ...s, title: data.title } : s,
+      );
+    }
+    if (type === 'session.deleted') {
+      this.cachedOlder = this.cachedOlder.filter((s) => s?.id !== data.sessionID);
+    }
     if (type === 'session.created') {
       this.parents.set(data.sessionID, data.parentID);
       this.sessionsChanged();

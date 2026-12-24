@@ -140,6 +140,8 @@ export class Chat {
   onTitle: (title: string | undefined) => void = () => {};
   /** Told the id of a chat once OpenCode has created it. */
   onCreated?: (sessionID: string) => void;
+  /** Called when the user selects another chat from the header picker. */
+  onOpenChat?: (sessionID: string) => Promise<void>;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
   private insightReads = 0;
@@ -1698,6 +1700,13 @@ export class Chat {
         return this.reset();
       case 'renameChat':
         return this.renameChat(message.title);
+      case 'listRecentChats':
+        return this.listRecentChats(message.query ?? '');
+      case 'loadOlderRecentChats':
+        this.hub.loadOlderSessions();
+        return this.listRecentChats('');
+      case 'openChat':
+        return this.onOpenChat ? this.onOpenChat(message.sessionID) : void this.open(message.sessionID);
       case 'checkSubmission':
         return this.checkSubmission();
       case 'resendSubmission':
@@ -1799,6 +1808,40 @@ export class Chat {
     return requests
       .filter((request) => this.hub.belongsTo(request.sessionID, id))
       .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
+  }
+
+  private async listRecentChats(query: string): Promise<void> {
+    if (!this.hub.client) {
+      this.post({
+        type: 'recentChats',
+        items: [],
+        more: false,
+        query,
+        scope: 'loaded',
+        disconnected: true,
+        error: 'OpenCode is not connected.',
+      });
+      return;
+    }
+    const trimmed = query.trim();
+    try {
+      if (trimmed) {
+        const items = await this.hub.searchSessions(trimmed);
+        this.post({ type: 'recentChats', items, more: false, query, scope: 'server' });
+      } else {
+        const { rows, more } = await this.hub.sessions();
+        this.post({ type: 'recentChats', items: rows, more, query: '', scope: 'loaded' });
+      }
+    } catch (error) {
+      this.post({
+        type: 'recentChats',
+        items: [],
+        more: false,
+        query,
+        scope: trimmed ? 'server' : 'loaded',
+        error: errorText(error),
+      });
+    }
   }
 
   private async renameChat(rawTitle: string): Promise<void> {

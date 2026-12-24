@@ -390,6 +390,9 @@ export function activate(context: vscode.ExtensionContext): void {
     webview.options = { enableScripts: true, localResourceRoots: [out, media] };
     sinks.set(chat, webview);
     chat.onTitle = (title) => setTitle(title ? (title.length > 40 ? `${title.slice(0, 39)}...` : title) : NEW_TITLE);
+    chat.onOpenChat = async (sessionID) => {
+      await openChat(sessionID);
+    };
     chat.onTitle(chat.title);
     listeners.set(
       chat,

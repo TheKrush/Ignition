@@ -516,3 +516,77 @@ test('selection exposes modelName without variant suffix for separate chips', as
   assert.equal(sel.modelName, 'Qwen');
   hub.dispose();
 });
+
+test('refresh after loadAllSessions only re-fetches page 1 and deduplicates older pages', async () => {
+  const { hub, client } = await readyHub();
+  let pageCalls: (string | undefined)[] = [];
+  const makePage = (prefix: string, count: number, startTime: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `${prefix}_${i}`,
+      title: `${prefix} ${i}`,
+      location: { directory: '/work' },
+      time: { created: startTime - i, updated: startTime - i },
+    }));
+  const p1 = makePage('p1', 100, 1000);
+  const p2 = makePage('p2', 5, 500);
+  Object.assign(client.session, {
+    list: async (input: { cursor?: string }) => {
+      pageCalls.push(input.cursor);
+      return input.cursor ? { data: p2, cursor: {} } : { data: p1, cursor: { next: 'c2' } };
+    },
+  });
+
+  hub.loadAllSessions();
+  const first = await hub.sessions();
+  assert.equal(first.rows.length, 105);
+  assert.deepEqual(pageCalls, [undefined, 'c2']);
+
+  pageCalls = [];
+  const second = await hub.sessions();
+  assert.equal(second.rows.length, 105);
+  // Only page 1 (cursor: undefined) is re-fetched on refresh.
+  assert.deepEqual(pageCalls, [undefined]);
+  hub.dispose();
+});
+
+test('archiving while disconnected notifies the user instead of failing silently', async () => {
+  const { hub, ui } = await readyHub();
+  const notes: string[] = [];
+  ui.notify = (msg) => void notes.push(msg);
+  hub.onStatus('error', 'disconnected');
+  await hub.setArchived('ses_1', true);
+  assert.ok(notes.some((n) => n.includes('not connected')));
+  hub.dispose();
+});
+
+test('recent-session picker lists loaded sessions, searches server-side, and delegates openChat', async () => {
+  const { chat, client, posted, hub } = await readyHub();
+  Object.assign(client.session, {
+    list: async (input: { search?: string }) => ({
+      data: [
+        {
+          id: input.search ? 'ses_match' : 'ses_1',
+          title: input.search ? 'Matched chat' : 'Recent chat',
+          location: { directory: '/work' },
+          time: { created: 10, updated: 20 },
+        },
+      ],
+      cursor: {},
+    }),
+  });
+  let opened = '';
+  chat.onOpenChat = async (id) => {
+    opened = id;
+  };
+  await chat.handle({ type: 'listRecentChats' });
+  const loadedMsg = posted.find((m) => m.type === 'recentChats' && m.scope === 'loaded');
+  assert.ok(loadedMsg?.type === 'recentChats' && loadedMsg.items[0]?.id === 'ses_1');
+
+  await chat.handle({ type: 'listRecentChats', query: 'Matched' });
+  const serverMsg = posted.find((m) => m.type === 'recentChats' && m.scope === 'server');
+  assert.ok(serverMsg?.type === 'recentChats' && serverMsg.items[0]?.id === 'ses_match');
+
+  await chat.handle({ type: 'openChat', sessionID: 'ses_match' });
+  assert.equal(opened, 'ses_match');
+  hub.dispose();
+});

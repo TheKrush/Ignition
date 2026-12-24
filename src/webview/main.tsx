@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { hasReplyText, presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
-import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type ViewState } from '../core/protocol';
+import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type ViewState } from '../core/protocol';
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
@@ -344,6 +344,197 @@ function PencilIcon() {
   );
 }
 
+function HistoryIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M3.2 4.8A5.5 5.5 0 1 1 2.5 8M2.5 2.5v2.6h2.6M8 4.8V8l2.2 1.3"
+      />
+    </svg>
+  );
+}
+
+function formatAge(updated: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - updated) / 60_000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / (60 * 24))}d`;
+}
+
+function RecentChats({ state }: { state: ViewState }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<RecentChatItem[]>([]);
+  const [more, setMore] = useState(false);
+  const [scope, setScope] = useState<'loaded' | 'server'>('loaded');
+  const [error, setError] = useState<string>();
+  const [disconnected, setDisconnected] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    setError(undefined);
+    post({ type: 'listRecentChats', query });
+    setTimeout(() => searchInput.current?.focus(), 0);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'recentChats') return;
+      setLoading(false);
+      setItems(message.items);
+      setMore(message.more);
+      setScope(message.scope);
+      setError(message.error);
+      setDisconnected(!!message.disconnected);
+      setActiveIndex(0);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
+    const outside = (event: Event) => {
+      const at = event.target as Node;
+      if (!panel.current?.contains(at) && !button.current?.contains(at)) setOpen(false);
+    };
+    window.addEventListener('message', listen);
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('pointerdown', outside, true);
+    return () => {
+      clearTimeout(debounce.current);
+      window.removeEventListener('message', listen);
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('pointerdown', outside, true);
+    };
+  }, [open]);
+
+  const onQuery = (next: string) => {
+    setQuery(next);
+    clearTimeout(debounce.current);
+    debounce.current = setTimeout(() => {
+      setLoading(true);
+      post({ type: 'listRecentChats', query: next });
+    }, 180);
+  };
+
+  const select = (sessionID: string) => {
+    setOpen(false);
+    if (sessionID !== state.sessionID) post({ type: 'openChat', sessionID });
+  };
+
+  const sorted = [...items].sort((a, b) => b.updated - a.updated);
+
+  return (
+    <span class="recent-wrap">
+      <button
+        ref={button}
+        class="icon"
+        aria-expanded={open}
+        aria-label="Recent chats"
+        title="Recent chats"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <HistoryIcon />
+      </button>
+      {open && (
+        <div ref={panel} class="popover recent-popover" role="dialog" aria-label="Recent chats">
+          <div class="recent-head">
+            <b>Recent chats</b>
+            <span class="muted">{scope === 'server' ? 'Server search' : 'Loaded history'}</span>
+          </div>
+          <input
+            ref={searchInput}
+            type="search"
+            class="recent-search"
+            aria-label="Search recent chats"
+            placeholder="Search chat titles..."
+            value={query}
+            onInput={(event) => onQuery((event.target as HTMLInputElement).value)}
+            onKeyDown={(event) => {
+              if (event.isComposing) return;
+              if (event.key === 'ArrowDown' && sorted.length) {
+                event.preventDefault();
+                setActiveIndex((i) => Math.min(sorted.length - 1, i + 1));
+              } else if (event.key === 'ArrowUp' && sorted.length) {
+                event.preventDefault();
+                setActiveIndex((i) => Math.max(0, i - 1));
+              } else if (event.key === 'Enter' && sorted[activeIndex]) {
+                event.preventDefault();
+                select(sorted[activeIndex].id);
+              }
+            }}
+          />
+          {loading && <div class="muted recent-status" role="status">Loading chats...</div>}
+          {!loading && error && (
+            <div class="recent-status">
+              <div class={disconnected ? 'muted' : 'warning'} role="alert">
+                {error}
+              </div>
+              <button class="secondary" onClick={() => (setLoading(true), post({ type: 'listRecentChats', query }))}>
+                Retry
+              </button>
+            </div>
+          )}
+          {!loading && !error && sorted.length === 0 && (
+            <div class="muted recent-status">{query.trim() ? 'No matching chats.' : 'No chats in this folder yet.'}</div>
+          )}
+          {sorted.length > 0 && (
+            <div class="recent-list" role="listbox" aria-label="Recent chats">
+              {sorted.map((item, idx) => {
+                const current = item.id === state.sessionID;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeIndex}
+                    aria-current={current ? 'true' : undefined}
+                    class={`recent-item ${idx === activeIndex ? 'active' : ''} ${current ? 'current' : ''}`}
+                    onClick={() => select(item.id)}
+                  >
+                    <span class="recent-title">{item.title}</span>
+                    <span class="recent-meta">
+                      {current && <span class="recent-badge">current</span>}
+                      {item.waiting && <span class="recent-badge">needs answer</span>}
+                      {item.busy && <span class="recent-badge">running</span>}
+                      {item.archived && <span class="recent-badge">archived</span>}
+                      <span>{formatAge(item.updated)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {more && !query.trim() && !loading && (
+            <div class="recent-foot">
+              <button class="link" onClick={() => (setLoading(true), post({ type: 'loadOlderRecentChats' }))}>
+                Load older chats...
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
   const ready = state.connection.status === 'ready';
   const [editing, setEditing] = useState(false);
@@ -471,6 +662,7 @@ function Header({ state }: { state: ViewState }) {
             ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
           </button>
         )}
+        <RecentChats state={state} />
         <button class="icon" aria-label="New chat" title="New chat" disabled={!ready} onClick={() => post({ type: 'startNewChat' })}>
           <PlusIcon />
         </button>

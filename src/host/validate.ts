@@ -24,6 +24,7 @@ const NO_FIELDS = new Set([
   'compact',
   'refreshChat',
   'startNewChat',
+  'loadOlderRecentChats',
   'checkSubmission',
   'resendSubmission',
   'discardSubmission',
@@ -161,6 +162,15 @@ export function parseMessage(raw: unknown): Parsed {
     case 'renameChat': {
       const value = text(raw.title, 200);
       return value === undefined ? bad('title') : { message: { type, title: value } };
+    }
+    case 'listRecentChats': {
+      const query = raw.query === undefined ? undefined : text(raw.query, 200);
+      if (raw.query !== undefined && query === undefined) return bad('query');
+      return { message: { type, ...(query !== undefined ? { query } : {}) } };
+    }
+    case 'openChat': {
+      const sessionID = id(raw.sessionID);
+      return sessionID ? { message: { type, sessionID } } : bad('sessionID');
     }
     default:
       return { error: `unknown message type` };
