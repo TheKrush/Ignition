@@ -115,6 +115,7 @@ export interface ScheduledView {
   text: string;
   at: number;
   status: ScheduledStatus;
+  messageID?: string;
   note?: string;
   /** It may already have arrived, so it can only be retried or dismissed. */
   uncertain?: boolean;

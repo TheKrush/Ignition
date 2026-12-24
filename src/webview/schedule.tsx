@@ -213,8 +213,19 @@ const TITLES: Record<ScheduledView['status'], string> = {
   failed: 'Blocked / Not sent',
 };
 
-function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: number; onEdit: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+export function ScheduledPendingCard({
+  entry,
+  now,
+  expanded,
+  onToggleExpand,
+  onEdit,
+}: {
+  entry: ScheduledView;
+  now: number;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onEdit: (id: string) => void;
+}) {
   const { status, uncertain } = entry;
   const stopped = status === 'missed' || status === 'failed';
   const title =
@@ -223,55 +234,64 @@ function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: numb
       : status === 'pending' && entry.at <= now
         ? 'Due'
         : TITLES[status];
-  const action = (name: 'sendNow' | 'cancel' | 'restore' | 'dismiss', label: string) => (
-    <button class="link" onClick={() => post({ type: 'scheduledAction', action: name, id: entry.id })}>
+  const when = status === 'pending' ? `${whenLabel(entry.at, now)} · ${until(entry.at, now)}` : whenLabel(entry.at, now);
+  const longText = entry.text.length > 90 || entry.text.includes('\n');
+  const detail =
+    entry.note ?? (status === 'waiting' ? 'Queued behind active work. It will not be sent as a steer.' : undefined);
+  const act = (name: 'sendNow' | 'cancel' | 'restore' | 'dismiss', label: string) => (
+    <button type="button" class="link" onClick={() => post({ type: 'scheduledAction', action: name, id: entry.id })}>
       {label}
     </button>
   );
-  return (
-    <div class={`scheduled-card ${status}`}>
-      <div class="scheduled-head">
-        <ClockIcon />
-        <b>{title}</b>
-        <span class="muted">
-          {status === 'submitted'
-            ? `at ${clockTime(entry.submittedAt ?? entry.at)}`
-            : status === 'pending'
-              ? `${whenLabel(entry.at, now)} · ${until(entry.at, now)}`
-              : whenLabel(entry.at, now)}
-        </span>
-      </div>
-      <button class={open ? 'scheduled-text open' : 'scheduled-text'} aria-expanded={open} onClick={() => setOpen(!open)}>
-        {entry.text}
-      </button>
-      {status === 'waiting' && !entry.note && (
-        <div>Waiting for the current response to finish. It will be queued, never steered.</div>
-      )}
-      {entry.note && <div role="status">{entry.note}</div>}
-      <div class="row">
-        {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
-          <button class="link" onClick={() => onEdit(entry.id)}>
-            Edit or reschedule
-          </button>
-        )}
-        {(status === 'pending' || stopped) && action('sendNow', stopped ? 'Retry now' : 'Send now')}
-        {(status === 'pending' || status === 'waiting') && action('cancel', 'Cancel')}
-        {status === 'cancelled' && action('restore', 'Restore')}
-        {(stopped || status === 'cancelled' || status === 'submitted') && action('dismiss', 'Dismiss')}
-      </div>
-    </div>
-  );
-}
 
-export function Scheduled({ state, onEdit }: { state: ViewState; onEdit: (id: string) => void }) {
-  const now = useNow(15_000);
-  const shown = (state.scheduled ?? []).filter((entry) => entry.status !== 'submitted');
-  if (!shown.length) return null;
   return (
-    <div class="scheduled" aria-label="Scheduled prompts">
-      {shown.map((entry) => (
-        <ScheduledCard key={entry.id} entry={entry} now={now} onEdit={onEdit} />
-      ))}
+    <div class={`queued is-scheduled status-${status}${expanded ? ' expanded' : ''}`}>
+      <span class="tag schedule" title={`Scheduled for ${whenLabel(entry.at, now)} (${clockTimeWithZone(entry.at)})`}>
+        <ClockIcon />
+        <span>
+          {title} · {when}
+        </span>
+      </span>
+      <span class="text" title={entry.text}>
+        {entry.text}
+      </span>
+      {longText && (
+        <button type="button" class="link" aria-expanded={expanded} onClick={onToggleExpand}>
+          {expanded ? 'Less' : 'More'}
+        </button>
+      )}
+      {(status === 'pending' || stopped) && act('sendNow', stopped ? 'Retry now' : 'Send now')}
+      {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
+        <button type="button" class="link" onClick={() => onEdit(entry.id)}>
+          Edit
+        </button>
+      )}
+      {status === 'cancelled' && act('restore', 'Restore')}
+      {(status === 'pending' || status === 'waiting') && (
+        <button
+          type="button"
+          aria-label="Cancel scheduled prompt"
+          title="Cancel scheduled prompt"
+          onClick={() => post({ type: 'scheduledAction', action: 'cancel', id: entry.id })}
+        >
+          ×
+        </button>
+      )}
+      {(stopped || status === 'cancelled') && (
+        <button
+          type="button"
+          aria-label="Dismiss scheduled prompt"
+          title="Dismiss scheduled prompt"
+          onClick={() => post({ type: 'scheduledAction', action: 'dismiss', id: entry.id })}
+        >
+          ×
+        </button>
+      )}
+      {detail && (
+        <div class="pending-detail" role="status">
+          {detail}
+        </div>
+      )}
     </div>
   );
 }

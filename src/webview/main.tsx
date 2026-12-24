@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { orderPendingItems } from '../core/pending';
 import { hasReplyText, presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
@@ -7,7 +8,7 @@ import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Pref
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
-import { ClockIcon, ScheduleDialog, Scheduled } from './schedule';
+import { ClockIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -1471,9 +1472,18 @@ function Pending({
   error: string;
   onEdit: (id: string) => void;
 }) {
-  // In the order they will be read: steering goes in before anything waiting for the end of the turn.
-  const queued = [...state.queued].sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
-  const [expandedQueued, setExpandedQueued] = useState<Record<string, boolean>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const hasScheduled = (state.scheduled?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!hasScheduled) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [hasScheduled]);
+
+  const ordered = orderPendingItems(state.queued, state.scheduled, now);
+  const [expandedPending, setExpandedPending] = useState<Record<string, boolean>>({});
+  const inboxCount = ordered.filter((item) => item.kind === 'inbox').length;
+
   return (
     <div class="pending">
       {state.compacting ? (
@@ -1484,10 +1494,25 @@ function Pending({
         state.busy && <Activity state={state} items={items} />
       )}
       <Requests state={state} />
-      {queued.length > 0 && (
-        <div class="queue" aria-label="Pending messages">
-          {queued.map((entry, index) => {
-            const expanded = !!expandedQueued[entry.id];
+      {ordered.length > 0 && (
+        <div class="pending-list" aria-label="Pending messages">
+          {ordered.map((pending) => {
+            if (pending.kind === 'scheduled') {
+              return (
+                <ScheduledPendingCard
+                  key={`sched:${pending.id}`}
+                  entry={pending.item}
+                  now={now}
+                  expanded={!!expandedPending[`sched:${pending.id}`]}
+                  onToggleExpand={() =>
+                    setExpandedPending((cur) => ({ ...cur, [`sched:${pending.id}`]: !cur[`sched:${pending.id}`] }))
+                  }
+                  onEdit={onEdit}
+                />
+              );
+            }
+            const entry = pending.item;
+            const expanded = !!expandedPending[entry.id];
             const longText = entry.text.length > 90 || entry.text.includes('\n');
             return (
               <div class={`queued ${entry.delivery === 'steer' ? 'is-steer' : 'is-queue'} ${expanded ? 'expanded' : ''}`} key={entry.id}>
@@ -1496,7 +1521,7 @@ function Pending({
                   title={entry.delivery === 'steer' ? 'Read at the next execution boundary.' : 'Queued to send after the current turn finishes.'}
                 >
                   {entry.delivery === 'steer' ? 'Steer · next boundary' : 'Queued · after turn'}
-                  {queued.length > 1 && ` · #${index + 1}`}
+                  {inboxCount > 1 && ` · #${pending.inboxIndex + 1}`}
                 </span>
                 <span class="text" title={entry.text}>
                   {entry.text}
@@ -1510,7 +1535,7 @@ function Pending({
                   <button
                     class="link"
                     aria-expanded={expanded}
-                    onClick={() => setExpandedQueued((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))}
+                    onClick={() => setExpandedPending((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))}
                   >
                     {expanded ? 'Less' : 'More'}
                   </button>
@@ -1531,7 +1556,6 @@ function Pending({
           })}
         </div>
       )}
-      <Scheduled state={state} onEdit={onEdit} />
       {error && (
         <div class="notice error" role="alert">
           {error}

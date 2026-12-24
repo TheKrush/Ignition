@@ -369,11 +369,12 @@ export class Chat {
     const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
     if (!entries?.length) return {};
     return {
-      scheduled: entries.map(({ id, text, at, status, note, uncertain, submittedAt }) => ({
+      scheduled: entries.map(({ id, text, at, status, messageID, note, uncertain, submittedAt }) => ({
         id,
         text,
         at,
         status,
+        ...(messageID ? { messageID } : {}),
         note,
         uncertain,
         submittedAt,
