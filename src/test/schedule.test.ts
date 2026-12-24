@@ -466,3 +466,66 @@ test('a prompt that lapsed while waiting is missed even if it was being edited',
   assert.equal(entry().status, 'missed');
   hub.dispose();
 });
+
+test('sendNow explains when another view is editing the prompt', async () => {
+  const { chat, scheduler, entry, schedule, hub } = await setup();
+  await chat.open('ses_1');
+  const id = await schedule();
+  await chat.handle({ type: 'editingScheduled', id });
+  const err = await scheduler.sendNow(id);
+  assert.equal(err, 'That scheduled prompt is currently being edited in another view.');
+  assert.equal(entry().status, 'pending');
+  await chat.handle({ type: 'editingScheduled' });
+  hub.dispose();
+});
+
+test('a due prompt while disconnected explains the delay and sends if reconnected within grace', async () => {
+  const { chat, scheduler, sent, entry, schedule, advance, hub, client } = await setup();
+  await chat.open('ses_1');
+  await schedule();
+  hub.onStatus('error', 'lost');
+  await advance(11);
+  assert.equal(entry().status, 'pending');
+  assert.match(entry().note ?? '', /Waiting for OpenCode to reconnect/);
+  assert.equal(sent().length, 0);
+
+  hub.onStatus('ready', '2.6.4');
+  await hub.onReady(client);
+  await scheduler.tick();
+  assert.equal(entry().status, 'submitted');
+  assert.equal(entry().note, undefined);
+  assert.equal(sent().length, 1);
+  hub.dispose();
+});
+
+test('a prompt held behind an unconfirmed message in the tab records why it is waiting', async () => {
+  const { chat, scheduler, entry, schedule, advance, hub } = await setup();
+  await chat.open('ses_1');
+  await schedule();
+  Object.defineProperty(chat, 'holdsSends', { get: () => true, configurable: true });
+  await advance(11);
+  assert.equal(entry().status, 'waiting');
+  assert.equal(entry().note, 'Waiting behind an unconfirmed message in this tab.');
+  hub.dispose();
+});
+
+test('rescheduling an entry updates its time and text and dispatches cleanly without duplicate sends', async () => {
+  const { chat, scheduler, sent, entry, schedule, clock, hub } = await setup();
+  await chat.open('ses_1');
+  const id = await schedule('first');
+  const err = await scheduler.edit(id, 'updated prompt', clock.now + 20 * MINUTE);
+  assert.equal(err, undefined);
+  assert.equal(entry().text, 'updated prompt');
+  assert.equal(entry().status, 'pending');
+
+  clock.now += 15 * MINUTE;
+  await scheduler.tick();
+  assert.equal(sent().length, 0);
+
+  clock.now += 6 * MINUTE;
+  await scheduler.tick();
+  assert.equal(sent().length, 1);
+  assert.equal(sent()[0].text, 'updated prompt');
+  assert.equal(entry().status, 'submitted');
+  hub.dispose();
+});

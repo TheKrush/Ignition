@@ -4,9 +4,6 @@ import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
 import { MAX_SCHEDULED_TEXT } from '../core/schedule';
 import { post } from './vscode';
 
-/** Sent cards leave the chat after this; the message itself is in the conversation. */
-const SENT_SHOWN_MS = 60 * 60_000;
-
 export function ClockIcon() {
   return (
     <svg class="clock" viewBox="0 0 16 16" aria-hidden="true">
@@ -27,6 +24,8 @@ function useNow(every: number): number {
 }
 
 const clockTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const clockTimeWithZone = (at: number) =>
+  new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 
 export function whenLabel(at: number, now: number): string {
   const day = new Date(at).toDateString();
@@ -150,6 +149,14 @@ export function ScheduleDialog({
           maxLength={MAX_SCHEDULED_TEXT}
           value={text}
           onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !problem && !saving) {
+              event.preventDefault();
+              setSaving(true);
+              setError('');
+              post({ type: 'schedulePrompt', sessionID, text, at, ...(entry ? { id: entry.id } : {}) });
+            }
+          }}
         />
         {state.attachments.length > 0 && <div class="muted">Attachments are not included. They stay in the message box.</div>}
         <div class="row">
@@ -167,7 +174,9 @@ export function ScheduleDialog({
             Time <input type="time" value={time} onInput={(event) => setTime((event.target as HTMLInputElement).value)} />
           </label>
         </div>
-        <div role="status">{at > now ? `Will send ${whenLabel(at, now)} (${until(at, now)}), local time.` : ''}</div>
+        <div role="status">
+          {at > now ? `Will send ${whenLabel(at, now)} (${until(at, now)}, ${clockTimeWithZone(at)}).` : ''}
+        </div>
         <div class="muted">
           Uses this conversation's selected model at the time it is sent
           {state.selection.model ? ` (currently ${state.selection.model})` : ''}.
@@ -196,18 +205,24 @@ export function ScheduleDialog({
 
 const TITLES: Record<ScheduledView['status'], string> = {
   pending: 'Scheduled',
-  waiting: 'Waiting',
-  sending: 'Sending...',
+  waiting: 'Queued behind active work',
+  sending: 'Dispatching...',
   submitted: 'Sent',
   missed: 'Missed',
   cancelled: 'Cancelled',
-  failed: 'Not sent',
+  failed: 'Blocked / Not sent',
 };
 
 function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: number; onEdit: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const { status, uncertain } = entry;
   const stopped = status === 'missed' || status === 'failed';
+  const title =
+    uncertain && stopped
+      ? 'Outcome unknown'
+      : status === 'pending' && entry.at <= now
+        ? 'Due'
+        : TITLES[status];
   const action = (name: 'sendNow' | 'cancel' | 'restore' | 'dismiss', label: string) => (
     <button class="link" onClick={() => post({ type: 'scheduledAction', action: name, id: entry.id })}>
       {label}
@@ -217,7 +232,7 @@ function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: numb
     <div class={`scheduled-card ${status}`}>
       <div class="scheduled-head">
         <ClockIcon />
-        <b>{uncertain && stopped ? 'Delivery unknown' : TITLES[status]}</b>
+        <b>{title}</b>
         <span class="muted">
           {status === 'submitted'
             ? `at ${clockTime(entry.submittedAt ?? entry.at)}`
@@ -229,7 +244,9 @@ function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: numb
       <button class={open ? 'scheduled-text open' : 'scheduled-text'} aria-expanded={open} onClick={() => setOpen(!open)}>
         {entry.text}
       </button>
-      {status === 'waiting' && <div>Waiting for the current response to finish. It will not be sent as a steer.</div>}
+      {status === 'waiting' && !entry.note && (
+        <div>Waiting for the current response to finish. It will be queued, never steered.</div>
+      )}
       {entry.note && <div role="status">{entry.note}</div>}
       <div class="row">
         {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
@@ -248,9 +265,7 @@ function ScheduledCard({ entry, now, onEdit }: { entry: ScheduledView; now: numb
 
 export function Scheduled({ state, onEdit }: { state: ViewState; onEdit: (id: string) => void }) {
   const now = useNow(15_000);
-  const shown = (state.scheduled ?? []).filter(
-    (entry) => entry.status !== 'submitted' || now - (entry.submittedAt ?? 0) < SENT_SHOWN_MS,
-  );
+  const shown = (state.scheduled ?? []).filter((entry) => entry.status !== 'submitted');
   if (!shown.length) return null;
   return (
     <div class="scheduled" aria-label="Scheduled prompts">

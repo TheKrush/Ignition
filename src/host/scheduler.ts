@@ -26,6 +26,9 @@ const CLAIM_KEEP_MS = 30 * 86_400_000;
 
 const MISSED = 'VS Code was closed, asleep or disconnected for more than 5 minutes past the scheduled time.';
 const UNKNOWN = 'It is not known whether OpenCode received it, so it was not sent again. Check the conversation.';
+const DISCONNECTED_NOTE =
+  'Waiting for OpenCode to reconnect. Will send automatically if it reconnects within 5 minutes of the scheduled time.';
+const UNCONFIRMED_WAIT_NOTE = 'Waiting behind an unconfirmed message in this tab.';
 
 export interface Memory {
   get<T>(key: string): T | undefined;
@@ -219,6 +222,7 @@ export class Scheduler {
   async sendNow(id: string): Promise<string | undefined> {
     const entry = this.changeable(id);
     if (typeof entry === 'string') return entry;
+    if (this.hub.isEditing(id)) return 'That scheduled prompt is currently being edited in another view.';
     if (!this.hub.client || !this.hub.catalogFresh) return 'OpenCode is not ready, so nothing was sent.';
     await this.change(entry, { at: this.now(), status: 'pending' });
     await this.tick();
@@ -296,6 +300,8 @@ export class Scheduler {
         await this.settle(entry, 'missed', MISSED);
       } else if ((entry.status === 'pending' || entry.status === 'waiting') && entry.at <= now && client) {
         await this.deliver(client, entry, now, away);
+      } else if (entry.status === 'pending' && entry.at <= now && !client && entry.note !== DISCONNECTED_NOTE) {
+        await this.change(entry, { note: DISCONNECTED_NOTE });
       } else if (entry.uncertain && (entry.status === 'failed' || entry.status === 'missed') && client && this.looked !== client) {
         if (await this.arrived(client, entry.sessionID, entry.messageID!).catch(() => false)) {
           if (this.find(id) === entry) await this.sent(entry);
@@ -341,9 +347,11 @@ export class Scheduler {
     };
     const elsewhere = 'The conversation now belongs to a different workspace folder.';
     const reverting = 'A revert is staged for this conversation. Resolve it in OpenCode, then retry.';
-    const wait = async () => {
+    const wait = async (holdNote?: string) => {
       if (tooLate()) return this.settle(entry, 'missed', MISSED);
-      if (entry.status !== 'waiting') await this.change(entry, { status: 'waiting' });
+      if (entry.status !== 'waiting' || entry.note !== holdNote) {
+        await this.change(entry, { status: 'waiting', note: holdNote });
+      }
     };
     try {
       const info = await client.session.get({ sessionID }, within());
@@ -357,7 +365,10 @@ export class Scheduler {
       const active = (await client.session.active(within())) ?? {};
       if (changed()) return;
       const chat = this.hub.chatFor(sessionID);
-      if (this.busy(sessionID, active) || chat?.holdsSends) return wait();
+      const isBusy = this.busy(sessionID, active);
+      if (isBusy || chat?.holdsSends) {
+        return wait(!isBusy && chat?.holdsSends ? UNCONFIRMED_WAIT_NOTE : undefined);
+      }
       if (entry.messageID && (await this.arrived(client, sessionID, entry.messageID))) {
         return changed() ? undefined : this.sent(entry);
       }
