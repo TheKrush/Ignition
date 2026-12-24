@@ -138,3 +138,10 @@ test('a group spanning steps keys each part apart, and stays live between steps 
   const [ended] = responseBlocks(steps);
   assert.ok(ended.kind === 'activity' && !ended.live);
 });
+
+test('code blocks include tooltips and initial wrap toggle state', () => {
+  const html = markdownHtml('```ts\nconst x = 1;\n```', { highlight: true });
+  assert.match(html, /data-act="wrap"[^>]*title="Toggle line wrap"[^>]*aria-pressed="false"/);
+  assert.match(html, /data-act="copy"[^>]*title="Copy code"/);
+  assert.match(html, /data-act="insert"[^>]*title="Insert at cursor"/);
+});

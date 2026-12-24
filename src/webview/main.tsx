@@ -262,7 +262,7 @@ function Composer({
           {attachments.map((entry) => (
             <span class="tag" key={entry.id}>
               {entry.name}
-              <button aria-label={`Remove ${entry.name}`} onClick={() => post({ type: 'removeAttachment', id: entry.id })}>
+              <button aria-label={`Remove ${entry.name}`} title={`Remove ${entry.name}`} onClick={() => post({ type: 'removeAttachment', id: entry.id })}>
                 ×
               </button>
             </span>

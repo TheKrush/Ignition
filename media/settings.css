@@ -62,6 +62,11 @@ button:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
 }
 
+button:active:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+  opacity: 0.9;
+}
+
 button.secondary,
 button.star {
   background: var(--vscode-button-secondaryBackground);
@@ -73,7 +78,19 @@ button.star:hover:not(:disabled) {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
-button:disabled {
+button.secondary:active:not(:disabled),
+button.star:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
+}
+
+button.star[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+button:disabled,
+select:disabled,
+input:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -93,6 +110,11 @@ input {
   border-radius: 4px;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
+}
+
+select:hover:not(:disabled),
+input:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
 }
 
 input::placeholder {
@@ -166,6 +188,10 @@ nav button {
 
 nav button:hover:not(:disabled) {
   background: var(--vscode-list-hoverBackground);
+}
+
+nav button:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 nav button[aria-selected='true'],

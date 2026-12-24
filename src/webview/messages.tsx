@@ -173,7 +173,11 @@ export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
           </div>
         )}
       </div>
-      {item.text && <CopyButton label="Copy message" onClick={() => post({ type: 'copy', text: item.text })} />}
+      {item.text && (
+        <div class="user-actions">
+          <CopyButton label="Copy message" onClick={() => post({ type: 'copy', text: item.text })} />
+        </div>
+      )}
     </div>
   );
 }

@@ -10,8 +10,9 @@ const SENT_SHOWN_MS = 60 * 60_000;
 export function ClockIcon() {
   return (
     <svg class="clock" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="8" cy="8" r="6.25" />
-      <path d="M8 4.5V8l2.5 1.5" />
+      <path d="M4.5 1.5v2M9.5 1.5v2M2.5 5.5h9M7 13.5H3A1.5 1.5 0 0 1 1.5 12V4A1.5 1.5 0 0 1 3 2.5h8A1.5 1.5 0 0 1 12.5 4v3" />
+      <circle cx="11.5" cy="11.5" r="3.25" />
+      <path d="M11.5 9.8v1.7l1.1.8" />
     </svg>
   );
 }

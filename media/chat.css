@@ -26,10 +26,9 @@ body {
 }
 
 main {
-  --column: 1120px;
-  --prose: 76ch;
+  --column: 1360px;
   --gap: 18px;
-  --pad-x: 20px;
+  --pad-x: clamp(12px, 2.5cqw, 28px);
   --card-pad: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -43,12 +42,11 @@ main.width-focused {
 
 main.width-full {
   --column: 100%;
-  --prose: 96ch;
 }
 
 main.density-compact {
   --gap: 12px;
-  --pad-x: 16px;
+  --pad-x: clamp(10px, 2cqw, 22px);
   --card-pad: 8px 11px;
 }
 
@@ -81,13 +79,39 @@ button {
   background: var(--vscode-button-secondaryBackground, transparent);
 }
 
+button:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground));
+}
+
+button:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
+}
+
+button[aria-pressed='true'] {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
 button.primary {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
   border-color: transparent;
 }
 
-button:disabled {
+button.primary:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+}
+
+button.primary:active:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+  opacity: 0.9;
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -99,8 +123,21 @@ button.link {
   color: var(--vscode-textLink-foreground);
 }
 
+button.link:hover:not(:disabled) {
+  background: none;
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
+  text-decoration: underline;
+}
+
+button.link:active:not(:disabled) {
+  background: none;
+  opacity: 0.85;
+}
+
 button:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
 summary:focus-visible,
 a:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
@@ -171,32 +208,51 @@ a:focus-visible {
 
 .user {
   display: flex;
-  align-items: flex-start;
-  gap: 2px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
   margin: var(--gap) 0;
 }
 
 .bubble {
   min-width: 0;
-  max-width: var(--prose);
+  max-width: 80%;
   padding: var(--card-pad);
   border-radius: 10px;
   background: var(--vscode-editorWidget-background, var(--vscode-input-background));
   border: 1px solid var(--vscode-contrastBorder, transparent);
 }
 
+.user-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+@container (max-width: 440px) {
+  .bubble {
+    max-width: 88%;
+  }
+}
+
 button.icon {
   display: inline-flex;
   padding: 3px;
   border: none;
+  border-radius: 4px;
   background: none;
   color: var(--muted);
   cursor: pointer;
 }
 
-button.icon:hover,
+button.icon:hover:not(:disabled),
 button.icon:focus-visible {
   color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+button.icon:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 .user-text {
@@ -205,18 +261,14 @@ button.icon:focus-visible {
 }
 
 .assistant {
+  min-width: 0;
   margin: var(--gap) 0;
 }
 
 .markdown {
+  min-width: 0;
   line-height: 1.6;
   overflow-wrap: anywhere;
-}
-
-.markdown p,
-.markdown ul,
-.markdown ol {
-  max-width: var(--prose);
 }
 
 .markdown p {
@@ -242,6 +294,7 @@ button.icon:focus-visible {
 
 .markdown table {
   display: block;
+  max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
 }
@@ -254,6 +307,10 @@ button.icon:focus-visible {
 
 .markdown a {
   color: var(--vscode-textLink-foreground);
+}
+
+.markdown a:hover {
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
 }
 
 .code {
@@ -382,6 +439,16 @@ details.activity {
 
 summary {
   cursor: pointer;
+  border-radius: 4px;
+}
+
+summary:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-list-hoverBackground);
+}
+
+summary:active {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 .tool summary {
@@ -428,12 +495,24 @@ summary {
 .meter {
   display: inline-flex;
   border: none;
+  border-radius: 4px;
   background: none;
   color: var(--muted);
   cursor: pointer;
   gap: 4px;
   align-items: center;
-  padding: 0 6px;
+  padding: 2px 6px;
+}
+
+.meter:hover:not(:disabled) {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.meter:active:not(:disabled),
+.meter[aria-expanded='true'] {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 .meter progress {
@@ -565,6 +644,22 @@ fieldset.field {
   margin: 3px 0;
 }
 
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  cursor: default;
+}
+
+.option:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .field input[type='text'],
 .field input[type='number'] {
   width: 100%;
@@ -572,6 +667,15 @@ fieldset.field {
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--border));
+  border-radius: 4px;
+}
+
+.card .note:hover:not(:disabled),
+.field input[type='text']:hover:not(:disabled),
+.field input[type='number']:hover:not(:disabled),
+.schedule-dialog input:hover:not(:disabled),
+.schedule-dialog textarea:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
 }
 
 .row {
@@ -595,9 +699,20 @@ fieldset.field {
 .tag button,
 .queued button {
   border: none;
+  border-radius: 3px;
   background: none;
   padding: 0 2px;
   color: inherit;
+}
+
+.tag button:hover:not(:disabled),
+.queued button:not(.link):hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.tag button:active:not(:disabled),
+.queued button:not(.link):active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 .queued {
@@ -665,6 +780,10 @@ textarea {
   outline: none;
 }
 
+textarea:focus-visible {
+  outline: none;
+}
+
 textarea::placeholder {
   color: var(--vscode-input-placeholderForeground);
 }
@@ -684,6 +803,14 @@ textarea::placeholder {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.chip:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.chip:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 @container (max-width: 440px) {
@@ -717,6 +844,10 @@ textarea::placeholder {
   padding: 3px 6px;
   cursor: pointer;
   border-radius: 4px;
+}
+
+.slash .option:hover:not(.selected) {
+  background: var(--vscode-list-hoverBackground);
 }
 
 .slash .option.selected {
@@ -866,7 +997,8 @@ textarea::placeholder {
   display: -webkit-box;
   width: 100%;
   margin: 2px 0;
-  padding: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
   overflow: hidden;
   border: none;
   background: none;
@@ -876,6 +1008,14 @@ textarea::placeholder {
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.scheduled-card button.scheduled-text:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.scheduled-card button.scheduled-text:active:not(:disabled) {
+  background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
 }
 
 .scheduled-card button.scheduled-text.open {
