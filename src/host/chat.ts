@@ -144,6 +144,9 @@ export class Chat {
   private insights?: Insights & { sessionID: string };
   private insightReads = 0;
   private lastActivityAt?: number;
+  /** Armed by stop() so a queued inbox item is dispatched once interruption is confirmed. */
+  private dispatchAfterStopSessionID?: string;
+  private dispatchingAfterStop = false;
 
   constructor(
     private readonly hub: Hub,
@@ -275,6 +278,7 @@ export class Chat {
             : this.hub.catalogFailed
               ? 'models unavailable'
               : 'loading...',
+        modelName: catalog && ref ? (findModel(catalog, ref)?.name ?? modelKey(ref)) : undefined,
         modelDetail: catalog && ref ? modelDetail(catalog, ref) : undefined,
         source: this.busy ? 'running' : selection ? describeSource(selection) : undefined,
         variant: ref?.variant,
@@ -437,6 +441,7 @@ export class Chat {
     this.clearTransient();
     this.insights = undefined;
     this.lastActivityAt = undefined;
+    this.dispatchAfterStopSessionID = undefined;
     this.failedID = undefined;
     this.problem = undefined;
     this.busy = false;
@@ -1153,15 +1158,71 @@ export class Chat {
   async stop(): Promise<void> {
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
+    this.dispatchAfterStopSessionID = id;
     try {
       const result = await this.hub.client.session.interrupt({ sessionID: id }, within());
       if (result?.interrupted === false) {
         // Nothing was running where the request landed: show what OpenCode says now.
         this.hub.ui.notify('OpenCode reports nothing was running for this chat.');
-        if (this.sessionID === id) await this.open(id);
+        if (this.sessionID === id) {
+          await this.open(id);
+          await this.dispatchNextQueuedAfterStop(id);
+        }
       }
     } catch (error) {
+      if (this.dispatchAfterStopSessionID === id) this.dispatchAfterStopSessionID = undefined;
       this.fail(mayHaveArrived(error) ? 'Could not confirm that the response stopped' : 'Could not stop the response', error);
+    }
+  }
+
+  /**
+   * After a stop initiated by this tab, OpenCode leaves queued inbox items un-dispatched.
+   * Re-check active state and inbox, cancel the next queued item from inbox, and submit it once.
+   */
+  private async dispatchNextQueuedAfterStop(sessionID: string): Promise<void> {
+    if (this.dispatchingAfterStop || this.dispatchAfterStopSessionID !== sessionID) return;
+    const client = this.hub.client;
+    if (!client || this.session?.id !== sessionID || this.busy || this.sending) return;
+    this.dispatchAfterStopSessionID = undefined;
+    this.dispatchingAfterStop = true;
+    const epoch = this.epoch;
+    try {
+      const [active, inbox] = await Promise.all([
+        client.session.active(within(READ_TIMEOUT_MS)),
+        client.session.inbox.list({ sessionID }, within(READ_TIMEOUT_MS)) as Promise<any[]>,
+      ]);
+      if (this.epoch !== epoch || this.session?.id !== sessionID) return;
+      if (active && sessionID in active) return;
+      const items = [...(inbox ?? [])].filter((entry) => entry?.type === 'user');
+      if (!items.length) return;
+      // Match Pending's ordering: steer items first, then queued items in FIFO order.
+      items.sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
+      const next = items[0];
+      try {
+        await client.session.inbox.cancel({ sessionID, inboxID: next.id }, within());
+      } catch {
+        // Another client or OpenCode already consumed or cancelled this item.
+        return;
+      }
+      if (this.epoch !== epoch || this.session?.id !== sessionID) return;
+      this.queued.delete(next.id);
+      this.postState();
+      const payload = next.payload ?? {};
+      const parts = Array.isArray(payload.parts) ? { parts: payload.parts } : {};
+      await client.session.prompt(
+        {
+          id: newMessageID(),
+          sessionID,
+          text: String(payload.text ?? ''),
+          ...parts,
+          ...(payload.metadata ? { metadata: payload.metadata } : {}),
+        },
+        within(),
+      );
+    } catch (error) {
+      this.fail('Could not send the next queued message after stopping', error);
+    } finally {
+      this.dispatchingAfterStop = false;
     }
   }
 
@@ -1394,7 +1455,15 @@ export class Chat {
         this.lastActivityAt = Date.now();
         this.flush();
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
-        void this.open(session.id);
+        void this.open(session.id).then(() => {
+          if (type === 'session.execution.interrupted') {
+            return this.dispatchNextQueuedAfterStop(session.id);
+          }
+          if (this.dispatchAfterStopSessionID === session.id) {
+            this.dispatchAfterStopSessionID = undefined;
+          }
+          return undefined;
+        });
         break;
       case 'session.compaction.started':
         this.compacting = true;
@@ -1627,6 +1696,8 @@ export class Chat {
       }
       case 'startNewChat':
         return this.reset();
+      case 'renameChat':
+        return this.renameChat(message.title);
       case 'checkSubmission':
         return this.checkSubmission();
       case 'resendSubmission':
@@ -1728,6 +1799,32 @@ export class Chat {
     return requests
       .filter((request) => this.hub.belongsTo(request.sessionID, id))
       .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
+  }
+
+  private async renameChat(rawTitle: string): Promise<void> {
+    const title = rawTitle.trim();
+    if (!title) {
+      this.post({ type: 'renamed', ok: false, error: 'Chat title cannot be empty.' });
+      return;
+    }
+    const client = this.hub.client;
+    const session = this.session;
+    if (!client || !session) {
+      this.post({ type: 'renamed', ok: false, error: 'No active chat to rename.' });
+      return;
+    }
+    try {
+      await client.session.update({ sessionID: session.id, title }, within());
+      session.title = title;
+      this.onTitle(title);
+      this.hub.sessionsChanged();
+      this.postState();
+      this.post({ type: 'renamed', ok: true });
+    } catch (error) {
+      const reason = errorText(error);
+      this.post({ type: 'renamed', ok: false, error: reason });
+      this.fail('Could not rename the chat', error);
+    }
   }
 
   private async copyText(text: string, copyID?: string): Promise<void> {

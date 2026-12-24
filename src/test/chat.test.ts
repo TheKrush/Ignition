@@ -433,3 +433,86 @@ test('session lastActivityAt is read from session.time and cleared on new chat',
   assert.equal(chat.state().lastActivityAt, undefined);
   hub.dispose();
 });
+
+test('stopping an active turn dispatches the next queued message once without duplicate sends', async () => {
+  const inbox = [
+    { id: 'msg_q1', type: 'user', delivery: 'queue', payload: { text: 'follow up 1' } },
+    { id: 'msg_q2', type: 'user', delivery: 'queue', payload: { text: 'follow up 2' } },
+  ];
+  const { chat, client, calls, hub } = await readyHub();
+  Object.assign(client.session, {
+    inbox: {
+      list: async () => [...inbox],
+      cancel: async ({ inboxID }: { inboxID: string }) => {
+        const idx = inbox.findIndex((entry) => entry.id === inboxID);
+        if (idx < 0) throw new Error('already gone');
+        inbox.splice(idx, 1);
+      },
+    },
+  });
+  await chat.open('ses_1');
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  assert.equal(chat.state().queued.length, 2);
+
+  await chat.stop();
+  chat.onEvent('session.execution.interrupted', { sessionID: 'ses_1' });
+  // Duplicate interrupted event must not dispatch a second time.
+  chat.onEvent('session.execution.interrupted', { sessionID: 'ses_1' });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const prompts = calls.filter((c) => c.method === 'session.prompt').map((c) => c.input.text);
+  assert.deepEqual(prompts, ['follow up 1']);
+  assert.deepEqual(inbox.map((entry) => entry.id), ['msg_q2']);
+  hub.dispose();
+});
+
+test('a failed stop does not mark the session idle or dispatch queued messages', async () => {
+  const inbox = [{ id: 'msg_q1', type: 'user', delivery: 'queue', payload: { text: 'queued' } }];
+  const { chat, client, calls, hub } = await readyHub();
+  Object.assign(client.session, {
+    interrupt: async () => {
+      throw new Error('network error');
+    },
+    inbox: { list: async () => [...inbox] },
+  });
+  await chat.open('ses_1');
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  await chat.stop();
+  assert.equal(chat.state().busy, true);
+  assert.equal(calls.filter((c) => c.method === 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('inline rename updates title during active execution and rejects empty titles', async () => {
+  const updated: any[] = [];
+  const { chat, client, posted, hub } = await readyHub();
+  Object.assign(client.session, {
+    update: async (input: any) => {
+      updated.push(input);
+      return input;
+    },
+  });
+  await chat.open('ses_1');
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+
+  await chat.handle({ type: 'renameChat', title: '   ' });
+  assert.equal(updated.length, 0);
+  assert.ok(posted.some((m) => m.type === 'renamed' && m.ok === false));
+
+  await chat.handle({ type: 'renameChat', title: 'Renamed session' });
+  assert.deepEqual(updated, [{ sessionID: 'ses_1', title: 'Renamed session' }]);
+  assert.equal(chat.state().title, 'Renamed session');
+  assert.equal(chat.state().busy, true);
+  assert.ok(posted.some((m) => m.type === 'renamed' && m.ok === true));
+  hub.dispose();
+});
+
+test('selection exposes modelName without variant suffix for separate chips', async () => {
+  const { chat, hub } = await readyHub();
+  await chat.open('ses_1');
+  await chat.handle({ type: 'pickVariant' }).catch(() => undefined);
+  // Default catalog has mimo with variant 'high' or qwen without variants.
+  const sel = chat.state().selection;
+  assert.equal(sel.modelName, 'Qwen');
+  hub.dispose();
+});

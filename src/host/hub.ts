@@ -143,7 +143,7 @@ export class Hub {
     return () => this.listeners.delete(listener);
   }
 
-  private sessionsChanged(): void {
+  sessionsChanged(): void {
     clearTimeout(this.listTimer);
     this.listTimer = setTimeout(() => this.listeners.forEach((listener) => listener()), 250);
   }

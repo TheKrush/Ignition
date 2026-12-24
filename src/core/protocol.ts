@@ -130,6 +130,8 @@ export interface ViewState {
   selection: {
     agent?: string;
     model?: string;
+    /** Model display name without variant suffix, for separate Model and Reasoning chips. */
+    modelName?: string;
     modelDetail?: string;
     source?: string;
     variant?: string;
@@ -171,7 +173,8 @@ export type HostMessage =
   /** Replaces the composer's text, when a chat moves to another view. */
   | { type: 'setDraft'; text: string }
   | { type: 'prefs'; prefs: Prefs }
-  | { type: 'copied'; copyID: string; ok: boolean; error?: string };
+  | { type: 'copied'; copyID: string; ok: boolean; error?: string }
+  | { type: 'renamed'; ok: boolean; error?: string };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -205,6 +208,7 @@ export type WebviewMessage =
   | { type: 'loadEarlier' }
   | { type: 'refreshChat' }
   | { type: 'startNewChat' }
+  | { type: 'renameChat'; title: string }
   /** For a message whose delivery could not be confirmed. */
   | { type: 'checkSubmission' }
   | { type: 'resendSubmission' }

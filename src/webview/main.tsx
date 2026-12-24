@@ -329,12 +329,143 @@ function GearIcon() {
   );
 }
 
+function PencilIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5.2 12.8l-2.7.7.7-2.7z"
+      />
+    </svg>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
   const ready = state.connection.status === 'ready';
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const titleInput = useRef<HTMLInputElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const shownTitle = state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat');
+
+  useEffect(() => {
+    setEditing(false);
+    setSaving(false);
+    setRenameError('');
+  }, [state.sessionID]);
+
+  useEffect(() => {
+    if (!editing) return;
+    titleInput.current?.focus();
+    titleInput.current?.select();
+  }, [editing]);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'renamed') return;
+      setSaving(false);
+      if (message.ok) {
+        setEditing(false);
+        setRenameError('');
+        editButton.current?.focus();
+      } else {
+        setRenameError(message.error || 'Could not rename the chat.');
+        titleInput.current?.focus();
+      }
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, []);
+
+  const beginEdit = () => {
+    if (!state.sessionID || !ready) return;
+    setDraft(state.title ?? '');
+    setRenameError('');
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    setEditing(false);
+    setSaving(false);
+    setRenameError('');
+    editButton.current?.focus();
+  };
+
+  const commitEdit = () => {
+    const next = draft.trim();
+    if (!next) {
+      setRenameError('Chat title cannot be empty.');
+      titleInput.current?.focus();
+      return;
+    }
+    if (next === (state.title ?? '').trim()) {
+      cancelEdit();
+      return;
+    }
+    setSaving(true);
+    setRenameError('');
+    post({ type: 'renameChat', title: next });
+  };
+
   return (
     <header>
       <div class="header-inner">
-        <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
+        {editing ? (
+          <div class="header-title-edit">
+            <input
+              ref={titleInput}
+              type="text"
+              class="title-edit"
+              aria-label="Chat title"
+              maxLength={200}
+              disabled={saving}
+              value={draft}
+              onInput={(event) => setDraft((event.target as HTMLInputElement).value)}
+              onKeyDown={(event) => {
+                if (event.isComposing) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitEdit();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  cancelEdit();
+                }
+              }}
+              onBlur={() => {
+                if (!saving) cancelEdit();
+              }}
+            />
+            {renameError && (
+              <span class="warning" role="alert">
+                {renameError}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div class="header-title-group">
+            <h1 title={state.title}>{shownTitle}</h1>
+            {state.sessionID && (
+              <button
+                ref={editButton}
+                class="icon"
+                aria-label="Rename chat"
+                title="Rename chat"
+                disabled={!ready}
+                onClick={beginEdit}
+              >
+                <PencilIcon />
+              </button>
+            )}
+          </div>
+        )}
         {!!state.changedFiles && (
           <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
             ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
@@ -544,19 +675,25 @@ function Composer({
           /
         </button>
         <button
+          class="chip agent"
+          disabled={!ready || busy}
+          title={`Configured agent: ${selection.agent ?? 'none'}`}
+          onClick={() => post({ type: 'pickAgent' })}
+        >
+          <small>Agent:</small> <span>{selection.agent ?? 'agent'}</span>
+        </button>
+        <button
           class="chip model"
           disabled={!ready || busy}
-          title={`Agent: ${selection.agent ?? 'none'}\nModel: ${selection.modelDetail ?? selection.model ?? 'none'}${selection.source ? `\nSource: ${selection.source}` : ''}`}
+          title={`Selected model: ${selection.modelDetail ?? selection.model ?? 'none'}${selection.source ? `\nSource: ${selection.source}` : ''}`}
           onClick={() => post({ type: 'pickModel' })}
         >
-          <small>Agent:</small> <b>{selection.agent ?? 'agent'}</b>
-          <small>·</small>
-          <span>{selection.model ?? 'no model'}</span>
+          <small>Model:</small> <b>{selection.modelName ?? selection.model ?? 'no model'}</b>
           {selection.source && <small>({selection.source})</small>}
         </button>
         {selection.hasVariants && (
-          <button class="chip" disabled={!ready || busy} title="Reasoning" onClick={() => post({ type: 'pickVariant' })}>
-            Reasoning: {selection.variant ?? 'default'}
+          <button class="chip" disabled={!ready || busy} title="Reasoning effort" onClick={() => post({ type: 'pickVariant' })}>
+            <small>Reasoning:</small> <span>{selection.variant ?? 'default'}</span>
           </button>
         )}
         <span class="spacer" />

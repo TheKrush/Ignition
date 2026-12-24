@@ -158,6 +158,10 @@ export function parseMessage(raw: unknown): Parsed {
       const formID = id(raw.formID);
       return formID ? { message: { type, formID } } : bad('formID');
     }
+    case 'renameChat': {
+      const value = text(raw.title, 200);
+      return value === undefined ? bad('title') : { message: { type, title: value } };
+    }
     default:
       return { error: `unknown message type` };
   }
