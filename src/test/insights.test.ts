@@ -16,10 +16,10 @@ test('context and changed files are read, and a reading that is missing is left 
   assert.equal(unmeasured.context, undefined);
 });
 
-test('a server without these reads only hides them', async () => {
+test('a server without these reads marks context unavailable and keeps files empty', async () => {
   const fail = () => {
     throw new Error('not found');
   };
-  assert.deepEqual(await readInsights(client(fail, fail), 'ses_1', undefined), { files: [] });
-  assert.deepEqual(await readInsights({} as never, 'ses_1', undefined), { files: [] });
+  assert.deepEqual(await readInsights(client(fail, fail), 'ses_1', undefined), { contextUnavailable: true, files: [] });
+  assert.deepEqual(await readInsights({} as never, 'ses_1', undefined), { contextUnavailable: true, files: [] });
 });

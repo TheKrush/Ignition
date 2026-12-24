@@ -51,16 +51,23 @@ main.density-compact {
 }
 
 header {
+  border-bottom: 1px solid var(--vscode-panel-border, var(--border));
+}
+
+.header-inner {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
   min-height: 34px;
   padding: 0 var(--pad-x);
-  border-bottom: 1px solid var(--vscode-panel-border, var(--border));
 }
 
 header h1 {
   flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 1em;
   font-weight: 600;
@@ -253,6 +260,11 @@ button.icon:focus-visible {
 
 button.icon:active:not(:disabled) {
   background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground));
+}
+
+button.icon.copied,
+button[data-copied='true'] {
+  color: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
 }
 
 .user-text {
@@ -527,6 +539,15 @@ summary:active {
 
 .meter.full progress {
   accent-color: var(--vscode-errorForeground);
+}
+
+.meter.stale {
+  opacity: 0.8;
+}
+
+.meter.unavailable {
+  color: var(--muted);
+  font-style: italic;
 }
 
 /* Opens above the message box, across its width, so a narrow tab never clips it. */
@@ -890,7 +911,7 @@ textarea::placeholder {
 }
 
 @container (max-width: 799px) {
-  header,
+  .header-inner,
   .transcript,
   .pending,
   .composer {
@@ -900,7 +921,7 @@ textarea::placeholder {
 }
 
 @container (max-width: 440px) {
-  header,
+  .header-inner,
   .transcript,
   .pending,
   .composer {

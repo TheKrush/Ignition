@@ -124,19 +124,54 @@ function Context({ state }: { state: ViewState }) {
       </span>
     );
   }
+  if (usage.unavailable) {
+    return (
+      <span>
+        <button
+          ref={button}
+          class="meter unavailable"
+          aria-expanded={open}
+          title="Context usage unavailable"
+          onClick={() => setOpen(!open)}
+        >
+          Context: —
+        </button>
+        {open && (
+          <div ref={panel} class="popover" role="dialog" aria-label="Context window">
+            <b>Context window</b>
+            <div class="muted">Context accounting was not reported by the provider for this session.</div>
+            <div class="row">
+              <button disabled={state.busy || !!state.blocked || state.connection.status !== 'ready'} onClick={() => (post({ type: 'compact' }), setOpen(false))}>
+                Compact conversation
+              </button>
+              <button onClick={() => setOpen(false)}>Close</button>
+            </div>
+          </div>
+        )}
+      </span>
+    );
+  }
   const share = Math.min(100, Math.round((usage.measured / usage.limit) * 100));
   const level = share >= 90 ? 'full' : share >= 75 ? 'near' : '';
+  const staleClass = usage.stale ? 'stale' : '';
   return (
     <span>
-      <button ref={button} class={`meter ${level}`} aria-expanded={open} title="Context used" onClick={() => setOpen(!open)}>
+      <button
+        ref={button}
+        class={`meter ${level} ${staleClass}`}
+        aria-expanded={open}
+        title={usage.stale ? 'Context used (last measured; may be out of date)' : 'Context used'}
+        onClick={() => setOpen(!open)}
+      >
         <progress max={100} value={share} aria-hidden="true" />
-        {share}%
+        {usage.stale ? `~${share}%` : `${share}%`}
       </button>
       {open && (
         <div ref={panel} class="popover" role="dialog" aria-label="Context window">
           <b>Context window</b>
           <div>
-            {share}% · {thousands(usage.measured)} of {thousands(usage.limit)} tokens at the last measured step
+            {share}% · {thousands(usage.measured)} of {thousands(usage.limit)} tokens{' '}
+            {usage.stale ? '(last measured; may be out of date)' : 'at the last measured step'}
           </div>
           {usage.measuredWith && <div class="muted">Measured with {usage.measuredWith}, not the selected model.</div>}
           {usage.trigger && <div class="muted">OpenCode compacts at about {thousands(usage.trigger)} tokens.</div>}
@@ -155,18 +190,48 @@ function Context({ state }: { state: ViewState }) {
   );
 }
 
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 3v10M3 8h10" />
+    </svg>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3" />
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M8 1.75v1.3M8 12.95v1.3M1.75 8h1.3M12.95 8h1.3M3.58 3.58l.92.92M11.5 11.5l.92.92M12.42 3.58l-.92.92M4.5 11.5l-.92.92"
+      />
+    </svg>
+  );
+}
+
 function Header({ state }: { state: ViewState }) {
+  const ready = state.connection.status === 'ready';
   return (
     <header>
-      <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
-      {!!state.changedFiles && (
-        <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
-          ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
+      <div class="header-inner">
+        <h1 title={state.title}>{state.blocked && !state.title ? 'Unavailable chat' : (state.title ?? 'New chat')}</h1>
+        {!!state.changedFiles && (
+          <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
+            ±{state.changedFiles} file{state.changedFiles > 1 ? 's' : ''}
+          </button>
+        )}
+        <button class="icon" aria-label="New chat" title="New chat" disabled={!ready} onClick={() => post({ type: 'startNewChat' })}>
+          <PlusIcon />
         </button>
-      )}
-      <button class="link" onClick={() => post({ type: 'openSettings' })}>
-        Settings
-      </button>
+        <button class="icon" aria-label="Settings" title="Settings" onClick={() => post({ type: 'openSettings' })}>
+          <GearIcon />
+        </button>
+      </div>
     </header>
   );
 }
@@ -673,7 +738,7 @@ function App() {
   }, [state.busy]);
 
   const shown = presentTurns(items);
-  // A response gets one footer, under its last step, once it has stopped.
+  // A response gets one footer, under its last step, once it has stopped (and copy stays available while running).
   const copyable = (index: number) => {
     const item = shown[index];
     if (item.kind !== 'assistant') return false;
@@ -682,6 +747,14 @@ function App() {
     const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
     if (sameTurn.some((other) => other.kind === 'assistant')) return false;
     return nextUser >= 0 || !state.busy;
+  };
+  const isTurnEnd = (index: number) => {
+    const item = shown[index];
+    if (item.kind !== 'assistant') return false;
+    const rest = shown.slice(index + 1);
+    const nextUser = rest.findIndex((other) => other.kind === 'user');
+    const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
+    return !sameTurn.some((other) => other.kind === 'assistant');
   };
 
   return (
@@ -727,6 +800,8 @@ function App() {
           for (let at = index; shown[at]?.kind === 'assistant'; at++) steps.push(shown[at] as ItemView & { kind: 'assistant' });
           const end = index + steps.length - 1;
           const footer = copyable(end);
+          const running = state.busy && end === shown.length - 1;
+          const hasText = (footer || (running && isTurnEnd(end))) && hasReplyText(shown, end);
           let asked = index;
           while (asked >= 0 && shown[asked].kind !== 'user') asked--;
           return (
@@ -734,11 +809,11 @@ function App() {
               key={item.id}
               steps={steps}
               footer={footer}
-              hasText={footer && hasReplyText(shown, end)}
+              hasText={hasText}
               // Not offered when the start of the response has not been loaded.
               took={footer && asked >= 0 ? responseDuration(shown.slice(asked + 1, end + 1)) : undefined}
               busy={state.busy}
-              running={state.busy && end === shown.length - 1}
+              running={running}
               // Only the last turn's changes are known, so only its reply offers them.
               changes={footer && end === shown.length - 1 ? state.changedFiles : undefined}
             />

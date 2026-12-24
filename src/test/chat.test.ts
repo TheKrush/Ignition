@@ -366,3 +366,61 @@ test('a session allowance never answers a request OpenCode will not let be remem
   assert.deepEqual(hub.permissions.map((entry) => entry.id), ['per_2', 'per_3']);
   hub.dispose();
 });
+
+test('copying during a running turn posts feedback without interrupting, and clipboard failures report ok: false', async () => {
+  const { chat, posted, copied, ui, hub } = await readyHub();
+  await chat.open('ses_1');
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  chat.onEvent('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a1', agent: 'plan', model: { providerID: 'lmstudio', id: 'qwen' } });
+  chat.onEvent('session.text.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0 });
+  chat.onEvent('session.text.delta', { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0, delta: 'Partial progress report' });
+  await chat.handle({ type: 'copyResponse', itemID: 'msg_a1', copyID: 'copy_1' });
+  assert.equal(copied.at(-1), 'Partial progress report');
+  assert.equal(chat.state().busy, true);
+  assert.deepEqual(posted.find((m) => m.type === 'copied' && m.copyID === 'copy_1'), {
+    type: 'copied',
+    copyID: 'copy_1',
+    ok: true,
+  });
+
+  ui.copy = async () => {
+    throw new Error('clipboard locked');
+  };
+  await chat.handle({ type: 'copy', text: 'hello', copyID: 'copy_2' });
+  const failed = posted.find((m) => m.type === 'copied' && m.copyID === 'copy_2');
+  assert.ok(failed?.type === 'copied' && failed.ok === false);
+  assert.ok(posted.some((m) => m.type === 'error' && m.text.includes('clipboard locked')));
+  hub.dispose();
+});
+
+test('context usage updates during active steps and preserves last reliable measurement as stale on error', async () => {
+  let usageResponse: any = { window: { measured: 40_000, limit: 200_000, compactionTrigger: 160_000 } };
+  const { chat, client, hub } = await readyHub();
+  client.experimental = { session: { contextUsage: async () => usageResponse } };
+  await chat.open('ses_1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chat.state().context?.measured, 40_000);
+  assert.equal(chat.state().context?.stale, undefined);
+
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  usageResponse = { window: { measured: 52_000, limit: 200_000, compactionTrigger: 160_000 } };
+  chat.onEvent('session.step.succeeded', { sessionID: 'ses_1', cost: 0.05 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chat.state().context?.measured, 52_000);
+  assert.equal(chat.state().context?.stale, undefined);
+  assert.equal(chat.state().context?.cost, 0.05);
+
+  client.experimental = {
+    session: {
+      contextUsage: async () => {
+        throw new Error('timeout');
+      },
+    },
+  };
+  chat.onEvent('session.step.succeeded', { sessionID: 'ses_1', cost: 0.06 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chat.state().context?.measured, 52_000);
+  assert.equal(chat.state().context?.stale, true);
+  assert.equal(chat.state().context?.cost, 0.06);
+  hub.dispose();
+});

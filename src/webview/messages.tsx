@@ -1,9 +1,45 @@
 // Transcript rows.
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { ItemView } from '../core/protocol';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { HostMessage, ItemView } from '../core/protocol';
 import { activitySummary, responseBlocks, type Block, type TextPart, type ToolPart } from '../core/transcript';
 import { renderMarkdown } from './markdown';
 import { post } from './vscode';
+
+let nextCopySeq = 0;
+const makeCopyID = () => `copy_${++nextCopySeq}`;
+
+function useCopyFeedback(): [boolean, (send: (copyID: string) => void) => void] {
+  const [copied, setCopied] = useState(false);
+  const copyID = useRef(makeCopyID());
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'copied' || message.copyID !== copyID.current) return;
+      clearTimeout(timer.current);
+      if (!message.ok) {
+        setCopied(false);
+        return;
+      }
+      setCopied(true);
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    };
+    window.addEventListener('message', listen);
+    return () => {
+      clearTimeout(timer.current);
+      window.removeEventListener('message', listen);
+    };
+  }, []);
+
+  return [
+    copied,
+    (send) => {
+      copyID.current = makeCopyID();
+      send(copyID.current);
+    },
+  ];
+}
 
 // VS Code opens clicked links itself unless the event stops here, skipping the confirmation.
 function keepFromVsCode(event: Event) {
@@ -15,7 +51,10 @@ function onAuxClick(event: MouseEvent) {
   if ((event.target as HTMLElement).closest('a')) keepFromVsCode(event);
 }
 
-function onContentClick(event: MouseEvent) {
+function onContentClick(
+  event: MouseEvent,
+  onCopyCode: (block: HTMLElement, code: string) => void,
+) {
   const target = event.target as HTMLElement;
   const button = target.closest('button[data-act]') as HTMLButtonElement | null;
   if (button) {
@@ -29,7 +68,11 @@ function onContentClick(event: MouseEvent) {
       return;
     }
     const code = block?.querySelector('pre code')?.textContent ?? '';
-    post({ type: button.dataset.act === 'insert' ? 'insert' : 'copy', text: code });
+    if (button.dataset.act === 'insert') {
+      post({ type: 'insert', text: code });
+    } else if (block) {
+      onCopyCode(block, code);
+    }
     return;
   }
   const link = target.closest('a');
@@ -45,17 +88,57 @@ function onContentClick(event: MouseEvent) {
 export function Markdown({ text, final }: { text: string; final: boolean }) {
   // Highlighting waits for the finished text so streaming stays cheap.
   const html = useMemo(() => renderMarkdown(text, { highlight: final }), [text, final]);
-  // Each new piece of a streaming reply replaces the HTML, so chosen wrapping is put back.
+  // Each new piece of a streaming reply replaces the HTML, so chosen wrapping and active copy feedback are put back.
   const box = useRef<HTMLDivElement>(null);
   const wraps = useRef<(string | undefined)[]>([]);
+  const pendingCopies = useRef(new Map<string, number>());
+  const [copiedIndex, setCopiedIndex] = useState<number>();
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'copied') return;
+      const index = pendingCopies.current.get(message.copyID);
+      if (index === undefined) return;
+      pendingCopies.current.delete(message.copyID);
+      clearTimeout(copyTimer.current);
+      if (!message.ok) {
+        setCopiedIndex(undefined);
+        return;
+      }
+      setCopiedIndex(index);
+      copyTimer.current = setTimeout(() => setCopiedIndex(undefined), 1500);
+    };
+    window.addEventListener('message', listen);
+    return () => {
+      clearTimeout(copyTimer.current);
+      window.removeEventListener('message', listen);
+    };
+  }, []);
+
   useLayoutEffect(() => {
     box.current?.querySelectorAll<HTMLElement>('.code').forEach((block, index) => {
       const wrap = wraps.current[index];
       if (wrap) block.dataset.wrap = wrap;
+      const btn = block.querySelector<HTMLButtonElement>('button[data-act="copy"]');
+      if (btn) {
+        const isCopied = copiedIndex === index;
+        btn.textContent = isCopied ? '✓ Copied' : 'Copy';
+        btn.dataset.copied = isCopied ? 'true' : 'false';
+      }
     });
-  }, [html]);
+  }, [html, copiedIndex]);
+
   const click = (event: MouseEvent) => {
-    onContentClick(event);
+    onContentClick(event, (block, code) => {
+      const blocks = [...(box.current?.querySelectorAll<HTMLElement>('.code') ?? [])];
+      const index = blocks.indexOf(block);
+      if (index < 0) return;
+      const copyID = makeCopyID();
+      pendingCopies.current.set(copyID, index);
+      post({ type: 'copy', text: code, copyID });
+    });
     wraps.current = [...(box.current?.querySelectorAll<HTMLElement>('.code') ?? [])].map((block) => block.dataset.wrap);
   };
   return (
@@ -130,12 +213,25 @@ function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
   );
 }
 
-function CopyButton({ label, onClick }: { label: string; onClick: () => void }) {
+function CopyButton({ label, onCopy }: { label: string; onCopy: (copyID: string) => void }) {
+  const [copied, trigger] = useCopyFeedback();
+  const title = copied ? 'Copied' : label;
   return (
-    <button class="icon copy" aria-label={label} title={label} onClick={onClick}>
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-        <path fill="none" stroke="currentColor" stroke-width="1.2" d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
-      </svg>
+    <button
+      class={`icon copy ${copied ? 'copied' : ''}`}
+      aria-label={title}
+      title={title}
+      onClick={() => trigger(onCopy)}
+    >
+      {copied ? (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 8.5 6.5 12 13 4.5" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path fill="none" stroke="currentColor" stroke-width="1.2" d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
+        </svg>
+      )}
     </button>
   );
 }
@@ -175,7 +271,7 @@ export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
       </div>
       {item.text && (
         <div class="user-actions">
-          <CopyButton label="Copy message" onClick={() => post({ type: 'copy', text: item.text })} />
+          <CopyButton label="Copy message" onCopy={(copyID) => post({ type: 'copy', text: item.text, copyID })} />
         </div>
       )}
     </div>
@@ -221,22 +317,29 @@ export function Response({
           Requested {requested}, but OpenCode ran {ran}.
         </div>
       ))}
-      {footer && (
+      {(footer || (running && hasText)) && (
         <div class="footer">
-          {hasText && <CopyButton label="Copy response" onClick={() => post({ type: 'copyResponse', itemID: last.id })} />}
-          {!!changes && (
+          {hasText && (
+            <CopyButton
+              label="Copy response"
+              onCopy={(copyID) => post({ type: 'copyResponse', itemID: last.id, copyID })}
+            />
+          )}
+          {footer && !!changes && (
             <button class="link" title="Files changed in the last turn" onClick={() => post({ type: 'showChanges' })}>
               ±{changes} file{changes > 1 ? 's' : ''}
             </button>
           )}
-          {took !== undefined && (
+          {footer && took !== undefined && (
             <span class="took-all" title="From the first step starting to the last one finishing, including tools and waiting for you">
               {duration(took)}
             </span>
           )}
-          <span class="ran" title={`${last.model.providerID}/${last.model.id}`}>
-            Ran with {last.route?.label} · {last.agent}
-          </span>
+          {footer && (
+            <span class="ran" title={`${last.model.providerID}/${last.model.id}`}>
+              Ran with {last.route?.label} · {last.agent}
+            </span>
+          )}
         </div>
       )}
     </div>

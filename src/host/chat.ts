@@ -250,6 +250,8 @@ export class Chat {
               ...(usage.trigger ? { trigger: usage.trigger } : {}),
               ...(usage.cost ? { cost: usage.cost } : {}),
               ...(usage.compacted ? { compacted: true } : {}),
+              ...(usage.stale ? { stale: true } : {}),
+              ...(usage.unavailable ? { unavailable: true } : {}),
               ...(catalog && ref && usage.model && (usage.model.id !== ref.id || usage.model.providerID !== ref.providerID)
                 ? { measuredWith: modelLabel(catalog, usage.model) }
                 : {}),
@@ -575,7 +577,29 @@ export class Chat {
     const insights = await readInsights(client, sessionID, cost);
     // A later read has the newer answer.
     if (read !== this.insightReads || this.session?.id !== sessionID) return;
-    this.insights = { ...insights, sessionID };
+    const prev = this.insights?.sessionID === sessionID ? this.insights : undefined;
+    if (insights.context) {
+      this.insights = { ...insights, sessionID };
+    } else if (prev?.context && !prev.context.unavailable) {
+      // Keep the last reliable measurement visible if a refresh during execution has no newer window reading.
+      this.insights = {
+        ...insights,
+        sessionID,
+        context: {
+          ...prev.context,
+          ...(typeof cost === 'number' && cost > 0 ? { cost } : {}),
+          stale: true,
+        },
+      };
+    } else if (insights.contextUnavailable && (this.busy || this.transcript.list().length > 0)) {
+      this.insights = {
+        ...insights,
+        sessionID,
+        context: { measured: 0, limit: 0, unavailable: true },
+      };
+    } else {
+      this.insights = { ...insights, sessionID };
+    }
     this.postState();
   }
 
@@ -1373,10 +1397,18 @@ export class Chat {
         this.compacting = false;
         this.fail('Could not compact the chat', data.error?.message ?? 'compaction failed');
         break;
+      case 'session.step.succeeded':
+      case 'session.usage.updated': {
+        if (this.hub.client) {
+          void this.refreshInsights(this.hub.client, session.id, data.cost ?? this.insights?.context?.cost);
+        }
+        return;
+      }
       case 'session.compaction.ended':
         this.compacting = false;
         // Compacting outside a turn ends no run, so the reading is refreshed here.
         if (!this.busy) void this.open(session.id);
+        else if (this.hub.client) void this.refreshInsights(this.hub.client, session.id, this.insights?.context?.cost);
         break;
       case 'session.renamed':
         session.title = data.title;
@@ -1590,9 +1622,9 @@ export class Chat {
       case 'discardSubmission':
         return this.discardSubmission();
       case 'copy':
-        return ui.copy(String(message.text));
+        return this.copyText(String(message.text), message.copyID);
       case 'copyResponse':
-        return this.copyResponse(message.itemID);
+        return this.copyResponse(message.itemID, message.copyID);
       case 'insert':
         return ui.insert(String(message.text));
       case 'openFile':
@@ -1686,14 +1718,30 @@ export class Chat {
       .map((request) => (request.sessionID === id ? request : { ...request, subagent: true }));
   }
 
-  async copyResponse(itemID?: string): Promise<void> {
+  private async copyText(text: string, copyID?: string): Promise<void> {
+    try {
+      await this.hub.ui.copy(text);
+      if (copyID) this.post({ type: 'copied', copyID, ok: true });
+    } catch (error) {
+      const reason = `Could not copy to clipboard: ${errorText(error)}`;
+      this.hub.ui.log(reason);
+      if (copyID) this.post({ type: 'copied', copyID, ok: false, error: reason });
+      this.error(reason);
+    }
+  }
+
+  async copyResponse(itemID?: string, copyID?: string): Promise<void> {
+    const fail = (message: string) => {
+      if (copyID) this.post({ type: 'copied', copyID, ok: false, error: message });
+      this.hub.ui.notify(message);
+    };
     let held = this.transcript;
     // A long response can start on a page that is not loaded. It is fetched for the copy only, so
     // that nothing on screen moves, and part of a response is never passed off as all of it.
     if (this.earlier && held.responseCut(itemID)) {
       const client = this.hub.client;
       const session = this.session;
-      if (!client || !session) return this.hub.ui.notify('The whole response could not be read, so nothing was copied.');
+      if (!client || !session) return fail('The whole response could not be read, so nothing was copied.');
       held = Transcript.of(held.list());
       let cursor: string | undefined = this.earlier;
       for (let pages = 0; cursor && held.responseCut(itemID) && pages < COPY_PAGES; pages++) {
@@ -1705,12 +1753,12 @@ export class Chat {
         cursor = page.data.length === PAGE ? (page.cursor.next ?? undefined) : undefined;
       }
       if (cursor && held.responseCut(itemID)) {
-        return this.hub.ui.notify('This response is too long to copy in one go, so nothing was copied.');
+        return fail('This response is too long to copy in one go, so nothing was copied.');
       }
     }
     const markdown = held.responseMarkdown(itemID);
-    if (!markdown) return this.hub.ui.notify('There is no response to copy yet.');
-    await this.hub.ui.copy(markdown);
+    if (!markdown) return fail('There is no response to copy yet.');
+    await this.copyText(markdown, copyID);
   }
 
   dispose(): void {

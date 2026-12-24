@@ -114,14 +114,23 @@ export function parseMessage(raw: unknown): Parsed {
       const found = id(raw.id);
       return found ? { message: { type, id: found, ...(raw.restore === true ? { restore: true } : {}) } } : bad('id');
     }
-    case 'copy':
+    case 'copy': {
+      const value = text(raw.text, MAX_TEXT);
+      if (value === undefined) return bad('text');
+      const copyID = raw.copyID === undefined ? undefined : id(raw.copyID);
+      if (raw.copyID !== undefined && !copyID) return bad('copyID');
+      return { message: { type, text: value, ...(copyID ? { copyID } : {}) } };
+    }
     case 'insert': {
       const value = text(raw.text, MAX_TEXT);
       return value === undefined ? bad('text') : { message: { type, text: value } };
     }
     case 'copyResponse': {
       const found = id(raw.itemID);
-      return found ? { message: { type, itemID: found } } : bad('itemID');
+      if (!found) return bad('itemID');
+      const copyID = raw.copyID === undefined ? undefined : id(raw.copyID);
+      if (raw.copyID !== undefined && !copyID) return bad('copyID');
+      return { message: { type, itemID: found, ...(copyID ? { copyID } : {}) } };
     }
     case 'openFile': {
       const path = text(raw.path, MAX_PATH);

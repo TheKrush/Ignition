@@ -83,6 +83,10 @@ export interface ContextView {
   cost?: number;
   /** Compacted, and nothing has been measured since. */
   compacted?: boolean;
+  /** Preserved from an earlier step because a newer refresh had no measurement. */
+  stale?: boolean;
+  /** Provider did not report context accounting for this session. */
+  unavailable?: boolean;
 }
 
 export interface ScheduledView {
@@ -153,7 +157,8 @@ export type HostMessage =
   | { type: 'editScheduled'; id: string }
   /** Replaces the composer's text, when a chat moves to another view. */
   | { type: 'setDraft'; text: string }
-  | { type: 'prefs'; prefs: Prefs };
+  | { type: 'prefs'; prefs: Prefs }
+  | { type: 'copied'; copyID: string; ok: boolean; error?: string };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -191,8 +196,8 @@ export type WebviewMessage =
   | { type: 'checkSubmission' }
   | { type: 'resendSubmission' }
   | { type: 'discardSubmission' }
-  | { type: 'copy'; text: string }
-  | { type: 'copyResponse'; itemID: string }
+  | { type: 'copy'; text: string; copyID?: string }
+  | { type: 'copyResponse'; itemID: string; copyID?: string }
   | { type: 'insert'; text: string }
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
