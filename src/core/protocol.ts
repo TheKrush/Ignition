@@ -163,6 +163,8 @@ export interface ViewState {
   changes?: SessionChangesSummary;
   /** True when OpenCode could not retrieve session diffs. */
   changesUnavailable?: boolean;
+  /** Explanation when session-level diff attribution is unavailable (e.g. non-Git parent workspace). */
+  changesAttributionNote?: string;
   /** Bookmarked assistant responses for this chat, stored locally in workspaceState. */
   bookmarks?: BookmarkEntry[];
   /** Subagents of this chat that are running. */

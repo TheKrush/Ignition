@@ -19,6 +19,7 @@ export interface ChangesSnapshot {
   removed: number;
   scope?: DiffScope;
   unavailable?: boolean;
+  attributionNote?: string;
   error?: string;
 }
 

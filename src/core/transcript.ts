@@ -60,6 +60,7 @@ export interface NoticeItem {
   tone: 'info' | 'error';
   /** Set on the notice that records how a turn ended. */
   outcome?: 'failed' | 'interrupted';
+  at?: number;
 }
 
 export type Item = UserItem | AssistantItem | NoticeItem;
@@ -142,10 +143,18 @@ export function fromMessage(message: Data): Item | undefined {
           tone: 'error',
           outcome: 'failed',
           text: message.error ? formatOpenCodeFailure(message.error) : 'The turn failed.',
+          ...(typeof message.time?.created === 'number' ? { at: message.time.created } : {}),
         };
       }
       return message.outcome === 'interrupted'
-        ? { kind: 'notice', id: message.id, tone: 'info', outcome: 'interrupted', text: 'Stopped.' }
+        ? {
+            kind: 'notice',
+            id: message.id,
+            tone: 'info',
+            outcome: 'interrupted',
+            text: 'Stopped.',
+            ...(typeof message.time?.created === 'number' ? { at: message.time.created } : {}),
+          }
         : undefined;
     case 'compaction':
       return { kind: 'notice', id: message.id, tone: 'info', text: 'Earlier messages were compacted.' };
@@ -165,11 +174,23 @@ export function fromMessage(message: Data): Item | undefined {
  * How long a whole response took, from its first step starting to its last one finishing, so it
  * includes tools and time spent waiting for an answer. Undefined unless OpenCode recorded every step.
  */
-export function responseDuration(steps: readonly Item[]): number | undefined {
+export function responseDuration(steps: readonly Item[], turnStartedAt?: number): number | undefined {
   const times = steps.flatMap((item) => (item.kind === 'assistant' ? [item] : []));
-  if (!times.length || times.some((item) => item.startedAt === undefined || item.endedAt === undefined)) return undefined;
-  const ms = times[times.length - 1].endedAt! - times[0].startedAt!;
-  return ms >= 0 ? ms : undefined;
+  const terminalAt = steps
+    .flatMap((item) => (item.kind === 'notice' && item.outcome && item.at !== undefined ? [item.at] : []))
+    .pop();
+  if (!times.length) return undefined;
+  if (times.some((item) => item.startedAt === undefined || item.endedAt === undefined)) {
+    if (turnStartedAt !== undefined && terminalAt !== undefined && terminalAt >= turnStartedAt) {
+      return terminalAt - turnStartedAt;
+    }
+    return undefined;
+  }
+  const firstStart = times[0].startedAt!;
+  const start = turnStartedAt !== undefined ? Math.min(turnStartedAt, firstStart) : firstStart;
+  const lastEnd = times[times.length - 1].endedAt!;
+  const end = terminalAt !== undefined ? Math.max(lastEnd, terminalAt) : lastEnd;
+  return end >= start ? end - start : undefined;
 }
 
 export type Block =

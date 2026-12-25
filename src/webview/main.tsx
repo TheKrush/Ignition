@@ -56,7 +56,7 @@ function VersionNote({ state }: { state: ViewState }) {
   const note = state.versionNote;
   if (!note || state.connection.status !== 'ready' || dismissed === note.text) return null;
   return (
-    <div class={`banner ${note.tone === 'warning' ? 'warning' : ''}`} role="status">
+    <div class={`banner ${note.tone === 'warning' ? 'warning' : 'info'}`} role="status">
       <span>{note.text}</span>
       <span class="actions">
         <button onClick={() => post({ type: 'openSettings' })}>Details</button>
@@ -1302,18 +1302,22 @@ function Header({
               type="button"
               class="header-changes muted"
               aria-label={
-                state.changesUnavailable
-                  ? 'Session changes unavailable. Click to open Changes.'
-                  : state.changes
-                    ? 'No file changes recorded by OpenCode. Click to open Changes.'
-                    : 'Review session changes'
+                state.changesAttributionNote
+                  ? state.changesAttributionNote
+                  : state.changesUnavailable
+                    ? 'Session changes unavailable. Click to open Changes.'
+                    : state.changes
+                      ? 'No file changes recorded by OpenCode. Click to open Changes.'
+                      : 'Review session changes'
               }
               title={
-                state.changesUnavailable
-                  ? 'Session changes could not be read from OpenCode. Click to open Changes and retry.'
-                  : state.changes
-                    ? 'No file changes recorded by OpenCode for this session. Click to open Changes.'
-                    : 'Review session changes recorded by OpenCode.'
+                state.changesAttributionNote
+                  ? state.changesAttributionNote
+                  : state.changesUnavailable
+                    ? 'Session changes could not be read from OpenCode. Click to open Changes and retry.'
+                    : state.changes
+                      ? 'No file changes recorded by OpenCode for this session. Click to open Changes.'
+                      : 'Review session changes recorded by OpenCode.'
               }
               onClick={() => post({ type: 'showChanges' })}
             >
@@ -1649,7 +1653,7 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
     waiting ??
     retryText ??
     (state.continuingAfterRestart
-      ? 'Continuing after restart'
+      ? 'Resuming active turn'
       : tool?.type === 'tool'
         ? `Running ${tool.name}`
         : parts[parts.length - 1]?.type === 'text'
@@ -2056,7 +2060,11 @@ function App() {
               footer={footer}
               hasText={hasText}
               // Not offered when the start of the response has not been loaded.
-              took={footer && asked >= 0 ? responseDuration(shown.slice(asked + 1, end + 1)) : undefined}
+              took={(() => {
+                if (!footer || asked < 0) return undefined;
+                const askedItem = shown[asked];
+                return responseDuration(shown.slice(asked + 1, end + 2), askedItem.kind === 'user' ? askedItem.at : undefined);
+              })()}
               busy={state.busy}
               running={running}
               // Only the last turn's changes are known, so only its reply offers them.

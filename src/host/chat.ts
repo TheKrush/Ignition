@@ -189,15 +189,25 @@ export class Chat {
     const items = this.transcript.list();
     let first: string | undefined;
     let last: string | undefined;
+    let hasFileToolEdits = false;
     for (const item of items) {
-      if (item.kind !== 'user') continue;
-      if (!first) first = item.id;
-      last = item.id;
+      if (item.kind === 'user') {
+        if (!first) first = item.id;
+        last = item.id;
+      } else if (item.kind === 'assistant') {
+        for (const part of item.parts) {
+          if (part.type === 'tool' && part.status === 'completed' && /^(edit|write|apply_patch|patch|delete)$/i.test(part.name)) {
+            hasFileToolEdits = true;
+          }
+        }
+      }
     }
     return {
       ...(first ? { from: first } : {}),
       ...(last ? { to: last } : {}),
       ...(this.earlier ? { partial: true } : {}),
+      ...(this.hub.directory ? { directory: this.hub.directory } : {}),
+      ...(hasFileToolEdits ? { hasFileToolEdits: true } : {}),
     };
   }
 
@@ -215,7 +225,8 @@ export class Chat {
       added: summary.added,
       removed: summary.removed,
       scope,
-      ...(insights?.filesUnavailable ? { unavailable: true } : {}),
+      ...(insights?.filesUnavailable || insights?.attributionNote ? { unavailable: true } : {}),
+      ...(insights?.attributionNote ? { attributionNote: insights.attributionNote } : {}),
       ...(insights?.filesError ? { error: insights.filesError } : {}),
     };
   }
@@ -316,8 +327,11 @@ export class Chat {
           }
         : {}),
       ...(insights?.files.length ? { changedFiles: insights.files.length } : {}),
-      ...(insights?.filesUnavailable
-        ? { changesUnavailable: true }
+      ...(insights?.filesUnavailable || insights?.attributionNote
+        ? {
+            changesUnavailable: true,
+            ...(insights?.attributionNote ? { changesAttributionNote: insights.attributionNote } : {}),
+          }
         : insights
           ? { changes: summarizeChanges(insights.files, insights.diffScope ?? 'turn') }
           : {}),

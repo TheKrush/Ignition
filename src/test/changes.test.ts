@@ -170,6 +170,29 @@ test('Chat refreshes session changes on session.step.ended and file-modifying se
   assert.deepEqual(chat.state().changes, { files: 1, added: 8, removed: 2, scope: 'session' });
 });
 
+test('readInsights marks non-Git parent directories with file tool edits as attributionUnavailable rather than zero changes', async () => {
+  const os = await import('node:os');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ignition-nongit-'));
+  try {
+    const client = {
+      experimental: { session: { contextUsage: async () => ({}) } },
+      session: { diff: async () => [] },
+    } as never;
+    const res = await readInsights(client, 'ses_1', undefined, {
+      from: 'u1',
+      to: 'u1',
+      directory: nonGitDir,
+      hasFileToolEdits: true,
+    });
+    assert.equal(res.files.length, 0);
+    assert.match(res.attributionNote ?? '', /parent folder containing nested repositories/);
+  } finally {
+    fs.rmSync(nonGitDir, { recursive: true, force: true });
+  }
+});
+
 test('parseChangesRequest validates webview requests', () => {
   assert.deepEqual(parseChangesRequest({ type: 'ready' }), { type: 'ready' });
   assert.deepEqual(parseChangesRequest({ type: 'refresh' }), { type: 'refresh' });

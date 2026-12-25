@@ -29,6 +29,14 @@ export type PrefKey = keyof typeof PREFS;
 
 export interface OverviewData {
   version?: string;
+  installedVersion?: string;
+  latestVersion?: string;
+  isLocalServer: boolean;
+  updateSummary?: string;
+  updateTone?: Tone;
+  restartRequired?: boolean;
+  updateAvailable?: boolean;
+  updateError?: string;
   ignition: string;
   tested: string;
   compatibility: Compatibility;
@@ -135,6 +143,7 @@ const PLAIN = [
   'reload',
   'reconnect',
   'restartServer',
+  'checkUpdates',
   'showLog',
   'copyDiagnostics',
   'changePath',

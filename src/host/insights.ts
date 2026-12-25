@@ -1,4 +1,6 @@
 // How full the context is and what the session or turn changed. Read after a chat loads; either part may be missing.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { safeErrorText } from '../core/errors';
 import type { DiffScope, SessionChangesSummary } from '../core/protocol';
 import type { Client } from './connection';
@@ -19,6 +21,10 @@ export interface DiffRange {
   to?: string;
   /** True when earlier messages exist on the server that are not loaded yet. */
   partial?: boolean;
+  /** Session workspace directory, used to detect non-Git parent folders when diffs return empty. */
+  directory?: string;
+  /** True when the loaded transcript contains completed file-modifying tool calls. */
+  hasFileToolEdits?: boolean;
 }
 
 export interface CacheTokens {
@@ -49,6 +55,7 @@ export interface Insights {
   files: ChangedFile[];
   diffScope?: DiffScope;
   filesUnavailable?: boolean;
+  attributionNote?: string;
   filesError?: string;
 }
 
@@ -164,12 +171,25 @@ export async function readInsights(
     context().catch(() => ({ context: undefined, unavailable: true })),
     files(),
   ]);
+  const attributionNoteFor = (files: readonly ChangedFile[]): string | undefined => {
+    if (files.length > 0 || !range?.hasFileToolEdits || !range.directory) return undefined;
+    try {
+      if (!existsSync(join(range.directory, '.git'))) {
+        return 'OpenCode session.diff requires the session workspace to be a Git repository itself. Because this workspace is a parent folder containing nested repositories, OpenCode returned no session-level diffs even though file-modifying tools ran. Open the specific repository folder directly to enable session diffs.';
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  };
+  const note = attributionNoteFor(changed.files);
   return {
     ...(usage.context ? { context: usage.context } : {}),
     ...(usage.unavailable ? { contextUnavailable: true } : {}),
     files: changed.files,
     ...(changed.scope ? { diffScope: changed.scope } : {}),
     ...(changed.unavailable ? { filesUnavailable: true } : {}),
+    ...(note ? { attributionNote: note } : {}),
     ...(changed.error ? { filesError: changed.error } : {}),
   };
 }

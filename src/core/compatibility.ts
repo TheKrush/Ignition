@@ -61,6 +61,68 @@ export function assessCompatibility(version: string | undefined, ignition: strin
   };
 }
 
+export function compareVersions(a: string, b: string): number {
+  const pa = parts(a);
+  const pb = parts(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+export interface UpdateAssessment {
+  restartRequired: boolean;
+  updateAvailable: boolean;
+  tone: Tone;
+  summary: string;
+}
+
+export function assessUpdateStatus(input: {
+  running?: string;
+  installed?: string;
+  latest?: string;
+  isLocalServer: boolean;
+}): UpdateAssessment {
+  const { running, installed, latest, isLocalServer } = input;
+  const restartRequired = !!(isLocalServer && installed && running && compareVersions(installed, running) > 0);
+  const baseline = isLocalServer ? installed ?? running : running;
+  const updateAvailable = !!(latest && baseline && compareVersions(latest, baseline) > 0);
+
+  if (restartRequired) {
+    return {
+      restartRequired: true,
+      updateAvailable,
+      tone: 'warning',
+      summary: `Installed OpenCode ${installed} is newer than the running server (${running}). Restart the server to use the updated version.`,
+    };
+  }
+  if (updateAvailable) {
+    return {
+      restartRequired: false,
+      updateAvailable: true,
+      tone: 'info',
+      summary: `OpenCode ${latest} is available (currently ${baseline}).`,
+    };
+  }
+  if (latest && baseline) {
+    return {
+      restartRequired: false,
+      updateAvailable: false,
+      tone: 'neutral',
+      summary: `OpenCode ${baseline} is up to date.`,
+    };
+  }
+  return {
+    restartRequired: false,
+    updateAvailable: false,
+    tone: 'neutral',
+    summary: isLocalServer
+      ? 'Release update status is unavailable.'
+      : 'Connected to a non-local server; local CLI version does not apply.',
+  };
+}
+
 /** What a chat says when the running OpenCode is newer than what was tested, or cannot be used. */
 export function versionNote(version: string | undefined): { tone: 'info' | 'warning'; text: string } | undefined {
   const running = version ? parts(version) : undefined;

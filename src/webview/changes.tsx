@@ -131,7 +131,15 @@ function App() {
         </div>
       </header>
 
-      {state.unavailable || state.error ? (
+      {state.attributionNote ? (
+        <section class="state-box" role="status">
+          <p class="state-title">Session-level diff attribution is unavailable in this workspace.</p>
+          <p class="state-detail">{state.attributionNote}</p>
+          <button type="button" class="btn" disabled={state.loading} onClick={() => api.postMessage({ type: 'refresh' })}>
+            Refresh
+          </button>
+        </section>
+      ) : state.unavailable || state.error ? (
         <section class="state-box error" role="alert">
           <p class="state-title">Session changes are currently unavailable.</p>
           {state.error && <p class="state-detail">{state.error}</p>}

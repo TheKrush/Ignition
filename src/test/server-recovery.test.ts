@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { assessUpdateStatus } from '../core/compatibility';
 import { classifyProviderError, formatOpenCodeFailure } from '../core/errors';
+import { responseDuration, type Item } from '../core/transcript';
 import {
+  configureServiceOwnership,
   inspectOwnership,
   resetServiceOwnershipForTest,
   restartManagedService,
@@ -26,7 +29,7 @@ test('service ownership tracks Ignition-launched PID and refuses externally mana
           stopCalled = true;
         },
       }),
-    /not started by this Ignition window/,
+    /not started by this Ignition profile/,
   );
   assert.equal(stopCalled, false);
 });
@@ -154,4 +157,79 @@ test('serverActivitySummary reports active sessions and queued messages accurate
   const summary = hub.serverActivitySummary();
   assert.equal(summary.connectionStatus, 'ready');
   assert.equal(summary.activeSessions >= 0, true);
+});
+
+test('persisted service ownership survives extension reload while rejecting mismatched registrations', async () => {
+  resetServiceOwnershipForTest();
+  const backing = new Map<string, unknown>();
+  const store = {
+    get: <T>(k: string) => backing.get(k) as T | undefined,
+    update: async (k: string, v: unknown) => void backing.set(k, v),
+  };
+  configureServiceOwnership(store);
+
+  const reg = { pid: 2042, url: 'http://127.0.0.1:6042', id: 'srv_2042' };
+  await startService(['opencode', 'serve', '--service'], new AbortController().signal, {
+    spawn: (cmd) => ({ command: cmd.join('\0'), pid: 2042, ended: false }),
+    discover: async () => ({ url: reg.url, auth: undefined }),
+    registration: async () => reg,
+  });
+
+  // Simulate extension host reload: clear in-memory state, re-attach persisted store.
+  resetServiceOwnershipForTest();
+  configureServiceOwnership(store);
+  const afterReload = await inspectOwnership({ url: reg.url, auth: undefined }, { registration: async () => reg });
+  assert.equal(afterReload.kind, 'managed');
+
+  const mismatched = await inspectOwnership(
+    { url: reg.url, auth: undefined },
+    { registration: async () => ({ pid: 9999, url: reg.url, id: 'srv_9999' }) },
+  );
+  assert.equal(mismatched.kind, 'external');
+});
+
+test('assessUpdateStatus distinguishes restart-required, update-available, up-to-date, and non-local servers', () => {
+  const restart = assessUpdateStatus({ running: '2.6.4', installed: '2.6.7', latest: '2.6.7', isLocalServer: true });
+  assert.equal(restart.restartRequired, true);
+  assert.equal(restart.tone, 'warning');
+
+  const avail = assessUpdateStatus({ running: '2.6.7', installed: '2.6.7', latest: '2.7.0', isLocalServer: true });
+  assert.equal(avail.restartRequired, false);
+  assert.equal(avail.updateAvailable, true);
+  assert.equal(avail.tone, 'info');
+
+  const current = assessUpdateStatus({ running: '2.6.7', installed: '2.6.7', latest: '2.6.7', isLocalServer: true });
+  assert.equal(current.restartRequired, false);
+  assert.equal(current.updateAvailable, false);
+  assert.equal(current.tone, 'neutral');
+
+  const remote = assessUpdateStatus({ running: '2.6.4', installed: '2.6.7', latest: '2.6.7', isLocalServer: false });
+  assert.equal(remote.restartRequired, false);
+});
+
+test('responseDuration includes retry delays between user prompt start and failed terminal notice', () => {
+  const items: Item[] = [
+    {
+      kind: 'assistant',
+      id: 'a1',
+      agent: 'plan',
+      model: { providerID: 'openrouter', id: 'glm' },
+      parts: [],
+      error: 'Rate limited',
+      done: true,
+      startedAt: 119_100,
+      endedAt: 120_000,
+    },
+    {
+      kind: 'notice',
+      id: 'i1',
+      tone: 'error',
+      outcome: 'failed',
+      text: 'Rate limited',
+      at: 120_000,
+    },
+  ];
+  // Final attempt took 0.9s (119_100..120_000), while full turn from user prompt (0..120_000) took 120s.
+  assert.equal(responseDuration(items), 900);
+  assert.equal(responseDuration(items, 0), 120_000);
 });

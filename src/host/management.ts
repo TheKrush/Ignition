@@ -1,8 +1,12 @@
 // Reads and changes behind the settings page. Everything returned is a display object built field
 // by field: OpenCode's provider, model, agent, skill, integration and config objects can carry
 // headers, environment values, file contents and account labels, so none is passed on whole.
+import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
-import { assessCompatibility, TESTED_OPENCODE } from '../core/compatibility';
+import { promisify } from 'node:util';
+import { Service } from '@opencode/client/service';
+import { assessCompatibility, assessUpdateStatus, TESTED_OPENCODE } from '../core/compatibility';
+import { findOpenCode } from './binary';
 import { safeErrorText } from '../core/errors';
 import { modelKey } from '../core/models';
 import type {
@@ -47,6 +51,61 @@ const unique = (values: string[]): string[] => [...new Set(values)];
 const oneLine = (value: unknown): string => short(value).replace(/\s+/g, ' ').trim();
 const byName = <T extends { name: string }>(a: T, b: T): number => a.name.localeCompare(b.name);
 
+const execFileAsync = promisify(execFile);
+const UPDATE_CACHE_TTL_MS = 6 * 3600_000;
+let cachedRelease: { at: number; version?: string; error?: string } | undefined;
+
+async function readInstalledCliVersion(opencodePath = ''): Promise<string | undefined> {
+  try {
+    const cmd = findOpenCode(opencodePath);
+    const { stdout } = await execFileAsync(cmd, ['--version'], { timeout: 4000 });
+    return /\bv?(\d+\.\d+\.\d+[^\s]*)/.exec(stdout)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+async function readLatestRelease(force = false): Promise<{ version?: string; error?: string }> {
+  const now = Date.now();
+  if (!force && cachedRelease && now - cachedRelease.at < UPDATE_CACHE_TTL_MS) {
+    return { version: cachedRelease.version, error: cachedRelease.error };
+  }
+  try {
+    const res = await fetch('https://registry.npmjs.org/@opencode/cli/latest', {
+      signal: AbortSignal.timeout(5000),
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { version?: unknown };
+    const version = typeof data?.version === 'string' && data.version ? data.version : undefined;
+    cachedRelease = { at: now, version, ...(version ? {} : { error: 'Release version missing from registry.' }) };
+    return { version: cachedRelease.version, error: cachedRelease.error };
+  } catch {
+    const error = 'Offline or release registry unavailable.';
+    cachedRelease = { at: now, error };
+    return { error };
+  }
+}
+
+async function discoverIsLocalServer(): Promise<boolean> {
+  try {
+    const ep = await Service.discover();
+    if (!ep?.url) return false;
+    const host = new URL(ep.url).hostname;
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export interface OverviewOptions {
+  forceUpdateCheck?: boolean;
+  opencodePath?: string;
+  readInstalled?: () => Promise<string | undefined>;
+  readLatest?: (force?: boolean) => Promise<{ version?: string; error?: string }>;
+  isLocalServer?: () => Promise<boolean>;
+}
+
 export class Management {
   /** The model keys last listed: the only ones that can be made favorites. */
   private modelKeys = new Set<string>();
@@ -60,7 +119,7 @@ export class Management {
     return this.host.client;
   }
 
-  async overview(ignition: string): Promise<OverviewData> {
+  async overview(ignition: string, options: OverviewOptions = {}): Promise<OverviewData> {
     const { status } = this.host.connection;
     let message = this.host.connection.message && safeErrorText(this.host.connection.message);
     let version: string | undefined;
@@ -74,8 +133,31 @@ export class Management {
       // A version the connection refused is still worth naming.
       version = /OpenCode (\d[\w.-]*) is not supported/.exec(message ?? '')?.[1];
     }
+    const [installedVersion, release, isLocalServer] = await Promise.all([
+      (options.readInstalled ?? (() => readInstalledCliVersion(options.opencodePath)))().catch(() => undefined),
+      (options.readLatest ?? ((force?: boolean) => readLatestRelease(force)))(options.forceUpdateCheck).catch(() => ({
+        error: 'Offline or release registry unavailable.',
+      })),
+      (options.isLocalServer ?? discoverIsLocalServer)().catch(() => false),
+    ]);
+    const latestVersion = 'version' in release ? release.version : undefined;
+    const updateError = 'error' in release ? release.error : undefined;
+    const update = assessUpdateStatus({
+      running: version,
+      installed: installedVersion,
+      latest: latestVersion,
+      isLocalServer,
+    });
     return {
       version,
+      installedVersion,
+      latestVersion,
+      isLocalServer,
+      updateSummary: update.summary,
+      updateTone: update.tone,
+      restartRequired: update.restartRequired,
+      updateAvailable: update.updateAvailable,
+      ...(updateError ? { updateError } : {}),
       ignition,
       tested: TESTED_OPENCODE,
       compatibility: assessCompatibility(version, ignition),

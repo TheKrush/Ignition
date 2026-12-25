@@ -56,19 +56,38 @@ export type OwnershipStatus =
   | { kind: 'external'; reason: string }
   | { kind: 'none'; reason: string };
 
+export interface ServiceOwnershipStore {
+  get<T>(key: string): T | undefined;
+  update(key: string, value: unknown): PromiseLike<void>;
+}
+
+const MANAGED_KEY = 'managedService';
 let pending: Start | undefined;
 let managed: ManagedService | undefined;
+let ownershipStore: ServiceOwnershipStore | undefined;
 let restarting: Promise<Endpoint> | undefined;
+
+export function configureServiceOwnership(store: ServiceOwnershipStore): void {
+  ownershipStore = store;
+}
 
 export function resetServiceOwnershipForTest(): void {
   pending = undefined;
   managed = undefined;
+  ownershipStore = undefined;
   restarting = undefined;
 }
 
-/** Reads non-secret registration fields (`pid`, `url`, `id`). Never reads or returns `password`. */
-export async function readRegistration(file = fallback()): Promise<ManagedService | undefined> {
+function setManaged(next: ManagedService | undefined): void {
+  managed = next;
+  void ownershipStore?.update(MANAGED_KEY, next);
+}
+
+/** Reads non-secret registration fields (`pid`, `url`, `id`), ignoring registrations from before this boot. */
+export async function readRegistration(file = fallback(), upSeconds = uptime()): Promise<ManagedService | undefined> {
   try {
+    const { mtimeMs } = await stat(file);
+    if (mtimeMs < Date.now() - upSeconds * 1000 - BOOT_MARGIN_MS) return undefined;
     const raw = JSON.parse(await readFile(file, 'utf8')) as { pid?: unknown; url?: unknown; id?: unknown } | null;
     if (!raw || typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0 || typeof raw.url !== 'string' || !raw.url) {
       return undefined;
@@ -91,25 +110,26 @@ export async function inspectOwnership(
   if (!reg && !endpoint) {
     return { kind: 'none', reason: 'No OpenCode server is currently connected or registered.' };
   }
-  if (!managed) {
+  const candidate = managed ?? ownershipStore?.get<ManagedService>(MANAGED_KEY);
+  if (!candidate) {
     return {
       kind: 'external',
-      reason: 'This OpenCode server was not started by this Ignition window (or was running before Ignition attached).',
+      reason: 'This OpenCode server was not started by this Ignition profile (or was running before Ignition attached).',
     };
   }
-  if (!reg || reg.pid !== managed.pid || reg.url !== managed.url || (managed.id && reg.id && reg.id !== managed.id)) {
+  if (!reg || reg.pid !== candidate.pid || reg.url !== candidate.url || (candidate.id && reg.id && reg.id !== candidate.id)) {
     return {
       kind: 'external',
-      reason: 'The running OpenCode server registration does not match the process started by this Ignition window.',
+      reason: 'The running OpenCode server registration does not match the process started by this Ignition profile.',
     };
   }
-  if (endpoint && endpoint.url !== managed.url) {
+  if (endpoint && endpoint.url !== candidate.url) {
     return {
       kind: 'external',
-      reason: 'The connected OpenCode endpoint does not match the managed server started by this Ignition window.',
+      reason: 'The connected OpenCode endpoint does not match the managed server started by this Ignition profile.',
     };
   }
-  return { kind: 'managed', info: managed };
+  return { kind: 'managed', info: candidate };
 }
 
 function spawnService(command: string[]): Start {
@@ -160,7 +180,7 @@ export async function startService(command: string[], signal: AbortSignal, optio
     if (found) {
       const reg = await readReg().catch(() => undefined);
       if (reg && reg.url === found.url && (start.pid === undefined || reg.pid === start.pid)) {
-        managed = reg;
+        setManaged(reg);
       }
       return found;
     }
@@ -203,7 +223,7 @@ export async function restartManagedService(
     if (!(await canStart().catch(() => false))) {
       throw new Error('Managed OpenCode server did not shut down in time.');
     }
-    managed = undefined;
+    setManaged(undefined);
     pending = undefined;
     return await startService(command, signal, options);
   })();

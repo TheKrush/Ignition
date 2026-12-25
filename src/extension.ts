@@ -8,7 +8,7 @@ import type { Chat } from './host/chat';
 import { isActive, type ScheduledPrompt } from './core/schedule';
 import { fileClaims, Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
-import { inspectOwnership } from './host/service';
+import { configureServiceOwnership, inspectOwnership } from './host/service';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, tabActivityState, type TabActivityState } from './host/hub';
@@ -646,6 +646,7 @@ export function activate(context: vscode.ExtensionContext): void {
   hub.onDidChangeSessions(() => void scheduler.tick());
   scheduler.onDidChange(() => sidebar.refresh());
 
+  configureServiceOwnership(context.globalState);
   const connection = new Connection(
     () => findOpenCode(vscode.workspace.getConfiguration('ignition').get<string>('opencodePath', '')),
     {

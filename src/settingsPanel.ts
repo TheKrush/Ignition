@@ -63,15 +63,18 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
     if (current === panel) void panel.webview.postMessage(message);
   };
 
-  const header = async (): Promise<void> => {
-    const { version, compatibility } = await management.overview(ignition);
+  const header = async (forceUpdateCheck = false): Promise<void> => {
+    const { version, compatibility } = await management.overview(ignition, {
+      forceUpdateCheck,
+      opencodePath: executable(),
+    });
     post({ type: 'header', workspace: vscode.workspace.name, version, tone: compatibility.tone });
   };
 
   const read = (section: SectionID): Promise<SectionData[SectionID]> | SectionData[SectionID] => {
     switch (section) {
       case 'overview':
-        return management.overview(ignition);
+        return management.overview(ignition, { opencodePath: executable() });
       case 'appearance':
       case 'input':
         return preferences();
@@ -133,6 +136,13 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
         return (await management.reload()) ? 'OpenCode reloaded its workspace locations.' : undefined;
       case 'reconnect':
       case 'restartServer':
+        await vscode.commands.executeCommand('ignition.restartServer');
+        return;
+      case 'checkUpdates': {
+        const data = await management.overview(ignition, { forceUpdateCheck: true, opencodePath: executable() });
+        post({ type: 'section', section: 'overview', result: { status: 'ready', data } });
+        return data.updateError ? `Could not check for updates: ${data.updateError}` : data.updateSummary;
+      }
       case 'showLog':
       case 'copyDiagnostics':
         return void (await vscode.commands.executeCommand(`ignition.${request.type}`));

@@ -671,23 +671,31 @@ a:focus-visible {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
-  background: var(--vscode-inputValidation-warningBackground, var(--code-bg));
+  margin: 4px var(--pad-x);
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-card, var(--vscode-editorWidget-background));
+  color: var(--vscode-foreground);
   overflow-wrap: anywhere;
 }
 
-.banner.connecting {
-  background: var(--code-bg);
+.banner.connecting,
+.banner.info {
+  border-left-color: var(--accent);
+}
+
+.banner.ok {
+  border-left-color: var(--vscode-testing-iconPassed, #2ea043);
 }
 
 .banner.warning {
-  background: var(--vscode-inputValidation-warningBackground, var(--code-bg));
-  border-bottom: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground));
+  border-left-color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
 .banner.error {
-  background: var(--vscode-inputValidation-errorBackground, var(--code-bg));
-  border-bottom: 1px solid var(--vscode-errorForeground);
+  border-left-color: var(--vscode-errorForeground, #f14c4c);
 }
 
 .banner .actions {

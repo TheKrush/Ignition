@@ -126,23 +126,47 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
         {data.message && <p class="desc">{data.message}</p>}
         <dl class="facts">
           <div>
-            <dt>Running</dt>
+            <dt>Running Server</dt>
             <dd class="mono">{data.version ?? 'Not available'}</dd>
+          </div>
+          <div>
+            <dt>Installed CLI</dt>
+            <dd class="mono">{data.installedVersion ?? 'Not found'}</dd>
+          </div>
+          <div>
+            <dt>Latest Release</dt>
+            <dd class="mono">{data.latestVersion ?? (data.updateError ? 'Unavailable' : 'Unknown')}</dd>
           </div>
           <div>
             <dt>Latest Ignition-Tested</dt>
             <dd class="mono">{data.tested}</dd>
           </div>
           <div>
-            <dt>Compatibility Source</dt>
-            <dd>Bundled baseline (offline)</dd>
-          </div>
-          <div>
             <dt>Service Mode</dt>
-            <dd>Shared local service</dd>
+            <dd>{data.isLocalServer ? 'Local service' : 'Non-local or unassociated'}</dd>
           </div>
         </dl>
+        {data.updateSummary && (
+          <p class="desc">
+            {data.updateTone && data.updateTone !== 'neutral' && (
+              <>
+                <Pill tone={data.updateTone}>
+                  {data.restartRequired ? 'Restart required' : data.updateAvailable ? 'Update available' : 'Up to date'}
+                </Pill>{' '}
+              </>
+            )}
+            {data.updateSummary}
+          </p>
+        )}
         <div class="buttons">
+          <button class="secondary" onClick={() => act({ type: 'checkUpdates' })}>
+            Check for updates
+          </button>
+          {data.restartRequired && (
+            <button onClick={() => act({ type: 'restartServer' })}>
+              Restart OpenCode Server...
+            </button>
+          )}
           <button class="secondary" onClick={() => act({ type: 'update' })}>
             Update OpenCode in terminal...
           </button>
