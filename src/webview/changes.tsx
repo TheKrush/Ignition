@@ -1,7 +1,7 @@
 // Dedicated read-only Session Changes webview.
 import { render } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { ChangesFile, ChangesMessage, ChangesRequest, ChangesSnapshot } from '../core/changes-protocol';
+import { diffLines, type ChangesFile, type ChangesMessage, type ChangesRequest, type ChangesSnapshot } from '../core/changes-protocol';
 import type { DiffScope } from '../core/protocol';
 
 declare function acquireVsCodeApi(): {
@@ -36,16 +36,6 @@ function statusShort(status: ChangesFile['status']): string {
   return 'M';
 }
 
-type DiffLineKind = 'hunk' | 'add' | 'del' | 'meta' | 'context';
-
-function classifyLine(line: string): DiffLineKind {
-  if (line.startsWith('@@')) return 'hunk';
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) return 'meta';
-  if (line.startsWith('+')) return 'add';
-  if (line.startsWith('-')) return 'del';
-  return 'context';
-}
-
 function App() {
   const [state, setState] = useState<ChangesSnapshot | undefined>(undefined);
   const [selected, setSelected] = useState<string | undefined>(() => api.getState()?.selected);
@@ -74,10 +64,7 @@ function App() {
     [state, selected],
   );
 
-  const patchLines = useMemo(() => {
-    if (!activeFile?.patch) return [];
-    return activeFile.patch.split(/\r?\n/);
-  }, [activeFile]);
+  const patchLines = useMemo(() => diffLines(activeFile?.patch ?? ''), [activeFile]);
 
   const selectByOffset = (delta: number) => {
     if (!state?.files.length) return;
@@ -233,14 +220,11 @@ function App() {
                 ) : (
                   <div class="diff-scroll">
                     <pre class="diff-lines">
-                      {patchLines.map((line, i) => {
-                        const kind = classifyLine(line);
-                        return (
-                          <div key={i} class={`diff-line ${kind}`}>
-                            {line || ' '}
-                          </div>
-                        );
-                      })}
+                      {patchLines.map((line, i) => (
+                        <div key={i} class={`diff-line ${line.kind}`}>
+                          {line.text || ' '}
+                        </div>
+                      ))}
                     </pre>
                   </div>
                 )}

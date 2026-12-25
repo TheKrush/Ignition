@@ -2,7 +2,7 @@
 import { OpenCode } from '@opencode/client/promise';
 import { Service } from '@opencode/client/service';
 import { classifyError, safeErrorText } from '../core/errors';
-import { restartManagedService, safeToStart, startService, type Endpoint } from './service';
+import { restartManagedService, safeToStart, startService, type Endpoint, type RestartOptions } from './service';
 
 export type { Endpoint };
 
@@ -40,6 +40,8 @@ export interface ConnectionDeps {
   safeToStart(): Promise<boolean>;
   /** Starts a service and waits for it. Never stops one. */
   start(command: string[], signal: AbortSignal): Promise<Endpoint>;
+  /** Stops and starts a service Ignition itself started, once the user has confirmed it. */
+  restart(command: string[], signal: AbortSignal, options: RestartOptions): Promise<Endpoint>;
   make(endpoint: Endpoint): Client;
 }
 
@@ -53,6 +55,7 @@ const realDeps: ConnectionDeps = {
   discover: () => Service.discover(),
   safeToStart: () => safeToStart(),
   start: (command, signal) => startService(command, signal),
+  restart: restartManagedService,
   make: (endpoint) => OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }),
 };
 
@@ -64,6 +67,8 @@ export class Connection {
   /** The service this window is attached to. It is probed again before anything else is tried. */
   private endpoint?: Endpoint;
   private strikes = 0;
+  /** While the service is being restarted, the loop must not start one of its own. */
+  private restarting?: Promise<unknown>;
 
   constructor(
     private readonly command: () => string,
@@ -89,13 +94,20 @@ export class Connection {
   }
 
   async restartManaged(signal?: AbortSignal): Promise<Endpoint> {
-    this.stream?.abort();
+    // Checked here too: a second request must not let go of the loop the first one holds.
+    if (this.restarting) throw new Error('A server restart is already in progress.');
     const combined = signal ? AbortSignal.any([this.abort.signal, signal]) : this.abort.signal;
-    const next = await restartManagedService([this.command(), 'serve', '--service'], combined, { endpoint: this.endpoint });
-    this.endpoint = next;
-    this.strikes = 0;
-    this.retry();
-    return next;
+    const run = this.deps.restart([this.command(), 'serve', '--service'], combined, { endpoint: this.endpoint });
+    this.restarting = run.catch(() => undefined);
+    try {
+      const next = await run;
+      this.endpoint = next;
+      this.strikes = 0;
+      this.retry();
+      return next;
+    } finally {
+      this.restarting = undefined;
+    }
   }
 
   dispose(): void {
@@ -160,6 +172,8 @@ export class Connection {
     const backoff = this.options.backoff ?? BACKOFF;
     let failures = 0;
     while (!this.abort.signal.aborted) {
+      while (this.restarting) await this.restarting;
+      if (this.abort.signal.aborted) return;
       const stream = (this.stream = new AbortController());
       let idle: ReturnType<typeof setTimeout> | undefined;
       try {

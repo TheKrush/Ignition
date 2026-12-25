@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeBookmarkPreview, readBookmarkStore, toggleBookmarkEntry } from '../core/bookmarks';
+import { TESTED_OPENCODE } from '../core/compatibility';
 import { Hub } from '../host/hub';
 import { parseMessage } from '../host/validate';
 import { fakeClient, fakeUi, readyHub } from './fakes';
@@ -53,8 +54,8 @@ test('validate accepts bookmark messages and rejects malformed payloads', () => 
   assert.equal('error' in parseMessage({ type: 'toggleBookmark', key: '', messageID: 'm1', partKey: 'text:0', preview: 'x' }), true);
 });
 
-test('bookmarks persist across hub recreation, isolate per session, and survive streaming updates', async () => {
-  const { hub, client, chat, store } = await readyHub();
+test('bookmarks persist across hub recreation, stay with their session, and point at the text being streamed', async () => {
+  const { hub, client, chat, store, posted } = await readyHub();
   const baseGet = client.session.get;
   client.session.get = async (input: any) => {
     if (input?.sessionID === 'ses_2') {
@@ -64,10 +65,16 @@ test('bookmarks persist across hub recreation, isolate per session, and survive 
   };
 
   await chat.open('ses_1');
-  // Simulate streaming response with two independent text blocks in one assistant message.
+  // A response being streamed, with two separate pieces of text in one message.
   hub.onEvent({ type: 'session.step.started', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', agent: 'plan', model: { providerID: 'opencode', id: 'mimo' } } });
-  hub.onEvent({ type: 'session.part.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal: 0, delta: 'First part' } });
-  hub.onEvent({ type: 'session.part.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal: 1, delta: 'Second part' } });
+  for (const [ordinal, delta] of ['First part', 'Second part'].entries()) {
+    hub.onEvent({ type: 'session.text.started', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal } });
+    hub.onEvent({ type: 'session.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal, delta } });
+  }
+  // The key the page builds from the streamed item: the message and the part.
+  chat.flush();
+  const live = posted.flatMap((message) => (message.type === 'item' && message.item.kind === 'assistant' ? [message.item] : [])).at(-1)!;
+  assert.deepEqual(live.parts.map((part) => `${live.id}:${part.key}`), ['m_live:text:0', 'm_live:text:1']);
 
   await chat.handle({
     type: 'toggleBookmark',
@@ -78,8 +85,7 @@ test('bookmarks persist across hub recreation, isolate per session, and survive 
     at: 500,
   });
 
-  // Continued streaming and completion preserve the bookmark on m_live:text:1.
-  hub.onEvent({ type: 'session.part.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal: 1, delta: ' continued' } });
+  hub.onEvent({ type: 'session.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'm_live', ordinal: 1, delta: ' continued' } });
   hub.onEvent({ type: 'session.step.ended', data: { sessionID: 'ses_1', assistantMessageID: 'm_live' } });
   assert.deepEqual(
     chat.state().bookmarks?.map((b) => b.key),
@@ -94,7 +100,7 @@ test('bookmarks persist across hub recreation, isolate per session, and survive 
   const ui2 = fakeUi();
   for (const [k, v] of store.entries()) ui2.store.set(k, v);
   const hub2 = new Hub(ui2.ui, '/work');
-  hub2.onStatus('ready', '2.6.4');
+  hub2.onStatus('ready', TESTED_OPENCODE);
   await hub2.onReady(fakeClient().client);
   const chat2 = hub2.createChat((m) => ui2.posted.push(m));
   await chat2.open('ses_1');
@@ -102,10 +108,17 @@ test('bookmarks persist across hub recreation, isolate per session, and survive 
     chat2.state().bookmarks?.map((b) => b.key),
     ['m_live:text:1'],
   );
+
+  // A chat that is deleted, here or in another client, takes its bookmarks with it.
+  hub2.onEvent({ type: 'session.deleted', data: { sessionID: 'ses_1' } });
+  await chat2.open('ses_1');
+  assert.deepEqual(chat2.state().bookmarks, []);
+  hub.dispose();
+  hub2.dispose();
 });
 
 test('jumpToBookmark reveals loaded responses, paginates for older responses, and reports unavailable ones', async () => {
-  const { client, chat, posted } = await readyHub();
+  const { hub, client, chat, posted } = await readyHub();
   const page1 = Array.from({ length: 100 }, (_, i) => ({
     id: `m_new_${i}`,
     type: 'assistant',
@@ -141,4 +154,5 @@ test('jumpToBookmark reveals loaded responses, paginates for older responses, an
   await chat.handle({ type: 'jumpToBookmark', key: 'm_gone:text:0' });
   const missing = [...posted].reverse().find((m) => m.type === 'revealBookmark' && m.key === 'm_gone:text:0');
   assert.equal(missing?.type === 'revealBookmark' && missing.unavailable, true);
+  hub.dispose();
 });

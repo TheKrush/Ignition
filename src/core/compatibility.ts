@@ -1,6 +1,6 @@
 // Which OpenCode versions Ignition has been tested with. The baseline ships with the extension:
 // nothing is fetched, and no version is ever blocked here.
-export const TESTED_OPENCODE = '2.6.4';
+export const TESTED_OPENCODE = '2.6.7';
 
 export type Tone = 'ok' | 'info' | 'warning' | 'error' | 'neutral';
 

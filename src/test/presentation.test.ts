@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hasReplyText, presentTurns } from '../core/presentation';
+import { presentTurns } from '../core/presentation';
 import { Transcript, type Item } from '../core/transcript';
 
 const model = { providerID: 'p', id: 'm' };
@@ -39,10 +39,4 @@ test('a real error is never taken for the interruption, in this turn or a later 
   assert.deepEqual(shown([reply('a', { error: { message: timeout } }), stopped]), [timeout, 'Stopped.']);
   const failed = (id: string) => ({ type: 'idle', id, outcome: 'failed', error: { message: 'boom' } });
   assert.deepEqual(shown([reply('a', { error: { message: 'boom' } }), failed('i1'), failed('i2')]), ['boom', 'boom']);
-});
-
-test('a reply without text offers nothing to copy', () => {
-  const user = { type: 'user', id: 'u', text: 'hi' };
-  assert.equal(hasReplyText(read([user, reply('a')]), 1), false);
-  assert.equal(hasReplyText(read([user, reply('a', { content: [{ type: 'text', text: 'x' }] }), reply('b')]), 2), true);
 });

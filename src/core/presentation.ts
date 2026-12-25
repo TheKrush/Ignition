@@ -36,12 +36,3 @@ export function presentTurns<T extends Item>(items: readonly T[]): T[] {
   });
   return shown.filter((item): item is T => !!item);
 }
-
-/** Whether the response containing the item at `index` has any text to copy. */
-export function hasReplyText(items: readonly Item[], index: number): boolean {
-  let start = index;
-  while (start > 0 && items[start - 1].kind !== 'user') start--;
-  return items
-    .slice(start, index + 1)
-    .some((item) => item.kind === 'assistant' && item.parts.some((part) => part.type === 'text' && !!part.text.trim()));
-}

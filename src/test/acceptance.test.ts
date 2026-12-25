@@ -1,6 +1,7 @@
 // Requirements found unmet by the P0 acceptance audit and the reviews of the fixes.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { TESTED_OPENCODE } from '../core/compatibility';
 import { redactSecrets, safeErrorText } from '../core/errors';
 import { answerError } from '../core/form';
 import { fromMessage } from '../core/transcript';
@@ -185,7 +186,7 @@ test('chats and pending requests come back when the running set cannot be read',
     throw new Error('busy');
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   assert.equal(named(next.calls, 'message.list').length, 1, 'the transcript was read');
   assert.equal(chat.state().permissions.length, 1);
@@ -231,7 +232,7 @@ test('a turn that ends while the running set is being read is not marked running
     return { ses_1: {} };
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   await settle();
   assert.equal(chat.state().busy, false);
@@ -447,7 +448,7 @@ test('runs that cannot be confirmed after a reconnect are not kept', async () =>
     throw new Error('busy');
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   assert.equal(hub.active.has('ses_old'), false);
   hub.dispose();

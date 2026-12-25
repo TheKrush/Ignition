@@ -230,8 +230,9 @@ header {
   flex-shrink: 0;
 }
 
+/* The list is placed against the composer: the chip can be anywhere in its row, or wrap to the next. */
 .agents-wrap {
-  position: relative;
+  position: static;
 }
 
 .agents-chip {
@@ -260,10 +261,10 @@ header {
 
 .agents-popover {
   position: absolute;
-  bottom: calc(100% + 6px);
-  right: 0;
-  width: min(380px, calc(100vw - 24px));
-  max-height: 300px;
+  bottom: 100%;
+  right: 12px;
+  width: min(380px, calc(100% - 24px));
+  max-height: min(300px, 45vh);
   display: flex;
   flex-direction: column;
   background: var(--vscode-editorWidget-background, var(--surface-card));
@@ -406,8 +407,9 @@ header {
   line-height: 1;
 }
 
+/* Placed against the header, like the recent chats: the button is too far from the edge in a narrow side bar. */
 .bookmarks-wrap {
-  position: relative;
+  position: static;
 }
 
 .bookmarks-trigger {
@@ -424,10 +426,10 @@ header {
 
 .bookmarks-popover {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: min(360px, calc(100vw - 24px));
-  max-height: 320px;
+  top: 100%;
+  right: 12px;
+  width: min(360px, calc(100% - 24px));
+  max-height: min(320px, 70vh);
   display: flex;
   flex-direction: column;
   background: var(--vscode-editorWidget-background, var(--surface-card));

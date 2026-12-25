@@ -1,14 +1,17 @@
 // The settings page's host side: only listed fields leave it, and nothing is changed unasked.
-import { versionNote } from '../core/compatibility';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assessCompatibility } from '../core/compatibility';
+import { assessCompatibility, TESTED_OPENCODE, versionNote } from '../core/compatibility';
 import { parseSettingsRequest } from '../core/settings-protocol';
 import { Hub } from '../host/hub';
-import { Disconnected, Management } from '../host/management';
+import { Disconnected, Management, releaseReader } from '../host/management';
 import type { Ui } from '../host/ui';
 
 const SECRET = 'do-not-forward';
+/** Stands in for the installed executable, the npm registry and the running service. */
+const OFFLINE = { readInstalled: async () => undefined, readLatest: async () => ({ error: 'offline' }), isLocalServer: async () => true };
+const [MAJOR, MINOR, PATCH] = TESTED_OPENCODE.split('.').map(Number);
+const near = (minor: number, patch: number) => `${MAJOR}.${MINOR + minor}.${PATCH + patch}`;
 
 function setup(options: { confirm?: boolean; active?: Record<string, unknown>; directory?: string; pick?: string } = {}) {
   const calls: [string, unknown][] = [];
@@ -20,7 +23,7 @@ function setup(options: { confirm?: boolean; active?: Record<string, unknown>; d
   };
   const data = (value: unknown) => ({ data: value });
   const client = {
-    server: { info: called('server.info', { version: '2.6.4', pid: 1, urls: [SECRET] }) },
+    server: { info: called('server.info', { version: TESTED_OPENCODE, pid: 1, urls: [SECRET] }) },
     integration: {
       list: called(
         'integration.list',
@@ -120,10 +123,10 @@ function setup(options: { confirm?: boolean; active?: Record<string, unknown>; d
 
 test('versions are assessed against the bundled baseline without blocking', () => {
   const state = (version?: string) => assessCompatibility(version, '0.1.0').state;
-  assert.equal(state('2.6.4'), 'verified');
-  assert.equal(state('2.6.9'), 'sameLine');
-  assert.equal(state('2.7.0'), 'newer');
-  assert.equal(state('2.5.1'), 'older');
+  assert.equal(state(TESTED_OPENCODE), 'verified');
+  assert.equal(state(near(0, 1)), 'sameLine');
+  assert.equal(state(near(1, 0)), 'newer');
+  assert.equal(state(near(-1, 0)), 'older');
   assert.equal(state('1.4.2'), 'unsupported');
   assert.equal(state(undefined), 'unknown');
   assert.equal(state('local'), 'unknown');
@@ -156,7 +159,7 @@ test('only known requests with well-formed values are accepted', () => {
 test('display objects carry only listed fields', async () => {
   const { management } = setup();
   const shown = [
-    await management.overview('0.1.0'),
+    await management.overview('0.1.0', OFFLINE),
     await management.providers(),
     await management.models(),
     await management.agents(),
@@ -258,7 +261,7 @@ test('without a connection, OpenCode sections say so and the overview still answ
   const { hub, management } = setup();
   hub.client = undefined;
   hub.connection = { status: 'error', message: 'OpenCode 1.4.2 is not supported. Ignition needs OpenCode v2.' };
-  assert.equal((await management.overview('0.1.0')).compatibility.state, 'unsupported');
+  assert.equal((await management.overview('0.1.0', OFFLINE)).compatibility.state, 'unsupported');
   for (const read of [
     () => management.providers(),
     () => management.models(),
@@ -272,13 +275,41 @@ test('without a connection, OpenCode sections say so and the overview still answ
 });
 
 test('a chat mentions only an OpenCode newer than what was tested, or one it cannot use', () => {
-  assert.equal(versionNote('2.6.4'), undefined);
-  assert.equal(versionNote('2.6.1'), undefined);
-  assert.equal(versionNote('2.5.0'), undefined);
+  assert.equal(versionNote(TESTED_OPENCODE), undefined);
+  assert.equal(versionNote(near(0, -1)), undefined);
+  assert.equal(versionNote(near(-1, 0)), undefined);
   assert.equal(versionNote(undefined), undefined);
-  assert.equal(versionNote('2.6.9')?.tone, 'info');
-  assert.equal(versionNote('2.7.0')?.tone, 'warning');
+  assert.equal(versionNote(near(0, 1))?.tone, 'info');
+  assert.equal(versionNote(near(1, 0))?.tone, 'warning');
   assert.match(versionNote('3.0.0')!.text, /not supported/);
+});
+
+test('the newest release is asked for once, and a failed answer is not kept for long', async () => {
+  let now = 0;
+  let asked = 0;
+  let answer: () => Promise<unknown> = async () => ({ ok: false, status: 503 });
+  const read = releaseReader((async () => (asked++, answer())) as unknown as typeof fetch, () => now);
+  const [first, second] = await Promise.all([read(), read()]);
+  assert.equal(asked, 1, 'two looks at once share one request');
+  assert.ok(first.error && second.error);
+
+  answer = async () => ({ ok: true, json: async () => ({ version: '9.8.7' }) });
+  now += 10 * 60_000;
+  assert.deepEqual((await read()).version, '9.8.7');
+  now += 10 * 60_000;
+  await read();
+  assert.equal(asked, 2, 'a good answer is kept');
+  await read(true);
+  assert.equal(asked, 3, 'unless it is asked for again');
+});
+
+test('only something that reads as a version is taken from the registry', async () => {
+  for (const version of ['<img src=x>', '9.8.7 && calc', 7, undefined]) {
+    const read = releaseReader((async () => ({ ok: true, json: async () => ({ version }) })) as unknown as typeof fetch);
+    const release = await read();
+    assert.equal(release.version, undefined, String(version));
+    assert.ok(release.error, String(version));
+  }
 });
 
 test('an agent model is written only after a confirmed pick of a listed model', async () => {

@@ -11,7 +11,7 @@ Ignition is a graphical client for OpenCode v2, not another coding agent. It own
 - The model the picker shows is the model that is submitted. `src/core/models.ts` is the only place that decides it, and changes there need tests.
 - No telemetry, no credential handling, no conversation storage.
 - The webview renders only. It never talks to OpenCode and never receives the service address or password. Model output is untrusted.
-- Never call `Service.ensure` or `Service.stop`: either can end the user's running OpenCode service. Starting one goes through `src/host/service.ts`.
+- Never call `Service.ensure`, and never call `Service.stop` outside `src/host/service.ts`: either can end the user's running OpenCode service. Starting one goes through that file too. Ignition stops a service in one case only, the restart the user confirms, and only after checking that Ignition started that service and that the registered process is still the one answering.
 
 ## Validation
 

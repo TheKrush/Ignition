@@ -12,83 +12,111 @@ import {
 } from '../host/service';
 import { readyHub } from './fakes';
 
-test('service ownership tracks Ignition-launched PID and refuses externally managed servers', async () => {
-  resetServiceOwnershipForTest();
-  const ext = await inspectOwnership({ url: 'http://127.0.0.1:1234', auth: undefined }, {
-    registration: async () => ({ pid: 999, url: 'http://127.0.0.1:1234' }),
-  });
-  assert.equal(ext.kind, 'external');
+const COMMAND = ['opencode', 'serve', '--service'];
+const signal = () => new AbortController().signal;
 
-  let stopCalled = false;
-  await assert.rejects(
-    () =>
-      restartManagedService(['opencode', 'serve', '--service'], new AbortController().signal, {
-        endpoint: { url: 'http://127.0.0.1:1234', auth: undefined },
-        registration: async () => ({ pid: 999, url: 'http://127.0.0.1:1234' }),
-        stop: async () => {
-          stopCalled = true;
-        },
-      }),
-    /not started by this Ignition profile/,
-  );
-  assert.equal(stopCalled, false);
+/** A machine with one registered service. Starting one replaces what is registered; nothing real is touched. */
+function machine() {
+  let next = 1001;
+  const state = {
+    registered: undefined as { pid: number; url: string; id?: string } | undefined,
+    /** The service answers at its address and reports the registered process. */
+    answers: true,
+    stopped: 0,
+    started: 0,
+  };
+  const options = {
+    registration: async () => state.registered,
+    discover: async () => (state.registered && state.answers ? ({ url: state.registered.url } as never) : undefined),
+    spawn: (command: string[]) => {
+      const pid = next++;
+      state.started++;
+      state.registered = { pid, url: `http://127.0.0.1:${4000 + pid}`, id: `srv_${pid}` };
+      return { command: command.join('\0'), pid, ended: false };
+    },
+    stop: async () => {
+      state.stopped++;
+      state.registered = undefined;
+    },
+    safeToStart: async () => !state.registered,
+  };
+  return { state, options };
+}
+
+test('a service Ignition did not start is never stopped', async () => {
+  resetServiceOwnershipForTest();
+  const { state, options } = machine();
+  state.registered = { pid: 999, url: 'http://127.0.0.1:1234' };
+  const endpoint = { url: state.registered.url } as never;
+  assert.equal((await inspectOwnership(endpoint, options)).kind, 'external');
+  await assert.rejects(restartManagedService(COMMAND, signal(), { ...options, endpoint }), /not started by this Ignition/);
+  assert.equal(state.stopped, 0);
 });
 
-test('restartManagedService stops verified managed server, prevents concurrent restarts, and restarts cleanly', async () => {
+test('a service Ignition started is stopped and started once, however often it is asked for', async () => {
   resetServiceOwnershipForTest();
-  let reg: { pid: number; url: string; id?: string } | undefined;
-  let discoverEndpoint: { url: string; auth: undefined } | undefined;
-  let nextPid = 1001;
+  const { state, options } = machine();
+  const endpoint = await startService(COMMAND, signal(), options);
+  assert.equal((await inspectOwnership(endpoint, options)).kind, 'managed');
 
-  const ep1 = await startService(['opencode', 'serve', '--service'], new AbortController().signal, {
-    spawn: (cmd) => {
-      const pid = nextPid++;
-      reg = { pid, url: `http://127.0.0.1:${4000 + pid}`, id: `srv_${pid}` };
-      discoverEndpoint = { url: reg.url, auth: undefined };
-      return { command: cmd.join('\0'), pid, ended: false };
-    },
-    discover: async () => discoverEndpoint,
-    registration: async () => reg,
-  });
-  assert.equal(ep1.url, 'http://127.0.0.1:5001');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const first = restartManagedService(COMMAND, signal(), { ...options, endpoint, stop: () => gate.then(options.stop) });
+  await assert.rejects(restartManagedService(COMMAND, signal(), { ...options, endpoint }), /already in progress/);
+  release();
+  const replaced = await first;
+  assert.notEqual(replaced.url, endpoint.url);
+  assert.equal(replaced.url, state.registered?.url);
+  assert.deepEqual([state.stopped, state.started], [1, 2]);
+  assert.equal((await inspectOwnership(replaced, options)).kind, 'managed', 'and can be restarted again');
+});
 
-  const own = await inspectOwnership(ep1, { registration: async () => reg });
-  assert.equal(own.kind, 'managed');
+test('a registered process that does not prove to be the service is not stopped', async () => {
+  resetServiceOwnershipForTest();
+  const { state, options } = machine();
+  const endpoint = await startService(COMMAND, signal(), options);
+  // It crashed, its registration stayed behind, and its process number may be another program's by now.
+  state.answers = false;
+  await assert.rejects(restartManagedService(COMMAND, signal(), { ...options, endpoint }), /nothing was stopped/);
 
-  let stopped = false;
-  let releaseStop!: () => void;
-  const stopGate = new Promise<void>((resolve) => {
-    releaseStop = resolve;
-  });
+  // It was replaced by another client between the first look and the answer.
+  state.answers = true;
+  const discover = async () => {
+    state.registered = { pid: 7, url: 'http://127.0.0.1:7', id: 'srv_7' };
+    return options.discover();
+  };
+  await assert.rejects(restartManagedService(COMMAND, signal(), { ...options, endpoint, discover }), /does not match/);
+  assert.equal(state.stopped, 0);
+});
 
-  const p1 = restartManagedService(['opencode', 'serve', '--service'], new AbortController().signal, {
-    endpoint: ep1,
-    registration: async () => reg,
-    stop: async () => {
-      await stopGate;
-      stopped = true;
-      reg = undefined;
-      discoverEndpoint = undefined;
-    },
-    safeToStart: async () => stopped,
-    spawn: (cmd) => {
-      const pid = nextPid++;
-      reg = { pid, url: `http://127.0.0.1:${4000 + pid}`, id: `srv_${pid}` };
-      discoverEndpoint = { url: reg.url, auth: undefined };
-      return { command: cmd.join('\0'), pid, ended: false };
-    },
-    discover: async () => discoverEndpoint,
-  });
+test('a restart that was cancelled after the service stopped still starts it again', async () => {
+  resetServiceOwnershipForTest();
+  const { state, options } = machine();
+  const endpoint = await startService(COMMAND, signal(), options);
+  const cancel = new AbortController();
+  const stop = async () => {
+    await options.stop();
+    cancel.abort();
+  };
+  const next = await restartManagedService(COMMAND, cancel.signal, { ...options, endpoint, stop });
+  assert.equal(next.url, state.registered?.url);
+  assert.equal((await inspectOwnership(next, options)).kind, 'managed');
+});
 
-  // Concurrent restart must be rejected immediately.
-  await assert.rejects(
-    () => restartManagedService(['opencode', 'serve', '--service'], new AbortController().signal, { endpoint: ep1 }),
-    /already in progress/,
-  );
+test('a service another client started is not taken for one whose own start failed', async () => {
+  resetServiceOwnershipForTest();
+  const { state, options } = machine();
+  state.registered = { pid: 999, url: 'http://127.0.0.1:1234' };
+  const endpoint = await startService(COMMAND, signal(), { ...options, spawn: (command) => ({ command: command.join('\0'), ended: false }) });
+  assert.equal((await inspectOwnership(endpoint, options)).kind, 'external');
+});
 
-  releaseStop();
-  const ep2 = await p1;
-  assert.equal(ep2.url, 'http://127.0.0.1:5002');
+test('a restart cancelled before anything was stopped stops nothing', async () => {
+  resetServiceOwnershipForTest();
+  const { state, options } = machine();
+  const endpoint = await startService(COMMAND, signal(), options);
+  await assert.rejects(restartManagedService(COMMAND, AbortSignal.abort(), { ...options, endpoint }), /cancelled/);
+  assert.equal(state.stopped, 0);
 });
 
 test('classifyProviderError and formatOpenCodeFailure classify supported errors and redact secrets', () => {
@@ -109,6 +137,10 @@ test('classifyProviderError and formatOpenCodeFailure classify supported errors 
   assert.match(genericWithBody, /HTTP 502/);
   assert.match(genericWithBody, /Upstream gateway timeout/);
   assert.equal(genericWithBody.includes('secret123'), false);
+
+  // A key that a length limit would cut in two is still recognised.
+  const long = formatOpenCodeFailure({ type: 'provider', status: 500, message: '', response: { body: `${'x '.repeat(100)}\u0020sk-${'FAKE'.repeat(60)}` } });
+  assert.ok(!long.includes('FAKE'), long);
 
   const bareGeneric = formatOpenCodeFailure({ type: 'provider', message: 'Provider returned error' });
   assert.equal(bareGeneric, 'Provider rejection: Provider returned error');
@@ -138,8 +170,9 @@ test('session.retry.scheduled keeps session busy with countdown/attempt without 
     reason: 'Server-side failure (HTTP 503): Provider returned error',
   });
   assert.equal(posted.some((m) => m.type === 'item' && m.item.kind === 'notice' && m.item.tone === 'error'), false);
-  assert.match(hub.diagnostics(), /recent failures \(sanitized\):/);
-  assert.match(hub.diagnostics(), /HTTP 503/);
+  // The report is meant to be shared, and what a provider says can quote anything.
+  assert.match(hub.diagnostics(), /\[retry\] server HTTP 503/);
+  assert.ok(!hub.diagnostics().includes('Provider returned error'));
 
   hub.onEvent({
     type: 'session.step.started',
@@ -147,16 +180,30 @@ test('session.retry.scheduled keeps session busy with countdown/attempt without 
   });
   assert.equal(chat.state().retry, undefined);
   assert.equal(chat.state().continuingAfterRestart, undefined);
+  hub.dispose();
 });
 
-test('serverActivitySummary reports active sessions and queued messages accurately', async () => {
-  const { hub, client, chat } = await readyHub();
-  client.session.active = async () => ({ ses_1: { type: 'running' } });
+test('what a restart would interrupt is counted once per chat', async () => {
+  const waiting = [
+    { id: 'msg_1', type: 'user', delivery: 'queue', payload: { text: 'one' } },
+    { id: 'msg_2', type: 'user', delivery: 'queue', payload: { text: 'two' } },
+  ];
+  const { hub, client, chat } = await readyHub({ permissions: [{ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['ls'] }] });
+  client.session.inbox.list = async () => waiting;
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'ses_1' } });
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'ses_2' } });
+  client.session.active = async () => ({ ses_1: {}, ses_2: {} });
   await chat.open('ses_1');
-  assert.equal(chat.state().busy, true);
-  const summary = hub.serverActivitySummary();
-  assert.equal(summary.connectionStatus, 'ready');
-  assert.equal(summary.activeSessions >= 0, true);
+  // The same chat open in a second place.
+  await hub.createChat(() => {}).open('ses_1');
+  assert.deepEqual(hub.serverActivitySummary(), {
+    connectionStatus: 'ready',
+    activeSessions: 2,
+    pendingRequests: 1,
+    queuedMessages: 2,
+    imminentSchedules: 0,
+  });
+  hub.dispose();
 });
 
 test('persisted service ownership survives extension reload while rejecting mismatched registrations', async () => {
@@ -186,6 +233,18 @@ test('persisted service ownership survives extension reload while rejecting mism
     { registration: async () => ({ pid: 9999, url: reg.url, id: 'srv_9999' }) },
   );
   assert.equal(mismatched.kind, 'external');
+
+  // Another window restarted the service: what it stored is newer than what this one remembers.
+  const newer = { pid: 3042, url: 'http://127.0.0.1:7042', id: 'srv_3042' };
+  await startService(['opencode', 'serve', '--service'], new AbortController().signal, {
+    spawn: (cmd) => ({ command: cmd.join('\0'), pid: 2042, ended: false }),
+    discover: async () => ({ url: reg.url, auth: undefined }),
+    registration: async () => reg,
+  });
+  backing.set('managedService', newer);
+  const elsewhere = await inspectOwnership({ url: newer.url, auth: undefined }, { registration: async () => newer });
+  assert.equal(elsewhere.kind, 'managed');
+  resetServiceOwnershipForTest();
 });
 
 test('assessUpdateStatus distinguishes restart-required, update-available, up-to-date, and non-local servers', () => {

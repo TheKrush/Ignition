@@ -161,9 +161,9 @@ function bodyDetail(body: unknown): string | undefined {
       parsed?.detail;
     if (typeof candidate === 'string' && candidate.trim()) return scrubDiagnostic(candidate);
   } catch {
-    // Non-JSON response body: scrub bounded prefix.
+    // Not JSON: its first line is shown. Cutting it before the scrub could leave part of a key.
   }
-  return scrubDiagnostic(body.slice(0, 400));
+  return scrubDiagnostic(body);
 }
 
 export function classifyProviderError(error: unknown): ProviderFailureInfo {

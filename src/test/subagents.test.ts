@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseMessage } from '../host/validate';
-import { readyHub } from './fakes';
-
-test('validate accepts listSubagents webview request', () => {
-  assert.deepEqual(parseMessage({ type: 'listSubagents' }), { message: { type: 'listSubagents' } });
-});
+import { readyHub, until } from './fakes';
 
 test('Hub.subagents orders waiting > running > completed/failed/unknown and preserves actual model attribution', async () => {
   const { hub, client, posted } = await readyHub({
@@ -73,6 +68,7 @@ test('Hub.subagents orders waiting > running > completed/failed/unknown and pres
   assert.equal(chat.state().busy, false);
   assert.equal(chat.state().agentsRunning, 1);
   assert.equal(chat.state().agentsWaiting, 1);
+  hub.dispose();
 });
 
 test('Hub.subagents maps failed and interrupted terminal outcomes independently', async () => {
@@ -125,6 +121,39 @@ test('Hub.subagents maps failed and interrupted terminal outcomes independently'
       { id: 'sub_ok', status: 'completed', agent: undefined },
     ],
   );
+  hub.dispose();
+});
+
+test('a session OpenCode does not name as a child of the chat is not taken for one', async () => {
+  const { hub, client } = await readyHub();
+  client.session.list = async () => ({ data: [{ id: 'ses_other', title: 'Someone else' }, { id: 'sub_1', parentID: 'ses_1', title: 'Mine' }], cursor: {} });
+  assert.deepEqual((await hub.subagents('ses_1')).map((item) => item.id), ['sub_1']);
+  // Otherwise what was allowed for this chat would be answered for that one too.
+  assert.equal(hub.belongsTo('ses_other', 'ses_1'), false);
+  hub.dispose();
+});
+
+test('subagents that were already running are placed under their chat after a reload, however deep', async () => {
+  const { hub, client } = await readyHub();
+  const parents: Record<string, string | undefined> = { sub_deep: 'sub_1', sub_1: 'ses_1', sub_late: 'ses_1' };
+  const { get } = client.session;
+  Object.assign(client.session, {
+    active: async () => ({ sub_deep: {} }),
+    get: async (input: { sessionID: string }) =>
+      input.sessionID in parents
+        ? { id: input.sessionID, parentID: parents[input.sessionID], location: { directory: '/work' } }
+        : get(input),
+  });
+  // A connection knows nothing but what OpenCode answers now: no event has named any parent.
+  await hub.onReady(client);
+  const chat = hub.createChat(() => {});
+  await chat.open('ses_1');
+  assert.equal(hub.runningFor('ses_1'), true);
+  assert.equal(chat.state().agentsRunning, 1);
+
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'sub_late' } });
+  await until(() => chat.state().agentsRunning === 2);
+  hub.dispose();
 });
 
 test('child session exposes parentSessionID and openChat routes through onOpenChat', async () => {
@@ -153,4 +182,5 @@ test('child session exposes parentSessionID and openChat routes through onOpenCh
   await chat2.handle({ type: 'listSubagents' });
   const empty = disconnectedMsgs.find((m) => m.type === 'subagents');
   assert.deepEqual(empty, { type: 'subagents', sessionID: '', items: [] });
+  hub.dispose();
 });

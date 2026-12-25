@@ -160,7 +160,7 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
         )}
         <div class="buttons">
           <button class="secondary" onClick={() => act({ type: 'checkUpdates' })}>
-            Check for updates
+            Check npm for updates
           </button>
           {data.restartRequired && (
             <button onClick={() => act({ type: 'restartServer' })}>
@@ -184,7 +184,7 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
       <div class="card">
         <Row
           title="Diagnostics & Recovery"
-          desc="Reconnect re-attaches without stopping OpenCode. Restart OpenCode Server stops and restarts only a server launched by this Ignition window."
+          desc="Reconnect re-attaches without stopping OpenCode. Restart OpenCode Server asks first, stops every response running there, and works only on a server that Ignition started."
         >
           <button class="secondary" onClick={() => act({ type: 'reconnect' })}>
             Reconnect
@@ -229,14 +229,6 @@ const CHOICES: Record<PrefKey, { title: string; desc: string; labels: [string, s
       ['off', 'Off'],
       ['auto', 'Auto in narrow panes'],
       ['on', 'Always wrap'],
-    ],
-  },
-  followUpDelivery: {
-    title: 'Follow-Up Delivery While Running',
-    desc: 'What Enter does during a running response. Alt+Enter uses the other way.',
-    labels: [
-      ['steer', 'Steer (read at the next step of the response)'],
-      ['queue', 'Queue (wait until it finishes)'],
     ],
   },
   editorPlacement: {
@@ -307,7 +299,6 @@ function Input({ data, act }: Actions & { data: PrefsData }) {
   return (
     <>
       <div class="card">
-        <Preference data={data} name="followUpDelivery" act={act} />
         <Preference data={data} name="notifications" act={act} />
         <Row
           title={

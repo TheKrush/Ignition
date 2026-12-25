@@ -354,7 +354,6 @@ function BookmarkButton({ active, disabled, onToggle }: { active: boolean; disab
 export function Response({
   steps,
   footer,
-  hasText,
   took,
   busy,
   running,
@@ -364,7 +363,6 @@ export function Response({
 }: {
   steps: (ItemView & { kind: 'assistant' })[];
   footer: boolean;
-  hasText: boolean;
   /** The whole response's duration, when it is known. */
   took?: number;
   busy: boolean;

@@ -103,6 +103,8 @@ export class Hub {
   private pages = 1;
   /** Cached pages 2..N so refreshes after Load All only re-fetch page 1. */
   private cachedOlder: any[] = [];
+  /** The first page as last read. What a newer chat pushes off it is on no page that is read again. */
+  private newest: any[] = [];
   private cachedOlderPages = 1;
   private cachedOlderCursor?: string;
   /** Set when the last load failed, so tabs stop saying "loading". */
@@ -222,9 +224,7 @@ export class Hub {
       if (client !== this.client) return;
       // Without an answer, only what has been reported since this connection is known.
       this.active.clear();
-      this.cachedOlder = [];
-      this.cachedOlderPages = 1;
-      this.cachedOlderCursor = undefined;
+      this.forgetPages();
       Object.keys(active ?? {}).forEach((id) => this.active.add(id));
       activity.forEach((running, id) => (running ? this.active.add(id) : this.active.delete(id)));
       this.activity = undefined;
@@ -234,6 +234,8 @@ export class Hub {
         // Events since the read have kept `this.active` current; an old snapshot could undo them.
         await chat.reload(active && Object.fromEntries([...this.active].map((id) => [id, {}])));
       });
+      // A subagent that was already running is reported by its own id only, so its chat has to be looked up.
+      for (const id of this.active) await this.placeActive(client, id);
       await this.refreshRequests();
     };
     try {
@@ -411,11 +413,11 @@ export class Hub {
     const page1: any[] = first.data ?? [];
     const page1Cursor: string | undefined = page1.length === PAGE ? first.cursor?.next : undefined;
     if (pages <= 1 || !page1Cursor) {
-      this.cachedOlder = [];
-      this.cachedOlderPages = 1;
-      this.cachedOlderCursor = undefined;
+      this.forgetPages();
       return { found: page1, cursor: page1Cursor };
     }
+    if (this.cachedOlderPages > 1) this.cachedOlder.unshift(...this.newest);
+    this.newest = page1;
     // Fetch only pages beyond what is already cached for this connection.
     if (this.cachedOlderPages < pages) {
       let cursor: string | undefined = this.cachedOlderPages > 1 ? this.cachedOlderCursor : page1Cursor;
@@ -434,8 +436,23 @@ export class Hub {
       }
     }
     const seen = new Set<string>(page1.map((s) => s.id));
-    const merged = [...page1, ...this.cachedOlder.filter((s) => s?.id && !seen.has(s.id) && (seen.add(s.id), true))];
-    return { found: merged, cursor: this.cachedOlderCursor };
+    this.cachedOlder = this.cachedOlder.filter((s) => s?.id && !seen.has(s.id) && (seen.add(s.id), true));
+    return { found: [...page1, ...this.cachedOlder], cursor: this.cachedOlderCursor };
+  }
+
+  private forgetPages(): void {
+    this.newest = [];
+    this.cachedOlder = [];
+    this.cachedOlderPages = 1;
+    this.cachedOlderCursor = undefined;
+  }
+
+  /** Keeps the pages that are not read again in step with an event. Without a change the chat is dropped. */
+  private patchPages(sessionID: string, change?: (session: any) => any): void {
+    const patch = (sessions: any[]) =>
+      sessions.flatMap((session) => (session?.id !== sessionID ? [session] : change ? [change(session)] : []));
+    this.newest = patch(this.newest);
+    this.cachedOlder = patch(this.cachedOlder);
   }
 
   private async pageThrough(client: Client, pages: number): Promise<{ found: any[]; cursor?: string }> {
@@ -463,6 +480,12 @@ export class Hub {
       ...row,
       busy: row.busy || [...running].some((id) => this.belongsTo(id, row.id)),
     }));
+  }
+
+  /** Finds the chat a running session belongs to. Not knowing only leaves that chat's activity incomplete. */
+  private async placeActive(client: Client, sessionID: string): Promise<void> {
+    if (client !== this.client) return;
+    await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not place a running chat: ${errorText(error)}`));
   }
 
   /** Fills in what a session is a subagent of, up to its chat. */
@@ -547,8 +570,9 @@ export class Hub {
     const listed: any[] = Array.isArray(response?.data) ? response.data : [];
     const byId = new Map<string, any>();
     for (const child of listed) {
-      if (!child?.id) continue;
-      this.parents.set(child.id, child.parentID ?? sessionID);
+      // Who a session works for decides whose allowances answer for it, so it is never assumed.
+      if (!child?.id || child.parentID !== sessionID) continue;
+      this.parents.set(child.id, sessionID);
       byId.set(child.id, child);
     }
 
@@ -565,7 +589,6 @@ export class Hub {
     for (const id of extraIds) {
       const info = await client.session.get({ sessionID: id }, within()).catch(() => undefined);
       if (info?.id) {
-        this.parents.set(info.id, info.parentID ?? sessionID);
         byId.set(info.id, info);
       } else {
         byId.set(id, { id, parentID: this.parents.get(id) ?? sessionID, title: '' });
@@ -762,6 +785,7 @@ export class Hub {
     }
     this.deleting.delete(id);
     this.ui.set(KEY.sessionAllows, this.sessionRules().filter((rule) => rule.sessionID !== id));
+    this.dropBookmarks(id);
     this.chats.forEach((chat) => chat.sessionID === id && chat.reset());
     this.sessionsChanged();
     return true;
@@ -790,6 +814,14 @@ export class Hub {
     else delete store[sessionID];
     this.ui.set(KEY.bookmarks, store);
     this.chats.forEach((chat) => chat.sessionID === sessionID && chat.postState());
+  }
+
+  /** A deleted chat keeps no bookmarks, which hold the start of what was said in it. */
+  private dropBookmarks(sessionID: string): void {
+    const store = readBookmarkStore(this.ui.get(KEY.bookmarks));
+    if (!store[sessionID]) return;
+    delete store[sessionID];
+    this.ui.set(KEY.bookmarks, store);
   }
 
   // --- permissions and questions ----------------------------------------------------
@@ -843,18 +875,9 @@ export class Hub {
         fields: form.fields,
       }));
       for (const { sessionID } of [...this.permissions, ...this.forms]) {
-        let id: string | undefined = sessionID;
-        while (id && id.startsWith('ses') && !this.parents.has(id)) {
-          try {
-            const info: { parentID?: string } = await client.session.get({ sessionID: id }, within());
-            this.parents.set(id, info.parentID);
-            id = info.parentID;
-          } catch (error) {
-            // One chat that cannot be read must not hide every other request.
-            this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`);
-            break;
-          }
-        }
+        if (!sessionID?.startsWith('ses')) continue;
+        // One chat that cannot be read must not hide every other request.
+        await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`));
       }
       // First, so that nobody is called over for a request that is about to be answered for them.
       this.answerAllowed(client);
@@ -891,19 +914,18 @@ export class Hub {
     }
     if (type === 'session.archived' || type === 'session.unarchived') {
       const archivedAt = type === 'session.archived' ? Date.now() : undefined;
-      this.cachedOlder = this.cachedOlder.map((s) =>
-        s?.id === data.sessionID ? { ...s, time: { ...s.time, archived: archivedAt } } : s,
-      );
+      this.patchPages(data.sessionID, (s) => ({ ...s, time: { ...s.time, archived: archivedAt } }));
       this.sessionsChanged();
     }
     if (type === 'session.renamed') {
-      this.cachedOlder = this.cachedOlder.map((s) =>
-        s?.id === data.sessionID ? { ...s, title: data.title } : s,
-      );
+      this.patchPages(data.sessionID, (s) => ({ ...s, title: data.title }));
     }
     if (type === 'session.deleted') {
-      this.cachedOlder = this.cachedOlder.filter((s) => s?.id !== data.sessionID);
+      this.patchPages(data.sessionID);
+      this.dropBookmarks(data.sessionID);
     }
+    // Where it lives now is only known by asking.
+    if (type === 'session.moved') this.forgetPages();
     if (type === 'session.created') {
       this.parents.set(data.sessionID, data.parentID);
       this.sessionsChanged();
@@ -911,6 +933,14 @@ export class Hub {
       this.active.add(data.sessionID);
       this.activity?.set(data.sessionID, true);
       this.sessionsChanged();
+      // One created before this connection and started again now.
+      if (this.client && !this.parents.has(data.sessionID)) {
+        void this.placeActive(this.client, data.sessionID).then(() => {
+          if (this.disposed || !this.parents.get(data.sessionID)) return;
+          this.postAll();
+          this.sessionsChanged();
+        });
+      }
     } else if (/^session\.(execution\.(succeeded|failed|interrupted)|deleted)$/.test(type)) {
       this.active.delete(data.sessionID);
       this.activity?.set(data.sessionID, false);
@@ -945,8 +975,10 @@ export class Hub {
     queuedMessages: number;
     imminentSchedules: number;
   } {
-    let queuedMessages = 0;
-    for (const chat of this.chats) queuedMessages += chat.state().queued.length;
+    // The same chat can be open in more than one place.
+    const queued = new Map<string | undefined, number>();
+    for (const chat of this.chats) if (chat.sessionID) queued.set(chat.sessionID, chat.state().queued.length);
+    const queuedMessages = [...queued.values()].reduce((sum, count) => sum + count, 0);
     const imminentSchedules =
       this.scheduler
         ?.list()
@@ -984,7 +1016,7 @@ export class Hub {
     this.ui.log(`[${new Date(now).toISOString()}] [${operation}] ${info.label}${statusText}${routeText} | ${info.message}`);
   }
 
-  /** Safe to share: no prompts, replies, paths, addresses or credentials. */
+  /** Safe to share: no prompts, replies, paths, addresses or credentials. What a provider said can hold any of those, so it stays in the log. */
   diagnostics(): string {
     const base = [
       `connection: ${this.connection.status}`,
@@ -993,11 +1025,11 @@ export class Hub {
       `pending permissions: ${this.permissions.length}, questions: ${this.forms.length}`,
     ];
     if (this.failureLog.length) {
-      base.push('recent failures (sanitized):');
+      base.push('recent failures (what was said is in the Ignition log):');
       for (const f of this.failureLog.slice(-5)) {
         const statusPart = f.status !== undefined ? ` HTTP ${f.status}` : '';
         const routePart = f.route ? ` route=${f.route}` : '';
-        base.push(`  - ${new Date(f.at).toISOString()} [${f.operation}] ${f.category}${statusPart}${routePart}: ${f.message}`);
+        base.push(`  - ${new Date(f.at).toISOString()} [${f.operation}] ${f.category}${statusPart}${routePart}`);
       }
     }
     return base.join('\n');

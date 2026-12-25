@@ -1,6 +1,7 @@
-// Starts OpenCode's shared service without any path that can stop one. The SDK's `Service.ensure`
-// terminates a registered service after three slow answers, so Ignition starts the service itself,
-// and only when no registered process can still be there.
+// Starts OpenCode's shared service without any path that can stop one by itself. The SDK's
+// `Service.ensure` terminates a registered service after three slow answers, so Ignition starts the
+// service itself, and only when no registered process can still be there. The one path that stops a
+// service is `restartManagedService`, which a user asks for and confirms.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { uptime } from 'node:os';
@@ -110,14 +111,18 @@ export async function inspectOwnership(
   if (!reg && !endpoint) {
     return { kind: 'none', reason: 'No OpenCode server is currently connected or registered.' };
   }
-  const candidate = managed ?? ownershipStore?.get<ManagedService>(MANAGED_KEY);
-  if (!candidate) {
+  // Another window may have restarted the service since, and what it stored is then the newer record.
+  const records = [managed, ownershipStore?.get<ManagedService>(MANAGED_KEY)].filter((record) => !!record);
+  if (!records.length) {
     return {
       kind: 'external',
       reason: 'This OpenCode server was not started by this Ignition profile (or was running before Ignition attached).',
     };
   }
-  if (!reg || reg.pid !== candidate.pid || reg.url !== candidate.url || (candidate.id && reg.id && reg.id !== candidate.id)) {
+  const candidate = records.find(
+    (record) => reg && reg.pid === record.pid && reg.url === record.url && (!record.id || !reg.id || reg.id === record.id),
+  );
+  if (!candidate) {
     return {
       kind: 'external',
       reason: 'The running OpenCode server registration does not match the process started by this Ignition profile.',
@@ -179,7 +184,7 @@ export async function startService(command: string[], signal: AbortSignal, optio
     const found = await discover().catch(() => undefined);
     if (found) {
       const reg = await readReg().catch(() => undefined);
-      if (reg && reg.url === found.url && (start.pid === undefined || reg.pid === start.pid)) {
+      if (reg && reg.url === found.url && reg.pid === start.pid) {
         setManaged(reg);
       }
       return found;
@@ -208,24 +213,38 @@ export async function restartManagedService(
 ): Promise<Endpoint> {
   if (restarting) throw new Error('A server restart is already in progress.');
   const run = (async () => {
-    const ownership = await inspectOwnership(options.endpoint, options);
-    if (ownership.kind !== 'managed') {
-      throw new Error(ownership.reason);
+    // Stopping signals whatever process has the registered number. A service that crashed leaves its
+    // registration behind and the number can be another program's by now, so the service itself has to
+    // answer first: `discover` believes only one that reports that same number.
+    const owned = async () => {
+      const ownership = await inspectOwnership(options.endpoint, options);
+      if (ownership.kind !== 'managed') throw new Error(ownership.reason);
+      return ownership.info;
+    };
+    await owned();
+    const live = await (options.discover ?? (() => Service.discover()))().catch(() => undefined);
+    // Read again, since the registration may have changed while the service was answering.
+    if (live?.url !== (await owned()).url) {
+      throw new Error(
+        'The registered OpenCode server did not answer, so its process could not be confirmed and nothing was stopped. End it yourself if it is still running, then choose Reconnect.',
+      );
     }
+    if (signal.aborted) throw new Error('The restart was cancelled. Nothing was stopped.');
     const stop = options.stop ?? (() => Service.stop({ file: fallback() }));
     const canStart = options.safeToStart ?? (() => safeToStart());
     await stop();
+    // From here on the restart no longer stops for a cancel, or OpenCode would stay stopped for everyone.
     const deadline = Date.now() + (options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS);
-    while (!signal.aborted && Date.now() < deadline) {
+    while (Date.now() < deadline) {
       if (await canStart().catch(() => false)) break;
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
     if (!(await canStart().catch(() => false))) {
-      throw new Error('Managed OpenCode server did not shut down in time.');
+      throw new Error('The OpenCode server was asked to stop but has not shut down yet.');
     }
     setManaged(undefined);
     pending = undefined;
-    return await startService(command, signal, options);
+    return await startService(command, new AbortController().signal, options);
   })();
   restarting = run;
   try {

@@ -20,7 +20,6 @@ export const PREFS = {
   chatWidth: ['adaptive', 'focused', 'full'],
   density: ['comfortable', 'compact'],
   codeWrapDefault: ['auto', 'off', 'on'],
-  followUpDelivery: ['steer', 'queue'],
   editorPlacement: ['beside', 'active'],
   /** A boolean setting, shown as a choice. */
   notifications: ['on', 'off'],

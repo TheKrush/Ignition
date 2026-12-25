@@ -1,6 +1,7 @@
 // The connection against a scripted service: no real process, port or registration is touched.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { TESTED_OPENCODE } from '../core/compatibility';
 import { Connection, type Client, type ConnectionDeps, type Endpoint } from '../host/connection';
 
 const endpoint = (name: string) => ({ url: `http://127.0.0.1/${name}` }) as unknown as Endpoint;
@@ -19,7 +20,7 @@ type Script = {
 
 function harness(scripts: Script[], options: ConstructorParameters<typeof Connection>[3] = {}) {
   /** What the registration file would lead `discover` to. */
-  const registered: { endpoint?: Endpoint; alive?: boolean } = {};
+  const registered: { endpoint?: Endpoint; alive?: boolean; restart?: () => Promise<Endpoint> } = {};
   const messages: string[] = [];
   const calls: string[] = [];
   const statuses: string[] = [];
@@ -31,6 +32,10 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
       calls.push('start');
       return endpoint(`e${calls.length}`);
     },
+    restart: async () => {
+      calls.push('restart');
+      return (await registered.restart!())!;
+    },
     make: (target) => {
       probed.push(target.url);
       const script = scripts[Math.min(made++, scripts.length - 1)];
@@ -38,7 +43,7 @@ function harness(scripts: Script[], options: ConstructorParameters<typeof Connec
         server: {
           info: async (request?: { signal?: AbortSignal }) => {
             calls.push('info');
-            return (script.info ?? (async () => ({ version: '2.6.4' })))(request?.signal);
+            return (script.info ?? (async () => ({ version: TESTED_OPENCODE })))(request?.signal);
           },
         },
         event: {
@@ -270,6 +275,7 @@ test('disposing while the service is being started connects nothing', async () =
         await gate;
         return endpoint('late');
       },
+      restart: async () => endpoint('unused'),
       make: () => {
         calls.push('make');
         return {} as Client;
@@ -283,6 +289,46 @@ test('disposing while the service is being started connects nothing', async () =
   release();
   await wait(30);
   assert.deepEqual(calls, []);
+});
+
+test('while a confirmed restart is under way, no other service is started, and the new one is used', async (t) => {
+  // The event stream drops as the old service stops, which would otherwise start one.
+  const { connection, calls, registered } = harness([
+    { info: async () => (registered.endpoint ? { version: TESTED_OPENCODE } : refused()), subscribe: staysOpen },
+  ], { idleMs: 10_000 });
+  registered.endpoint = endpoint('old');
+  t.after(() => connection.dispose());
+  let finish!: (next: Endpoint) => void;
+  registered.restart = () => new Promise((resolve) => (finish = resolve));
+  connection.start();
+  await until(() => calls.includes('ready'));
+  const restarted = connection.restartManaged();
+  // Asked for again meanwhile: refused, and the loop is still held.
+  registered.restart = async () => Promise.reject(new Error('already in progress'));
+  await assert.rejects(connection.restartManaged(), /already in progress/);
+  registered.endpoint = undefined;
+  connection.retry();
+  await wait(60);
+  assert.equal(count(calls, 'start'), 0);
+  registered.endpoint = endpoint('new');
+  finish(registered.endpoint);
+  await restarted;
+  await until(() => count(calls, 'ready') === 2);
+  assert.equal(connection.currentEndpoint()?.url, endpoint('new').url);
+  assert.equal(count(calls, 'start'), 0);
+});
+
+test('a restart that was refused leaves the connection as it is', async (t) => {
+  const { connection, calls, registered } = harness([{ subscribe: staysOpen }], { idleMs: 10_000 });
+  registered.endpoint = endpoint('old');
+  registered.restart = async () => Promise.reject(new Error('not ours'));
+  t.after(() => connection.dispose());
+  connection.start();
+  await until(() => calls.includes('ready'));
+  await assert.rejects(connection.restartManaged(), /not ours/);
+  await wait(60);
+  assert.equal(count(calls, 'ready'), 1, 'every open chat is read again after a reconnect, so there is none');
+  assert.equal(count(calls, 'start'), 0);
 });
 
 // A failed probe does not show that a service is gone: only the registered process does.

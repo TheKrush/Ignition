@@ -17,7 +17,7 @@
 
 ## Updating OpenCode
 
-`@opencode/client` is pinned to an exact version. When OpenCode moves on, update the pin, run `npm run compile`, then the unit and live tests.
+`@opencode/client` is pinned to an exact version, which can be older than the OpenCode it talks to. `TESTED_OPENCODE` in `src/core/compatibility.ts` names the newest OpenCode that Ignition has been tested with, and is what users are shown. When OpenCode moves on, update the pin if needed, run `npm run compile`, then the unit and live tests, and only then raise `TESTED_OPENCODE`.
 
 ## Releases
 
@@ -25,13 +25,12 @@ A commit on `master` or `release/*` with `[publish-package]` on its own line in 
 
 ## Future work
 
-Not in 0.1.0, roughly in the order a daily OpenCode user would miss them:
+Open work is tracked in [GitHub issues](https://github.com/TheKrush/Ignition/issues).
 
-1. Slash commands, including project and MCP commands. A typed `/name` is currently sent as plain text.
-2. Changed files and diffs for edits.
-3. Undo and revert of a turn.
-4. Context and cost line, with compact.
-5. Subagent activity view, chat search, fork.
-6. Export of a whole chat, "reject with feedback", steering a running turn.
-7. Provider sign-in and MCP server management (the OpenCode terminal app covers these).
-8. Dismissing the `@` file list should replace a selected word, and should stay in place if a failed send restores its text meanwhile.
+Not there yet, and not planned in detail:
+
+- Undo and revert of a turn, and fork.
+- The diff of a single tool call.
+- Export of a whole chat.
+- Provider sign-in and adding MCP servers (the OpenCode terminal app covers these).
+- Dismissing the `@` file list should replace a selected word, and should stay in place if a failed send restores its text meanwhile.

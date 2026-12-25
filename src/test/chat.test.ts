@@ -2,7 +2,7 @@ import { slashEntries } from '../core/slash';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tabActivityState } from '../host/hub';
-import { readyHub } from './fakes';
+import { readyHub, until } from './fakes';
 
 const QWEN = { providerID: 'lmstudio', id: 'qwen' };
 const MIMO = { providerID: 'opencode', id: 'mimo' };
@@ -145,14 +145,6 @@ test('a permission answered while disconnected reports it, so the card can be re
   hub.dispose();
 });
 
-test('a follow-up is queued when asked for', async () => {
-  const { chat, calls, hub } = await readyHub();
-  await chat.send('first');
-  await chat.handle({ type: 'send', text: 'second', delivery: 'queue' });
-  assert.equal(named(calls, 'session.prompt')[1].delivery, 'queue');
-  hub.dispose();
-});
-
 test('a pending message put back for editing returns its text and files', async () => {
   const { chat, client, posted, hub } = await readyHub();
   const entry = {
@@ -182,7 +174,6 @@ test('a note goes to OpenCode only with a refusal', async () => {
   const replies: unknown[] = [];
   Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 350));
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'reject', message: 'use git status' });
   assert.deepEqual(replies, [{ sessionID: 'ses_1', requestID: 'per_1', decision: 'reject', message: 'use git status' }]);
   hub.dispose();
@@ -215,7 +206,6 @@ test('allowing for the session replies once and answers the next matching reques
   const replies: any[] = [];
   Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 350));
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
   assert.deepEqual(replies.map((reply) => [reply.requestID, reply.decision]), [['per_1', 'once']]);
   requests.splice(0, 1, ask('per_2', 'echo two'), { ...ask('per_3', 'rm x'), save: ['rm *'] });
@@ -234,7 +224,6 @@ test('a session allowance whose reply fails leaves the card to answer', async ()
     },
   });
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 350));
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
   await hub.refreshRequests();
   assert.deepEqual(hub.permissions.map((entry) => entry.id), ['per_1']);
@@ -329,7 +318,6 @@ test('a request carrying a message cannot be allowed for the session', async () 
   const replies: unknown[] = [];
   Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 350));
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
   assert.deepEqual(replies, []);
   assert.deepEqual(hub.sessionRules(), []);
@@ -358,7 +346,6 @@ test('a session allowance never answers a request OpenCode will not let be remem
   const replies: any[] = [];
   Object.assign(client.permission, { reply: async (input: unknown) => void replies.push(input) });
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 350));
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
   // Matching commands, but one with no saveable pattern and one carrying a note for the user.
   requests.splice(0, 1, { ...request, id: 'per_2', save: undefined }, { ...request, id: 'per_3', message: 'look at this' });
@@ -394,35 +381,44 @@ test('copying during a running turn posts feedback without interrupting, and cli
   hub.dispose();
 });
 
-test('context usage updates during active steps and preserves last reliable measurement as stale on error', async () => {
-  let usageResponse: any = { window: { measured: 40_000, limit: 200_000, compactionTrigger: 160_000 } };
+test('the context reading follows a running turn, and the last good one is kept as stale when a read fails', async () => {
+  const window = (measured: number) => ({ window: { measured, limit: 200_000, compactionTrigger: 160_000 } });
+  let usage = async (): Promise<unknown> => window(40_000);
   const { chat, client, hub } = await readyHub();
-  client.experimental = { session: { contextUsage: async () => usageResponse } };
+  client.experimental = { session: { contextUsage: () => usage() } };
   await chat.open('ses_1');
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(chat.state().context?.measured, 40_000);
+  await until(() => chat.state().context?.measured === 40_000);
   assert.equal(chat.state().context?.stale, undefined);
 
   chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
-  usageResponse = { window: { measured: 52_000, limit: 200_000, compactionTrigger: 160_000 } };
-  chat.onEvent('session.step.succeeded', { sessionID: 'ses_1', cost: 0.05 });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(chat.state().context?.measured, 52_000);
+  usage = async () => window(52_000);
+  chat.onEvent('session.step.ended', { sessionID: 'ses_1', cost: 0 });
+  await until(() => chat.state().context?.measured === 52_000);
   assert.equal(chat.state().context?.stale, undefined);
-  assert.equal(chat.state().context?.cost, 0.05);
 
-  client.experimental = {
-    session: {
-      contextUsage: async () => {
-        throw new Error('timeout');
-      },
-    },
-  };
-  chat.onEvent('session.step.succeeded', { sessionID: 'ses_1', cost: 0.06 });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  usage = async () => Promise.reject(new Error('timeout'));
+  chat.onEvent('session.step.ended', { sessionID: 'ses_1', cost: 0 });
+  await until(() => chat.state().context?.stale === true);
   assert.equal(chat.state().context?.measured, 52_000);
-  assert.equal(chat.state().context?.stale, true);
-  assert.equal(chat.state().context?.cost, 0.06);
+  hub.dispose();
+});
+
+test('the cost shown is what the whole chat has cost, not its last step', async () => {
+  const { chat, client, hub } = await readyHub({ info: { cost: 0.5 } });
+  let measured = 1000;
+  client.experimental = { session: { contextUsage: async () => ({ window: { measured, limit: 200_000 } }) } };
+  await chat.open('ses_1');
+  await until(() => chat.state().context?.cost === 0.5);
+
+  chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
+  measured = 2000;
+  chat.onEvent('session.step.ended', { sessionID: 'ses_1', cost: 0.02 });
+  await until(() => chat.state().context?.measured === 2000);
+  assert.equal(chat.state().context?.cost, 0.5);
+  chat.onEvent('session.usage.updated', { sessionID: 'ses_1', cost: 0.52 });
+  await until(() => chat.state().context?.cost === 0.52);
+  await chat.refreshChanges();
+  assert.equal(chat.state().context?.cost, 0.52, 'reading the changes again does not lose it');
   hub.dispose();
 });
 
@@ -435,52 +431,138 @@ test('session lastActivityAt is read from session.time and cleared on new chat',
   hub.dispose();
 });
 
-test('stopping an active turn dispatches the next queued message once without duplicate sends', async () => {
-  const inbox = [
-    { id: 'msg_q1', type: 'user', delivery: 'queue', payload: { text: 'follow up 1' } },
-    { id: 'msg_q2', type: 'user', delivery: 'queue', payload: { text: 'follow up 2' } },
-  ];
-  const { chat, client, calls, hub } = await readyHub();
+/** A chat with messages waiting behind a running response, on a service that keeps them the way OpenCode does. */
+async function waitingBehind(...deliveries: ('queue' | 'steer')[]) {
+  const ready = await readyHub();
+  const { chat, client, calls } = ready;
+  const inbox = deliveries.map((delivery, index) => ({
+    id: `msg_${index + 1}`,
+    type: 'user',
+    delivery,
+    payload: { text: `follow up ${index + 1}`, files: [{ name: 'a.txt', mime: 'text/plain', data: 'aGk=' }] },
+  }));
+  const asked: [string, any][] = [];
+  const running = new Set<string>();
+  const fail: { update?: Error; interrupt?: Error } = {};
   Object.assign(client.session, {
+    active: async () => Object.fromEntries([...running].map((id) => [id, {}])),
+    interrupt: async (input: any) => {
+      asked.push(['interrupt', input]);
+      if (fail.interrupt) throw fail.interrupt;
+      return { interrupted: true };
+    },
     inbox: {
-      list: async () => [...inbox],
-      cancel: async ({ inboxID }: { inboxID: string }) => {
-        const idx = inbox.findIndex((entry) => entry.id === inboxID);
-        if (idx < 0) throw new Error('already gone');
-        inbox.splice(idx, 1);
+      list: async () => inbox.map((entry) => ({ ...entry })),
+      cancel: async (input: any) => void asked.push(['cancel', input]),
+      update: async (input: any) => {
+        asked.push(['update', input]);
+        if (fail.update) throw fail.update;
       },
     },
   });
   await chat.open('ses_1');
+  running.add('ses_1');
   chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
-  assert.equal(chat.state().queued.length, 2);
+  /** The run ends the way it does after an interrupt from anywhere, and everything that follows from it is done. */
+  const interrupted = async () => {
+    running.delete('ses_1');
+    chat.onEvent('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  const updates = () => asked.filter(([method]) => method === 'update').map(([, input]) => input);
+  const errors = () => ready.posted.flatMap((message) => (message.type === 'error' ? [message.text] : []));
+  const prompts = () => named(calls, 'session.prompt').length;
+  return { ...ready, inbox, asked, fail, interrupted, updates, errors, prompts };
+}
 
+test('after Stop the queue carries on from its first message, which stays as it was in OpenCode', async () => {
+  const { chat, hub, asked, interrupted, updates, prompts } = await waitingBehind('queue', 'queue');
   await chat.stop();
-  chat.onEvent('session.execution.interrupted', { sessionID: 'ses_1' });
-  // Duplicate interrupted event must not dispatch a second time.
-  chat.onEvent('session.execution.interrupted', { sessionID: 'ses_1' });
-  await new Promise((resolve) => setTimeout(resolve, 30));
-
-  const prompts = calls.filter((c) => c.method === 'session.prompt').map((c) => c.input.text);
-  assert.deepEqual(prompts, ['follow up 1']);
-  assert.deepEqual(inbox.map((entry) => entry.id), ['msg_q2']);
+  assert.deepEqual(updates(), [], 'not before the response has ended');
+  await interrupted();
+  await interrupted();
+  assert.deepEqual(updates(), [{ sessionID: 'ses_1', inboxID: 'msg_1', delivery: 'steer' }], 'once, and only the first');
+  // Taking a message out and sending it again would lose its files, its id, or the message itself.
+  assert.ok(!asked.some(([method]) => method === 'cancel'));
+  assert.equal(prompts(), 0);
   hub.dispose();
 });
 
-test('a failed stop does not mark the session idle or dispatch queued messages', async () => {
-  const inbox = [{ id: 'msg_q1', type: 'user', delivery: 'queue', payload: { text: 'queued' } }];
-  const { chat, client, calls, hub } = await readyHub();
-  Object.assign(client.session, {
-    interrupt: async () => {
-      throw new Error('network error');
-    },
-    inbox: { list: async () => [...inbox] },
-  });
-  await chat.open('ses_1');
+test('after Stop a waiting steer is left for OpenCode to go on to', async () => {
+  const { chat, hub, asked, interrupted, updates } = await waitingBehind('queue', 'steer');
+  await chat.stop();
+  assert.deepEqual(asked[0], ['interrupt', { sessionID: 'ses_1', resume: true }]);
+  await interrupted();
+  assert.deepEqual(updates(), []);
+  hub.dispose();
+});
+
+test('a response stopped in another client leaves the queue waiting here', async () => {
+  const { hub, interrupted, updates } = await waitingBehind('queue');
+  await interrupted();
+  assert.deepEqual(updates(), []);
+  hub.dispose();
+});
+
+test('a Stop that found nothing running does not start the queue', async () => {
+  const { chat, client, hub, asked, interrupted, updates } = await waitingBehind('queue');
+  Object.assign(client.session, { interrupt: async (input: any) => (asked.push(['interrupt', input]), { interrupted: false }) });
+  await chat.stop();
+  await interrupted();
+  assert.equal(asked[0][0], 'interrupt');
+  assert.deepEqual(updates(), []);
+  hub.dispose();
+});
+
+test('a Stop is forgotten once the chat was read again after a lost connection', async () => {
+  const { chat, hub, interrupted, updates } = await waitingBehind('queue');
+  await chat.stop();
+  await chat.reload();
+  await interrupted();
+  assert.deepEqual(updates(), [], 'a later interruption is not the one that was asked for');
+  hub.dispose();
+});
+
+test('Stop does not carry on while a revert is staged, since that would make it final', async () => {
+  const { chat, client, hub, asked, interrupted, updates } = await waitingBehind('queue');
+  const { get } = client.session;
+  Object.assign(client.session, { get: async (input: unknown) => ({ ...(await get(input)), revert: { messageID: 'msg_0', files: [] } }) });
+  await chat.stop();
+  await interrupted();
+  assert.equal(chat.state().blocked?.kind, 'revert');
+  assert.deepEqual(updates(), []);
+  // Known before the Stop, it also keeps OpenCode from going on by itself.
   chat.onEvent('session.execution.started', { sessionID: 'ses_1' });
   await chat.stop();
+  assert.deepEqual(asked.filter(([method]) => method === 'interrupt').at(-1), ['interrupt', { sessionID: 'ses_1' }]);
+  hub.dispose();
+});
+
+test('a queue another window has already started is nothing to report, and any other failure is', async () => {
+  for (const [error, reported] of [
+    [Object.assign(new Error('conflict'), { _tag: 'ConflictError' }), 0],
+    [new Error('refused'), 1],
+  ] as const) {
+    const { chat, hub, fail, interrupted, updates, errors, prompts } = await waitingBehind('queue');
+    fail.update = error;
+    await chat.stop();
+    await interrupted();
+    assert.equal(updates().length, 1);
+    assert.equal(errors().length, reported, error.message);
+    assert.equal(prompts(), 0);
+    assert.equal(chat.state().queued.length, 1, 'the message is still there');
+    hub.dispose();
+  }
+});
+
+test('a failed stop does not mark the session idle or start queued messages', async () => {
+  const { chat, hub, fail, updates, prompts } = await waitingBehind('queue');
+  fail.interrupt = new Error('refused');
+  await chat.stop();
+  await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(chat.state().busy, true);
-  assert.equal(calls.filter((c) => c.method === 'session.prompt').length, 0);
+  assert.deepEqual(updates(), []);
+  assert.equal(prompts(), 0);
   hub.dispose();
 });
 
@@ -508,13 +590,12 @@ test('inline rename updates title during active execution and rejects empty titl
   hub.dispose();
 });
 
-test('selection exposes modelName without variant suffix for separate chips', async () => {
-  const { chat, hub } = await readyHub();
-  await chat.open('ses_1');
-  await chat.handle({ type: 'pickVariant' }).catch(() => undefined);
-  // Default catalog has mimo with variant 'high' or qwen without variants.
-  const sel = chat.state().selection;
-  assert.equal(sel.modelName, 'Qwen');
+test('the model name is given without its reasoning variant, which has a control of its own', async () => {
+  const { chat, hub } = await readyHub({}, ['opencode/mimo', 'high']);
+  await chat.pickModel();
+  await chat.pickVariant();
+  const { modelName, variant } = chat.state().selection;
+  assert.deepEqual({ modelName, variant }, { modelName: 'MiMo', variant: 'high' });
   hub.dispose();
 });
 
@@ -547,6 +628,29 @@ test('refresh after loadAllSessions only re-fetches page 1 and deduplicates olde
   assert.equal(second.rows.length, 105);
   // Only page 1 (cursor: undefined) is re-fetched on refresh.
   assert.deepEqual(pageCalls, [undefined]);
+  hub.dispose();
+});
+
+test('a chat that a newer one pushes off the first page stays in the list, until it is deleted', async () => {
+  const { hub, client } = await readyHub();
+  const row = (id: string, updated: number) => ({ id, title: id, location: { directory: '/work' }, time: { created: updated, updated } });
+  let all = Array.from({ length: 105 }, (_, index) => row(`ses_${index}`, 1000 - index));
+  Object.assign(client.session, {
+    list: async ({ cursor }: { cursor?: string }) =>
+      cursor ? { data: all.slice(100), cursor: {} } : { data: all.slice(0, 100), cursor: { next: 'c2' } },
+  });
+  hub.loadAllSessions();
+  assert.equal((await hub.sessions()).rows.length, 105);
+
+  all = [row('ses_new', 2000), ...all];
+  const listed = async () => (await hub.sessions()).rows.map((entry) => entry.id);
+  const after = await listed();
+  assert.equal(new Set(after).size, 106);
+  assert.ok(after.includes('ses_99'), 'the one that fell off the first page');
+
+  all = all.filter((entry) => entry.id !== 'ses_99');
+  hub.onEvent({ type: 'session.deleted', data: { sessionID: 'ses_99' } });
+  assert.ok(!(await listed()).includes('ses_99'));
   hub.dispose();
 });
 

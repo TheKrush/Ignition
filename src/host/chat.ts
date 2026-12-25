@@ -35,7 +35,7 @@ import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
 import { errorText, KEY, type Hub } from './hub';
-import { readInsights, summarizeChanges, type DiffRange, type Insights } from './insights';
+import { changesSnapshot, readInsights, summarizeChanges, type DiffRange, type Insights } from './insights';
 import type { ChangesSnapshot } from '../core/changes-protocol';
 import type { Attachment, PickItem } from './ui';
 import { plain } from './ui';
@@ -55,6 +55,8 @@ const PAGE = 100;
 const COPY_PAGES = 20;
 /** OpenCode answers a prompt once the message is queued; a first one may wait for the folder to load. */
 const FLUSH_MS = 50;
+/** Events that change the context reading or the diff arrive in bursts, and each reading asks OpenCode several things. */
+const INSIGHTS_WAIT_MS = 500;
 
 export type Post = (message: HostMessage) => void;
 
@@ -76,6 +78,9 @@ interface Submission {
   abandoned?: boolean;
 }
 
+/** Tools that edit files, and those with which a command could. */
+const CHANGES_FILES = /^(edit|write|apply_patch|patch|delete|shell|bash|execute|subagent)$/i;
+
 /** Marks an agent row in the model picker. A model key starts with a provider id, which holds no NUL. */
 const AGENT_PICK = '\u0000agent:';
 
@@ -84,6 +89,15 @@ interface SessionState {
   title?: string;
   agent?: string;
   model?: ModelRef;
+  /** What the whole chat has cost, as OpenCode totals it. */
+  cost?: number;
+}
+
+/** When OpenCode last recorded something happening in a chat. */
+function activityAt(info: unknown): number | undefined {
+  const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
+  const at = [time?.idle, time?.updated].find((value) => typeof value === 'number') ?? Date.parse(String(time?.idle ?? time?.updated ?? ''));
+  return Number.isFinite(at) ? (at as number) : undefined;
 }
 
 export class Chat {
@@ -146,19 +160,21 @@ export class Chat {
   /** Called when the user selects another chat from the header picker. */
   onOpenChat?: (sessionID: string) => Promise<void>;
   /** Called when the user requests the dedicated session changes editor. */
-  onShowChanges?: (snapshot: ChangesSnapshot) => void;
+  onShowChanges?: (snapshot: ChangesSnapshot, range: DiffRange) => void;
   /** Called when the active session's change summary or title updates. */
-  onChangesUpdated?: (snapshot: ChangesSnapshot) => void;
+  onChangesUpdated?: (snapshot: ChangesSnapshot, range: DiffRange) => void;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
   private subagentCount?: { sessionID: string; count: number };
   private insightReads = 0;
+  private insightTimer?: ReturnType<typeof setTimeout>;
+  /** Readings still on their way, so a slow one is not joined by more of the same. */
+  private insightsReading = 0;
   private lastActivityAt?: number;
   private retry?: ViewState['retry'];
   private continuingAfterRestart = false;
-  /** Armed by stop() so a queued inbox item is dispatched once interruption is confirmed. */
-  private dispatchAfterStopSessionID?: string;
-  private dispatchingAfterStop = false;
+  /** Set by `stop()`, so that only this tab's own stop, once confirmed, lets the queue carry on. */
+  private continueQueueOf?: string;
 
   constructor(
     private readonly hub: Hub,
@@ -189,15 +205,15 @@ export class Chat {
     const items = this.transcript.list();
     let first: string | undefined;
     let last: string | undefined;
-    let hasFileToolEdits = false;
+    let ranFileTools = false;
     for (const item of items) {
       if (item.kind === 'user') {
         if (!first) first = item.id;
         last = item.id;
       } else if (item.kind === 'assistant') {
         for (const part of item.parts) {
-          if (part.type === 'tool' && part.status === 'completed' && /^(edit|write|apply_patch|patch|delete)$/i.test(part.name)) {
-            hasFileToolEdits = true;
+          if (part.type === 'tool' && part.status === 'completed' && CHANGES_FILES.test(part.name)) {
+            ranFileTools = true;
           }
         }
       }
@@ -207,33 +223,19 @@ export class Chat {
       ...(last ? { to: last } : {}),
       ...(this.earlier ? { partial: true } : {}),
       ...(this.hub.directory ? { directory: this.hub.directory } : {}),
-      ...(hasFileToolEdits ? { hasFileToolEdits: true } : {}),
+      ...(ranFileTools ? { ranFileTools: true } : {}),
     };
   }
 
   changesSnapshot(loading = false): ChangesSnapshot {
     const sessionID = this.session?.id ?? this.pendingID ?? '';
     const insights = sessionID && this.insights?.sessionID === sessionID ? this.insights : undefined;
-    const files = insights?.files ?? [];
-    const scope = insights?.diffScope ?? 'turn';
-    const summary = summarizeChanges(files, scope);
-    return {
-      sessionID,
-      title: this.session?.title,
-      loading,
-      files,
-      added: summary.added,
-      removed: summary.removed,
-      scope,
-      ...(insights?.filesUnavailable || insights?.attributionNote ? { unavailable: true } : {}),
-      ...(insights?.attributionNote ? { attributionNote: insights.attributionNote } : {}),
-      ...(insights?.filesError ? { error: insights.filesError } : {}),
-    };
+    return changesSnapshot({ id: sessionID, title: this.session?.title }, insights, loading);
   }
 
   async refreshChanges(): Promise<void> {
     if (!this.hub.client || !this.session) return;
-    await this.refreshInsights(this.hub.client, this.session.id, (this.session as { cost?: unknown }).cost);
+    await this.refreshInsights(this.hub.client, this.session.id);
   }
 
   // --- state ------------------------------------------------------------------------
@@ -521,7 +523,6 @@ export class Chat {
     this.clearTransient();
     this.insights = undefined;
     this.lastActivityAt = undefined;
-    this.dispatchAfterStopSessionID = undefined;
     this.failedID = undefined;
     this.problem = undefined;
     this.busy = false;
@@ -542,6 +543,7 @@ export class Chat {
     this.changedElsewhere = undefined;
     this.revert = undefined;
     this.runUnknown = false;
+    this.continueQueueOf = undefined;
   }
 
   /** Puts the cursor in the message box. */
@@ -573,8 +575,10 @@ export class Chat {
     this.postState();
   }
 
-  /** Refetches after a (re)connect or a finished turn. */
+  /** Refetches after a (re)connect. */
   reload(active?: Record<string, unknown>): Promise<void> {
+    // The end of a stopped turn may have been missed, and a later one must not be taken for it.
+    this.continueQueueOf = undefined;
     const id = this.sessionID;
     return id ? this.open(id, active) : Promise.resolve();
   }
@@ -588,6 +592,7 @@ export class Chat {
     }
     const generation = ++this.generation;
     const reloading = this.session?.id === id;
+    if (!reloading) this.continueQueueOf = undefined;
     // An end that was missed must not leave the indicator up; a compaction still running reports again.
     this.compacting = false;
     // Sending waits only for a different chat to load, never for a reload of this one.
@@ -625,13 +630,11 @@ export class Chat {
       const [info, page, inbox, active] = snapshot;
       // The chat being left may have reported a compaction while this one loaded.
       if (!reloading) this.compacting = false;
-      this.session = { id, title: info.title, agent: info.agent, model: info.model };
+      this.session = { id, title: info.title, agent: info.agent, model: info.model, cost: info.cost };
       this.pendingID = undefined;
       this.failedID = undefined;
       this.problem = undefined;
-      const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
-      const activity = typeof time?.idle === 'number' ? time.idle : typeof time?.updated === 'number' ? time.updated : Date.parse(String(time?.idle ?? time?.updated ?? ''));
-      this.lastActivityAt = Number.isFinite(activity) ? activity : undefined;
+      this.lastActivityAt = activityAt(info);
       this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
       this.busy = active ? id in active : this.hub.active.has(id);
@@ -659,7 +662,7 @@ export class Chat {
       this.onTitle(info.title);
       this.postTranscript();
       this.postState();
-      void this.refreshInsights(client, id, (info as { cost?: unknown }).cost);
+      void this.refreshInsights(client, id);
     } catch (error) {
       if (generation !== this.generation) return;
       this.pendingID = undefined;
@@ -671,9 +674,19 @@ export class Chat {
     }
   }
 
-  private async refreshInsights(client: NonNullable<Hub['client']>, sessionID: string, cost: unknown): Promise<void> {
+  /** Reads again shortly, once for however many events ask meanwhile. */
+  private refreshInsightsSoon(): void {
+    this.insightTimer ??= setTimeout(() => {
+      this.insightTimer = undefined;
+      if (this.insightsReading) return this.refreshInsightsSoon();
+      if (this.hub.client && this.session) void this.refreshInsights(this.hub.client, this.session.id);
+    }, INSIGHTS_WAIT_MS);
+  }
+
+  private async refreshInsights(client: NonNullable<Hub['client']>, sessionID: string): Promise<void> {
     const read = ++this.insightReads;
-    const insights = await readInsights(client, sessionID, cost, this.diffRange());
+    this.insightsReading++;
+    const insights = await readInsights(client, sessionID, this.session?.cost, this.diffRange()).finally(() => this.insightsReading--);
     // A later read has the newer answer.
     if (read !== this.insightReads || this.session?.id !== sessionID) return;
     const prev = this.insights?.sessionID === sessionID ? this.insights : undefined;
@@ -686,7 +699,7 @@ export class Chat {
         sessionID,
         context: {
           ...prev.context,
-          ...(typeof cost === 'number' && cost > 0 ? { cost } : {}),
+          ...(this.session.cost ? { cost: this.session.cost } : {}),
           stale: true,
         },
       };
@@ -700,7 +713,7 @@ export class Chat {
       this.insights = { ...insights, sessionID };
     }
     this.postState();
-    this.onChangesUpdated?.(this.changesSnapshot());
+    this.onChangesUpdated?.(this.changesSnapshot(), this.diffRange());
     void this.refreshSubagentCount(sessionID);
   }
 
@@ -719,7 +732,7 @@ export class Chat {
 
   private async showChanges(): Promise<void> {
     if (this.onShowChanges && this.sessionID) {
-      this.onShowChanges(this.changesSnapshot());
+      this.onShowChanges(this.changesSnapshot(), this.diffRange());
       return;
     }
     const files = this.insights && this.insights.sessionID === this.session?.id ? this.insights.files : [];
@@ -750,7 +763,7 @@ export class Chat {
     this.transcript.prepend([...page.data].reverse());
     this.postTranscript();
     this.postState();
-    void this.refreshInsights(this.hub.client, this.session.id, (this.session as { cost?: unknown }).cost);
+    void this.refreshInsights(this.hub.client, this.session.id);
   }
 
   // --- selection pickers ------------------------------------------------------------
@@ -1071,10 +1084,7 @@ export class Chat {
           return;
         }
         if (info.revert) {
-          const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
-      const activity = typeof time?.idle === 'number' ? time.idle : typeof time?.updated === 'number' ? time.updated : Date.parse(String(time?.idle ?? time?.updated ?? ''));
-      this.lastActivityAt = Number.isFinite(activity) ? activity : undefined;
-      this.revert = info.revert;
+          this.revert = info.revert;
           restore();
           this.error(`${this.blocked()!.message} Your message was not sent.`);
           return;
@@ -1264,71 +1274,49 @@ export class Chat {
   async stop(): Promise<void> {
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
-    this.dispatchAfterStopSessionID = id;
+    this.continueQueueOf = id;
     try {
-      const result = await this.hub.client.session.interrupt({ sessionID: id }, within());
+      // With `resume`, OpenCode goes on to a steer that was already waiting. It leaves queued messages.
+      const result = await this.hub.client.session.interrupt({ sessionID: id, ...(this.queued.size && !this.revert ? { resume: true } : {}) }, within());
       if (result?.interrupted === false) {
         // Nothing was running where the request landed: show what OpenCode says now.
+        // Whatever ended it was not this Stop, so the queue is not carried on for it either.
+        if (this.continueQueueOf === id) this.continueQueueOf = undefined;
         this.hub.ui.notify('OpenCode reports nothing was running for this chat.');
-        if (this.sessionID === id) {
-          await this.open(id);
-          await this.dispatchNextQueuedAfterStop(id);
-        }
+        if (this.sessionID === id) await this.open(id);
       }
     } catch (error) {
-      if (this.dispatchAfterStopSessionID === id) this.dispatchAfterStopSessionID = undefined;
+      if (!mayHaveArrived(error) && this.continueQueueOf === id) this.continueQueueOf = undefined;
       this.fail(mayHaveArrived(error) ? 'Could not confirm that the response stopped' : 'Could not stop the response', error);
     }
   }
 
   /**
-   * After a stop initiated by this tab, OpenCode leaves queued inbox items un-dispatched.
-   * Re-check active state and inbox, cancel the next queued item from inbox, and submit it once.
+   * After this tab's own stop, lets the queue carry on. OpenCode keeps queued messages waiting after an
+   * interrupt, and turning the first one into a steer starts it as it is: same id, files and skills. The
+   * rest then follow by themselves. Nothing is taken out of the inbox, so a failure here loses nothing.
    */
-  private async dispatchNextQueuedAfterStop(sessionID: string): Promise<void> {
-    if (this.dispatchingAfterStop || this.dispatchAfterStopSessionID !== sessionID) return;
+  private async continueQueue(sessionID: string): Promise<void> {
+    if (this.continueQueueOf !== sessionID) return;
+    this.continueQueueOf = undefined;
     const client = this.hub.client;
-    if (!client || this.session?.id !== sessionID || this.busy || this.sending) return;
-    this.dispatchAfterStopSessionID = undefined;
-    this.dispatchingAfterStop = true;
-    const epoch = this.epoch;
+    const session = this.session;
+    // A staged revert would be made final by whatever runs next, so that is left to the user.
+    if (!client || session?.id !== sessionID || this.busy || this.sending || this.revert) return;
     try {
-      const [active, inbox] = await Promise.all([
-        client.session.active(within(READ_TIMEOUT_MS)),
-        client.session.inbox.list({ sessionID }, within(READ_TIMEOUT_MS)) as Promise<any[]>,
-      ]);
-      if (this.epoch !== epoch || this.session?.id !== sessionID) return;
-      if (active && sessionID in active) return;
-      const items = [...(inbox ?? [])].filter((entry) => entry?.type === 'user');
-      if (!items.length) return;
-      // Match Pending's ordering: steer items first, then queued items in FIFO order.
-      items.sort((a, b) => Number(a.delivery !== 'steer') - Number(b.delivery !== 'steer'));
-      const next = items[0];
-      try {
-        await client.session.inbox.cancel({ sessionID, inboxID: next.id }, within());
-      } catch {
-        // Another client or OpenCode already consumed or cancelled this item.
-        return;
-      }
-      if (this.epoch !== epoch || this.session?.id !== sessionID) return;
-      this.queued.delete(next.id);
-      this.postState();
-      const payload = next.payload ?? {};
-      const parts = Array.isArray(payload.parts) ? { parts: payload.parts } : {};
-      await client.session.prompt(
-        {
-          id: newMessageID(),
-          sessionID,
-          text: String(payload.text ?? ''),
-          ...parts,
-          ...(payload.metadata ? { metadata: payload.metadata } : {}),
-        },
-        within(),
-      );
+      // The inbox first: a message that has left it by now shows up as a running chat.
+      const inbox = await client.session.inbox.list({ sessionID }, within(READ_TIMEOUT_MS));
+      const active = await client.session.active(within(READ_TIMEOUT_MS));
+      const { revert } = await client.session.get({ sessionID }, within(READ_TIMEOUT_MS));
+      if (revert || this.session?.id !== sessionID || this.busy || this.sending || this.revert || sessionID in active) return;
+      const next = inbox.find((entry) => entry.type === 'user');
+      // A steer still here is one OpenCode is already going on to.
+      if (!next || inbox.some((entry) => entry.type === 'user' && entry.delivery === 'steer')) return;
+      await client.session.inbox.update({ sessionID, inboxID: next.id, delivery: 'steer' }, within());
     } catch (error) {
-      this.fail('Could not send the next queued message after stopping', error);
-    } finally {
-      this.dispatchingAfterStop = false;
+      // Another window has started it, or the user has just cancelled it.
+      if ((error as { _tag?: string })?._tag === 'ConflictError') return;
+      this.fail('Could not continue with the queued messages. They are still waiting', error);
     }
   }
 
@@ -1581,15 +1569,8 @@ export class Chat {
         this.lastActivityAt = Date.now();
         this.flush();
         // Reconcile with what OpenCode stored, in case any streamed event was missed.
-        void this.open(session.id).then(() => {
-          if (type === 'session.execution.interrupted') {
-            return this.dispatchNextQueuedAfterStop(session.id);
-          }
-          if (this.dispatchAfterStopSessionID === session.id) {
-            this.dispatchAfterStopSessionID = undefined;
-          }
-          return undefined;
-        });
+        if (type !== 'session.execution.interrupted') this.continueQueueOf = undefined;
+        void this.open(session.id).then(() => this.continueQueue(session.id));
         break;
       case 'session.compaction.started':
         this.compacting = true;
@@ -1607,41 +1588,33 @@ export class Chat {
       case 'session.step.ended': {
         const changed = this.transcript.apply(type, data);
         if (changed) this.postItem(changed);
-        if (this.hub.client) {
-          void this.refreshInsights(this.hub.client, session.id, data.cost ?? this.insights?.context?.cost);
-        }
+        // Its `cost` is the step's alone.
+        this.refreshInsightsSoon();
         return;
       }
-      case 'session.step.succeeded':
-      case 'session.usage.recorded':
-      case 'session.usage.updated': {
-        if (this.hub.client) {
-          void this.refreshInsights(this.hub.client, session.id, data.cost ?? this.insights?.context?.cost);
-        }
+      case 'session.usage.updated':
+        // The chat's running total, unlike the cost any other event carries.
+        if (typeof data.cost === 'number') session.cost = data.cost;
+        this.refreshInsightsSoon();
         return;
-      }
       case 'session.tool.success': {
         const changed = this.transcript.apply(type, data);
         if (changed) this.postItem(changed);
-        if (
-          this.hub.client &&
-          typeof data.name === 'string' &&
-          /^(edit|write|apply_patch|patch|bash|delete)$/i.test(data.name)
-        ) {
-          void this.refreshInsights(this.hub.client, session.id, this.insights?.context?.cost);
-        }
+        // The event does not name the tool; the call it completes does.
+        const tool = changed?.kind === 'assistant' ? changed.parts.find((part) => part.key === `tool:${data.id}`) : undefined;
+        if (tool?.type === 'tool' && CHANGES_FILES.test(tool.name)) this.refreshInsightsSoon();
         return;
       }
       case 'session.compaction.ended':
         this.compacting = false;
         // Compacting outside a turn ends no run, so the reading is refreshed here.
         if (!this.busy) void this.open(session.id);
-        else if (this.hub.client) void this.refreshInsights(this.hub.client, session.id, this.insights?.context?.cost);
+        else this.refreshInsightsSoon();
         break;
       case 'session.renamed':
         session.title = data.title;
         this.onTitle(data.title);
-        this.onChangesUpdated?.(this.changesSnapshot());
+        this.onChangesUpdated?.(this.changesSnapshot(), this.diffRange());
         break;
       case 'session.deleted':
         this.reset();
@@ -2178,5 +2151,6 @@ export class Chat {
 
   dispose(): void {
     clearTimeout(this.flushTimer);
+    clearTimeout(this.insightTimer);
   }
 }

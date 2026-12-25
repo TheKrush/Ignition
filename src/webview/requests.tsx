@@ -49,14 +49,14 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Allow once
         </button>
         {!!request.save?.length && !request.message && (
-          <button disabled={sent} title={`Covers ${request.save.join(', ')} for this chat only`} onClick={() => reply('session')}>
+          <button disabled={sent} title={`Covers ${request.save.join(', ')} for this chat and its subagents`} onClick={() => reply('session')}>
             Allow for this session
           </button>
         )}
         {!!request.save?.length && (
           <button
             disabled={sent}
-            title={`Persists in OpenCode project config: ${request.save.join(', ')}`}
+            title={`Saved by OpenCode for this project: ${request.save.join(', ')}`}
             onClick={() => reply('always')}
           >
             Always allow in this project
@@ -69,7 +69,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       {!!request.save?.length && (
         <div class="muted card-meta">
           {!request.message
-            ? `"Allow for this session" covers ${request.save.join(', ')} for this chat; "Always allow" saves for the whole project.`
+            ? `"Allow for this session" covers ${request.save.join(', ')} for this chat and its subagents: Ignition answers for you. "Always allow" saves it for the whole project. Remove either with "Ignition: Manage Saved Permissions".`
             : `"Always allow in this project" saves: ${request.save.join(', ')}`}
         </div>
       )}

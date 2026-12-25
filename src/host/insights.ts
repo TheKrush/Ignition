@@ -1,6 +1,7 @@
 // How full the context is and what the session or turn changed. Read after a chat loads; either part may be missing.
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import type { ChangesSnapshot } from '../core/changes-protocol';
 import { safeErrorText } from '../core/errors';
 import type { DiffScope, SessionChangesSummary } from '../core/protocol';
 import type { Client } from './connection';
@@ -21,10 +22,10 @@ export interface DiffRange {
   to?: string;
   /** True when earlier messages exist on the server that are not loaded yet. */
   partial?: boolean;
-  /** Session workspace directory, used to detect non-Git parent folders when diffs return empty. */
+  /** The chat's folder, to tell a folder without Git, where OpenCode records no changes, from one without changes. */
   directory?: string;
-  /** True when the loaded transcript contains completed file-modifying tool calls. */
-  hasFileToolEdits?: boolean;
+  /** True when a tool that can change files ran in the loaded messages. */
+  ranFileTools?: boolean;
 }
 
 export interface CacheTokens {
@@ -59,6 +60,17 @@ export interface Insights {
   filesError?: string;
 }
 
+/** Whether a folder is in a Git repository. A worktree has a `.git` file in place of the folder. */
+export function inGitRepository(directory: string, exists: (path: string) => boolean = existsSync): boolean {
+  for (let at = directory; ; at = dirname(at)) {
+    if (exists(join(at, '.git'))) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
+const NO_GIT_NOTE =
+  'OpenCode records the changes of a chat only in a Git repository, and this folder is not in one. What tools changed here, if anything, is therefore not known. If the folder holds repositories, open the one being worked on as its own workspace to see its changes.';
+
 export function summarizeChanges(files: readonly ChangedFile[], scope: DiffScope): SessionChangesSummary {
   let added = 0;
   let removed = 0;
@@ -67,6 +79,25 @@ export function summarizeChanges(files: readonly ChangedFile[], scope: DiffScope
     removed += file.deletions;
   }
   return { files: files.length, added, removed, scope };
+}
+
+/** What the Session Changes view shows. A reading that says nothing about the changes is never shown as no changes. */
+export function changesSnapshot(session: { id: string; title?: string }, insights: Insights | undefined, loading = false): ChangesSnapshot {
+  const files = insights?.files ?? [];
+  const scope = insights?.diffScope ?? 'turn';
+  const { added, removed } = summarizeChanges(files, scope);
+  return {
+    sessionID: session.id,
+    title: session.title,
+    loading,
+    files,
+    added,
+    removed,
+    scope,
+    ...(insights?.filesUnavailable || insights?.attributionNote ? { unavailable: true } : {}),
+    ...(insights?.attributionNote ? { attributionNote: insights.attributionNote } : {}),
+    ...(insights?.filesError ? { error: insights.filesError } : {}),
+  };
 }
 
 function mapDiffEntries(diff: unknown): ChangedFile[] {
@@ -129,7 +160,8 @@ export async function readInsights(
     return { unavailable: true };
   };
   const files = async (): Promise<{ files: ChangedFile[]; scope?: DiffScope; unavailable?: boolean; error?: string }> => {
-    if (range && !range.from) {
+    // A long turn can fill the loaded page without the message that started it. That is not an empty chat.
+    if (range && !range.from && !range.partial) {
       return { files: [], scope: 'session' };
     }
     const api = (client as any).session;
@@ -171,18 +203,8 @@ export async function readInsights(
     context().catch(() => ({ context: undefined, unavailable: true })),
     files(),
   ]);
-  const attributionNoteFor = (files: readonly ChangedFile[]): string | undefined => {
-    if (files.length > 0 || !range?.hasFileToolEdits || !range.directory) return undefined;
-    try {
-      if (!existsSync(join(range.directory, '.git'))) {
-        return 'OpenCode session.diff requires the session workspace to be a Git repository itself. Because this workspace is a parent folder containing nested repositories, OpenCode returned no session-level diffs even though file-modifying tools ran. Open the specific repository folder directly to enable session diffs.';
-      }
-    } catch {
-      return undefined;
-    }
-    return undefined;
-  };
-  const note = attributionNoteFor(changed.files);
+  const unrecorded = !changed.files.length && !changed.unavailable && (range?.ranFileTools || range?.partial) && range.directory;
+  const note = unrecorded && !inGitRepository(unrecorded) ? NO_GIT_NOTE : undefined;
   return {
     ...(usage.context ? { context: usage.context } : {}),
     ...(usage.unavailable ? { contextUnavailable: true } : {}),

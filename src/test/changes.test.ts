@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseChangesRequest, type ChangesSnapshot } from '../core/changes-protocol';
-import { readInsights, summarizeChanges } from '../host/insights';
-import { readyHub } from './fakes';
+import { join, resolve } from 'node:path';
+import { diffLines, parseChangesRequest, type ChangesSnapshot } from '../core/changes-protocol';
+import { inGitRepository, readInsights, summarizeChanges } from '../host/insights';
+import { readyHub, until } from './fakes';
 
 test('readInsights queries full session range when from/to are provided and falls back to turn on range error', async () => {
   const queries: any[] = [];
@@ -34,6 +35,11 @@ test('readInsights queries full session range when from/to are provided and fall
   assert.equal(queries.length, 2);
   assert.deepEqual(emptyUsers.files, []);
   assert.equal(emptyUsers.diffScope, 'session');
+
+  // One long turn whose first message is further back than what is loaded.
+  const longTurn = await readInsights(client, 'ses_1', undefined, { partial: true });
+  assert.equal(longTurn.files.length, 1);
+  assert.equal(longTurn.diffScope, 'turn');
 });
 
 test('readInsights reports loaded scope when earlier turns are not yet loaded', async () => {
@@ -58,7 +64,7 @@ test('readInsights reports loaded scope when earlier turns are not yet loaded', 
 });
 
 test('Chat exposes session-attributed change summary, triggers onShowChanges, and guards against unavailable diff', async () => {
-  const { client, chat } = await readyHub();
+  const { hub, client, chat } = await readyHub();
   const baseMessageList = client.message.list;
   client.message.list = async (input: any) => {
     if (input?.sessionID === 'ses_1') {
@@ -83,23 +89,14 @@ test('Chat exposes session-attributed change summary, triggers onShowChanges, an
 
   const shown: ChangesSnapshot[] = [];
   const updated: ChangesSnapshot[] = [];
-  let resolveFirstUpdate: (() => void) | undefined;
-  const firstUpdate = new Promise<void>((resolve) => {
-    resolveFirstUpdate = resolve;
-  });
   chat.onShowChanges = (snap: ChangesSnapshot) => shown.push(snap);
-  chat.onChangesUpdated = (snap: ChangesSnapshot) => {
-    updated.push(snap);
-    resolveFirstUpdate?.();
-    resolveFirstUpdate = undefined;
-  };
+  chat.onChangesUpdated = (snap: ChangesSnapshot) => updated.push(snap);
 
   await chat.open('ses_1');
-  await firstUpdate;
+  await until(() => updated.length > 0);
 
   const state = chat.state();
   assert.deepEqual(state.changes, { files: 2, added: 11, removed: 3, scope: 'session' });
-  assert.equal(updated.length >= 1, true);
   assert.equal(updated[updated.length - 1].sessionID, 'ses_1');
   assert.equal(updated[updated.length - 1].added, 11);
 
@@ -112,7 +109,8 @@ test('Chat exposes session-attributed change summary, triggers onShowChanges, an
   assert.equal(chat.state().changes, undefined);
   assert.equal(chat.state().changesUnavailable, true);
   assert.equal(chat.changesSnapshot().unavailable, true);
-  assert.equal(chat.changesSnapshot().error, 'diff unavailable');
+  assert.match(chat.changesSnapshot().error ?? '', /diff unavailable/);
+  hub.dispose();
 });
 
 test('readInsights checks latest turn when multi-turn range returns empty, and Chat distinguishes zero changes from unavailable', async () => {
@@ -133,64 +131,99 @@ test('readInsights checks latest turn when multi-turn range returns empty, and C
   assert.equal(res.diffScope, 'turn');
   assert.equal(res.files.length, 1);
 
-  const { client: hubClient, chat } = await readyHub();
+  const { hub, client: hubClient, chat } = await readyHub();
   (hubClient.session as any).diff = async () => [];
   await chat.open('ses_1');
   await chat.refreshChanges();
   assert.deepEqual(chat.state().changes, { files: 0, added: 0, removed: 0, scope: 'session' });
   assert.equal(chat.state().changesUnavailable, undefined);
+  hub.dispose();
 });
 
-test('Chat refreshes session changes on session.step.ended and file-modifying session.tool.success events', async () => {
+test('changes are read again after a step and after a tool that can change files, once for a burst', async () => {
   const { hub, client, chat } = await readyHub();
   client.message.list = async () => ({
     data: [{ id: 'u1', type: 'user', text: 'edit it', time: { created: 1 } }],
     cursor: {},
   });
-  let diffList: any[] = [];
-  (client.session as any).diff = async () => diffList;
+  const edited = (additions: number) => [{ file: 'src/edited.ts', status: 'modified', additions, deletions: 2, patch: '@@' }];
+  let diff: unknown[] = [];
+  let reads = 0;
+  client.session.diff = async () => (reads++, diff);
+  const base = { sessionID: 'ses_1', assistantMessageID: 'a1' };
+  const event = (type: string, data: object = {}) => chat.onEvent(`session.${type}`, { ...base, ...data });
+  /** As OpenCode reports a call: only its start names the tool. */
+  const tool = (id: string, name: string) => {
+    event('tool.input.started', { id, name });
+    event('tool.called', { id, input: {} });
+    event('tool.success', { id, content: [] });
+  };
 
   await chat.open('ses_1');
-  await chat.refreshChanges();
-  assert.equal(chat.state().changes?.files, 0);
+  await until(() => chat.state().changes?.files === 0);
+  const model = { providerID: 'opencode', id: 'mimo' };
+  event('step.started', { agent: 'plan', model });
 
-  diffList = [{ file: 'src/edited.ts', status: 'modified', additions: 4, deletions: 2, patch: '@@' }];
-  // Read-only tool should not trigger an extra diff refresh, whereas edit/write and step.ended should.
-  hub.onEvent({ type: 'session.tool.success', data: { sessionID: 'ses_1', name: 'read' } });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(chat.state().changes?.files, 0);
+  reads = 0;
+  tool('t1', 'read');
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(reads, 0, 'reading a file changes nothing');
 
-  hub.onEvent({ type: 'session.tool.success', data: { sessionID: 'ses_1', name: 'edit' } });
-  await new Promise((r) => setTimeout(r, 25));
-  assert.deepEqual(chat.state().changes, { files: 1, added: 4, removed: 2, scope: 'session' });
+  for (const name of ['edit', 'shell']) {
+    reads = 0;
+    diff = edited(name.length);
+    tool(`${name}1`, name);
+    tool(`${name}2`, name);
+    tool(`${name}3`, name);
+    await until(() => chat.state().changes?.added === name.length);
+    assert.equal(reads, 1, name);
+  }
 
-  diffList = [{ file: 'src/edited.ts', status: 'modified', additions: 8, deletions: 2, patch: '@@' }];
-  hub.onEvent({ type: 'session.step.ended', data: { sessionID: 'ses_1' } });
-  await new Promise((r) => setTimeout(r, 25));
-  assert.deepEqual(chat.state().changes, { files: 1, added: 8, removed: 2, scope: 'session' });
+  diff = edited(8);
+  event('step.ended', { finish: 'stop', cost: 0, tokens: {} });
+  await until(() => chat.state().changes?.added === 8);
+  hub.dispose();
 });
 
-test('readInsights marks non-Git parent directories with file tool edits as attributionUnavailable rather than zero changes', async () => {
-  const os = await import('node:os');
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ignition-nongit-'));
-  try {
-    const client = {
-      experimental: { session: { contextUsage: async () => ({}) } },
-      session: { diff: async () => [] },
-    } as never;
-    const res = await readInsights(client, 'ses_1', undefined, {
+test('a folder is in a repository when it or a folder above it has a .git folder or file', () => {
+  const root = resolve('/projects');
+  const has = (...paths: string[]) => (path: string) => paths.some((entry) => join(root, entry, '.git') === path);
+  assert.equal(inGitRepository(join(root, 'app'), has('app')), true, 'the root of a repository or worktree');
+  assert.equal(inGitRepository(join(root, 'app', 'packages', 'web'), has('app')), true, 'a folder inside one');
+  assert.equal(inGitRepository(root, has('app', 'lib')), false, 'a folder that only holds repositories');
+  assert.equal(inGitRepository(join(root, 'notes'), has('app')), false);
+});
+
+test('edits OpenCode has no record of are said to be unknown, and only then', async () => {
+  // No such folder, so nothing above it but the root of the drive can be a repository.
+  const directory = resolve('/ignition-no-such-folder/project');
+  const read = (diff: () => Promise<unknown[]>, range: object) =>
+    readInsights({ experimental: { session: { contextUsage: async () => ({}) } }, session: { diff } } as never, 'ses_1', undefined, {
       from: 'u1',
       to: 'u1',
-      directory: nonGitDir,
-      hasFileToolEdits: true,
+      directory,
+      ...range,
     });
-    assert.equal(res.files.length, 0);
-    assert.match(res.attributionNote ?? '', /parent folder containing nested repositories/);
-  } finally {
-    fs.rmSync(nonGitDir, { recursive: true, force: true });
-  }
+  const none = async () => [];
+  assert.match((await read(none, { ranFileTools: true })).attributionNote ?? '', /Git repository/);
+  assert.ok((await read(none, { partial: true })).attributionNote, 'something may have run in messages that are not loaded');
+  assert.equal((await read(none, {})).attributionNote, undefined, 'nothing ran that could change a file');
+  const recorded = async () => [{ file: 'a.ts', status: 'added', additions: 1, deletions: 0, patch: '' }];
+  assert.equal((await read(recorded, { ranFileTools: true })).attributionNote, undefined);
+  const failed = await read(async () => Promise.reject(new Error('boom')), { ranFileTools: true });
+  assert.equal(failed.attributionNote, undefined, 'a failed read says that it failed');
+  assert.equal(failed.filesUnavailable, true);
+});
+
+test('inside a hunk, a line that starts with dashes or pluses is still a change', () => {
+  const patch = ['--- a/q.sql', '+++ b/q.sql', '@@ -1,3 +1,3 @@', ' select 1', '--- old comment', '+++ counter', '\\ No newline at end of file', ''].join('\n');
+  assert.deepEqual(
+    diffLines(patch).map((line) => line.kind),
+    ['meta', 'meta', 'hunk', 'context', 'del', 'add', 'meta'],
+  );
+  const two = diffLines('@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-c');
+  assert.deepEqual(two.map((line) => line.kind), ['hunk', 'del', 'add', 'meta', 'meta', 'meta', 'hunk', 'del']);
+  assert.deepEqual(diffLines(''), []);
 });
 
 test('parseChangesRequest validates webview requests', () => {

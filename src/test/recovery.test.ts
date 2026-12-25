@@ -1,6 +1,7 @@
 // Reconnects, late answers and streaming updates.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { TESTED_OPENCODE } from '../core/compatibility';
 import { appended, applyAppend, Transcript, type Item } from '../core/transcript';
 import { fakeClient, readyHub } from './fakes';
 
@@ -15,7 +16,7 @@ test('a reconnect reads the running sessions once for every tab', async () => {
   for (const tab of tabs) await tab.open('ses_1');
   const next = fakeClient();
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   assert.equal(named(next.calls, 'session.active').length, 1);
   assert.equal(named(next.calls, 'session.get').length, tabs.length);
@@ -34,7 +35,7 @@ test('nothing is sent until the catalog has been read again after a reconnect', 
     return plugins(input);
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   const ready = hub.onReady(next.client);
   await settle();
   await chat.send('too early');
@@ -56,7 +57,7 @@ test('a catalog that could not be read after a reconnect is tried again', async 
     return models(input);
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   assert.equal(hub.catalogFresh, false);
   fail = false;
@@ -85,7 +86,7 @@ test('a tab reloaded late in a reconnect is not marked busy again by an old answ
     return get(input);
   };
   hub.onStatus('connecting');
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(next.client);
   await settle();
   assert.deepEqual(tabs.map((tab) => tab.state().busy), [false, false, false, false, false]);
@@ -101,7 +102,7 @@ test('a late answer from an old connection changes nothing', async () => {
     await gate;
     return { ses_old: {} };
   };
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   const late = hub.onReady(old.client);
   const next = fakeClient();
   await hub.onReady(next.client);

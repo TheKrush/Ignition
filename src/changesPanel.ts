@@ -5,7 +5,7 @@ import { parseChangesRequest, type ChangesMessage, type ChangesSnapshot } from '
 import { safeErrorText } from './core/errors';
 import { chatHtml } from './host/html';
 import type { Hub } from './host/hub';
-import { readInsights, summarizeChanges } from './host/insights';
+import { changesSnapshot, readInsights, type DiffRange } from './host/insights';
 import type { Ui } from './host/ui';
 
 const PANEL = 'ignition.changes';
@@ -18,6 +18,8 @@ export function changesPanelTitle(sessionID: string, title?: string): string {
 export class ChangesReviewManager implements vscode.Disposable {
   private readonly panels = new Map<string, vscode.WebviewPanel>();
   private readonly snapshots = new Map<string, ChangesSnapshot>();
+  /** What the chat last covered, to read the same again when no tab shows that chat any more. */
+  private readonly ranges = new Map<string, DiffRange>();
   private readonly refreshers = new Map<string, () => Promise<void>>();
 
   constructor(
@@ -26,10 +28,11 @@ export class ChangesReviewManager implements vscode.Disposable {
     private readonly ui: Ui,
   ) {}
 
-  open(snapshot: ChangesSnapshot, refresh: () => Promise<void>): void {
+  open(snapshot: ChangesSnapshot, range: DiffRange, refresh: () => Promise<void>): void {
     const { sessionID } = snapshot;
     if (!sessionID) return;
     this.snapshots.set(sessionID, snapshot);
+    this.ranges.set(sessionID, range);
     this.refreshers.set(sessionID, refresh);
 
     const existing = this.panels.get(sessionID);
@@ -87,17 +90,19 @@ export class ChangesReviewManager implements vscode.Disposable {
       if (this.panels.get(sessionID) === panel) {
         this.panels.delete(sessionID);
         this.snapshots.delete(sessionID);
+        this.ranges.delete(sessionID);
         this.refreshers.delete(sessionID);
       }
     });
   }
 
-  update(snapshot: ChangesSnapshot): void {
+  update(snapshot: ChangesSnapshot, range?: DiffRange): void {
     const { sessionID } = snapshot;
     if (!sessionID) return;
     const panel = this.panels.get(sessionID);
     if (!panel) return;
     this.snapshots.set(sessionID, snapshot);
+    if (range) this.ranges.set(sessionID, range);
     panel.title = changesPanelTitle(sessionID, snapshot.title);
     this.post(panel, { type: 'state', state: snapshot });
   }
@@ -130,21 +135,10 @@ export class ChangesReviewManager implements vscode.Disposable {
         return;
       }
       try {
-        const insights = await readInsights(this.hub.client, sessionID, undefined);
-        const scope = insights.diffScope ?? 'turn';
-        const summary = summarizeChanges(insights.files, scope);
-        const next: ChangesSnapshot = {
-          sessionID,
-          title: current.title,
-          loading: false,
-          files: insights.files,
-          added: summary.added,
-          removed: summary.removed,
-          scope,
-          ...(insights.filesUnavailable ? { unavailable: true } : {}),
-          ...(insights.filesError ? { error: insights.filesError } : {}),
-        };
-        this.update(next);
+        // The chat may have gone on since it was last shown, so this never claims to be the whole session.
+        const range = this.ranges.get(sessionID);
+        const insights = await readInsights(this.hub.client, sessionID, undefined, range?.from ? { ...range, partial: true } : undefined);
+        this.update(changesSnapshot({ id: sessionID, title: current.title }, insights));
       } catch (error) {
         this.applyError(sessionID, safeErrorText(error));
       }
@@ -170,6 +164,7 @@ export class ChangesReviewManager implements vscode.Disposable {
     for (const panel of this.panels.values()) panel.dispose();
     this.panels.clear();
     this.snapshots.clear();
+    this.ranges.clear();
     this.refreshers.clear();
   }
 }

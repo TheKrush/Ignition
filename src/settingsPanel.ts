@@ -63,11 +63,8 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
     if (current === panel) void panel.webview.postMessage(message);
   };
 
-  const header = async (forceUpdateCheck = false): Promise<void> => {
-    const { version, compatibility } = await management.overview(ignition, {
-      forceUpdateCheck,
-      opencodePath: executable(),
-    });
+  const header = async (): Promise<void> => {
+    const { version, compatibility } = await management.running(ignition);
     post({ type: 'header', workspace: vscode.workspace.name, version, tone: compatibility.tone });
   };
 
@@ -136,8 +133,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
         return (await management.reload()) ? 'OpenCode reloaded its workspace locations.' : undefined;
       case 'reconnect':
       case 'restartServer':
-        await vscode.commands.executeCommand('ignition.restartServer');
-        return;
+        return void (await vscode.commands.executeCommand(`ignition.${request.type}`));
       case 'checkUpdates': {
         const data = await management.overview(ignition, { forceUpdateCheck: true, opencodePath: executable() });
         post({ type: 'section', section: 'overview', result: { status: 'ready', data } });

@@ -11,7 +11,7 @@ import { Connection } from './host/connection';
 import { configureServiceOwnership, inspectOwnership } from './host/service';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
-import { errorText, Hub, tabActivityState, type TabActivityState } from './host/hub';
+import { errorText, Hub, KEY, tabActivityState, type TabActivityState } from './host/hub';
 import { openSettings } from './settingsPanel';
 import { ChangesReviewManager } from './changesPanel';
 import { Sidebar, type Node } from './sidebar';
@@ -197,7 +197,6 @@ function preferences(): Prefs {
     return allowed.includes(value) ? value : fallback;
   };
   return {
-    followUp: 'queue',
     width: one('chatWidth', ['focused', 'adaptive', 'full'], 'adaptive'),
     density: one('density', ['comfortable', 'compact'], 'comfortable'),
     codeWrap: one('codeWrapDefault', ['off', 'auto', 'on'], 'auto'),
@@ -223,6 +222,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const root =
     folder?.uri.scheme === 'file' ? folder.uri.fsPath.replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()) : undefined;
   lastEditor = vscode.window.activeTextEditor;
+
+  // Bookmarks belong to chats of this folder. Kept for every window, two folders' windows would overwrite each other's.
+  const stateFor = (key: string): vscode.Memento => (key === KEY.bookmarks ? context.workspaceState : context.globalState);
 
   const ui: Ui = {
     pick: showPicker,
@@ -282,8 +284,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (open) await vscode.env.openExternal(vscode.Uri.parse(url, true));
     },
     chooseAttachments,
-    get: <T>(key: string) => context.globalState.get<T>(key),
-    set: (key, value) => void context.globalState.update(key, value),
+    get: <T>(key: string) => stateFor(key).get<T>(key),
+    set: (key, value) => void stateFor(key).update(key, value),
   };
 
   // --- chat tabs --------------------------------------------------------------------
@@ -395,8 +397,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       void sinks.get(chat)?.postMessage(message);
     });
-    chat.onShowChanges = (snapshot) => changesReview.open(snapshot, () => chat.refreshChanges());
-    chat.onChangesUpdated = (snapshot) => changesReview.update(snapshot);
+    chat.onShowChanges = (snapshot, range) => changesReview.open(snapshot, range, () => chat.refreshChanges());
+    chat.onChangesUpdated = (snapshot, range) => changesReview.update(snapshot, range);
     return chat;
   };
 
@@ -873,7 +875,7 @@ export function activate(context: vscode.ExtensionContext): void {
             }
           },
         );
-        void vscode.window.showInformationMessage('Ignition: OpenCode server restarted and reconnected.');
+        void vscode.window.showInformationMessage('Ignition: OpenCode server restarted. Chats reconnect on their own.');
       } catch (error) {
         void vscode.window.showErrorMessage(`Ignition: Could not restart OpenCode server: ${errorText(error)}`);
       }
@@ -889,7 +891,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('ignition.opencodePath')) connection.retry();
-      if (['chatWidth', 'density', 'codeWrapDefault', 'followUpDelivery'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
+      if (['chatWidth', 'density', 'codeWrapDefault'].some((key) => event.affectsConfiguration(`ignition.${key}`))) {
         for (const webview of sinks.values()) void webview.postMessage({ type: 'prefs', prefs: preferences() });
       }
     }),

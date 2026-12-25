@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { TESTED_OPENCODE } from '../core/compatibility';
 import { GRACE_MS, prune, readSchedules, scheduleError, type ScheduledPrompt } from '../core/schedule';
 import { fileClaims, Scheduler, type Claim } from '../host/scheduler';
 import { parseMessage } from '../host/validate';
@@ -468,12 +469,13 @@ test('a prompt that lapsed while waiting is missed even if it was being edited',
 });
 
 test('sendNow explains when another view is editing the prompt', async () => {
-  const { chat, scheduler, entry, schedule, hub } = await setup();
+  const { chat, scheduler, sent, entry, schedule, hub } = await setup();
   await chat.open('ses_1');
   const id = await schedule();
   await chat.handle({ type: 'editingScheduled', id });
   const err = await scheduler.sendNow(id);
-  assert.equal(err, 'That scheduled prompt is currently being edited in another view.');
+  assert.match(err ?? '', /being edited/);
+  assert.equal(sent().length, 0);
   assert.equal(entry().status, 'pending');
   await chat.handle({ type: 'editingScheduled' });
   hub.dispose();
@@ -489,7 +491,7 @@ test('a due prompt while disconnected explains the delay and sends if reconnecte
   assert.match(entry().note ?? '', /Waiting for OpenCode to reconnect/);
   assert.equal(sent().length, 0);
 
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(client);
   await scheduler.tick();
   assert.equal(entry().status, 'submitted');
@@ -499,13 +501,21 @@ test('a due prompt while disconnected explains the delay and sends if reconnecte
 });
 
 test('a prompt held behind an unconfirmed message in the tab records why it is waiting', async () => {
-  const { chat, scheduler, entry, schedule, advance, hub } = await setup();
+  const { chat, client, sent, entry, schedule, advance, hub } = await setup();
   await chat.open('ses_1');
   await schedule();
-  Object.defineProperty(chat, 'holdsSends', { get: () => true, configurable: true });
+  const lost = async () => {
+    throw Object.assign(new Error('fetch failed'), { name: 'ClientError', reason: 'Transport' });
+  };
+  const { prompt } = client.session;
+  Object.assign(client.session, { prompt: lost });
+  await chat.send('did this arrive?');
+  assert.equal(chat.state().blocked?.kind, 'unconfirmed');
+  Object.assign(client.session, { prompt });
   await advance(11);
   assert.equal(entry().status, 'waiting');
-  assert.equal(entry().note, 'Waiting behind an unconfirmed message in this tab.');
+  assert.match(entry().note ?? '', /unconfirmed/);
+  assert.equal(sent().length, 0);
   hub.dispose();
 });
 

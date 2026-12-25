@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { Service } from '@opencode/client/service';
-import { assessCompatibility, assessUpdateStatus, TESTED_OPENCODE } from '../core/compatibility';
+import { assessCompatibility, assessUpdateStatus, TESTED_OPENCODE, type Compatibility } from '../core/compatibility';
 import { findOpenCode } from './binary';
 import { safeErrorText } from '../core/errors';
 import { modelKey } from '../core/models';
@@ -52,40 +52,51 @@ const oneLine = (value: unknown): string => short(value).replace(/\s+/g, ' ').tr
 const byName = <T extends { name: string }>(a: T, b: T): number => a.name.localeCompare(b.name);
 
 const execFileAsync = promisify(execFile);
-const UPDATE_CACHE_TTL_MS = 6 * 3600_000;
-let cachedRelease: { at: number; version?: string; error?: string } | undefined;
+const RELEASE_TTL_MS = 6 * 3600_000;
+/** Kept briefly, so that coming back online shows without asking the registry on every look. */
+const RELEASE_ERROR_TTL_MS = 60_000;
+type Release = { version?: string; error?: string };
 
 async function readInstalledCliVersion(opencodePath = ''): Promise<string | undefined> {
   try {
     const cmd = findOpenCode(opencodePath);
     const { stdout } = await execFileAsync(cmd, ['--version'], { timeout: 4000 });
-    return /\bv?(\d+\.\d+\.\d+[^\s]*)/.exec(stdout)?.[1];
+    return /\bv?(\d+\.\d+\.\d+[\w.+-]*)/.exec(stdout)?.[1];
   } catch {
     return undefined;
   }
 }
 
-async function readLatestRelease(force = false): Promise<{ version?: string; error?: string }> {
-  const now = Date.now();
-  if (!force && cachedRelease && now - cachedRelease.at < UPDATE_CACHE_TTL_MS) {
-    return { version: cachedRelease.version, error: cachedRelease.error };
-  }
-  try {
-    const res = await fetch('https://registry.npmjs.org/@opencode/cli/latest', {
-      signal: AbortSignal.timeout(5000),
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { version?: unknown };
-    const version = typeof data?.version === 'string' && data.version ? data.version : undefined;
-    cachedRelease = { at: now, version, ...(version ? {} : { error: 'Release version missing from registry.' }) };
-    return { version: cachedRelease.version, error: cachedRelease.error };
-  } catch {
-    const error = 'Offline or release registry unavailable.';
-    cachedRelease = { at: now, error };
-    return { error };
-  }
+/** Asks the public npm registry for the newest release. Sends nothing but the request, and asks once however many are waiting. */
+export function releaseReader(ask: typeof fetch = fetch, now: () => number = Date.now): (force?: boolean) => Promise<Release> {
+  let known: (Release & { until: number }) | undefined;
+  let asking: Promise<Release> | undefined;
+  const read = async (): Promise<Release> => {
+    let release: Release;
+    try {
+      const response = await ask('https://registry.npmjs.org/@opencode/cli/latest', {
+        signal: AbortSignal.timeout(5000),
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { version } = (await response.json()) as { version?: unknown };
+      // Shown to the user, so only something that reads as a version is taken.
+      const valid = typeof version === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,40}$/.test(version);
+      release = valid ? { version } : { error: 'The release registry did not name a version.' };
+    } catch {
+      release = { error: 'Offline or release registry unavailable.' };
+    }
+    known = { ...release, until: now() + (release.error ? RELEASE_ERROR_TTL_MS : RELEASE_TTL_MS) };
+    return release;
+  };
+  return async (force = false) => {
+    if (!force && known && now() < known.until) return { version: known.version, error: known.error };
+    asking ??= read().finally(() => (asking = undefined));
+    return asking;
+  };
 }
+
+const readLatestRelease = releaseReader();
 
 async function discoverIsLocalServer(): Promise<boolean> {
   try {
@@ -119,8 +130,8 @@ export class Management {
     return this.host.client;
   }
 
-  async overview(ignition: string, options: OverviewOptions = {}): Promise<OverviewData> {
-    const { status } = this.host.connection;
+  /** The version OpenCode is running, and what Ignition knows about it. */
+  async running(ignition: string): Promise<{ version?: string; message?: string; compatibility: Compatibility }> {
     let message = this.host.connection.message && safeErrorText(this.host.connection.message);
     let version: string | undefined;
     if (this.host.client) {
@@ -133,15 +144,18 @@ export class Management {
       // A version the connection refused is still worth naming.
       version = /OpenCode (\d[\w.-]*) is not supported/.exec(message ?? '')?.[1];
     }
+    return { version, message, compatibility: assessCompatibility(version, ignition) };
+  }
+
+  async overview(ignition: string, options: OverviewOptions = {}): Promise<OverviewData> {
+    const { status } = this.host.connection;
+    const { version, message, compatibility } = await this.running(ignition);
     const [installedVersion, release, isLocalServer] = await Promise.all([
       (options.readInstalled ?? (() => readInstalledCliVersion(options.opencodePath)))().catch(() => undefined),
-      (options.readLatest ?? ((force?: boolean) => readLatestRelease(force)))(options.forceUpdateCheck).catch(() => ({
-        error: 'Offline or release registry unavailable.',
-      })),
+      (options.readLatest ?? readLatestRelease)(options.forceUpdateCheck),
       (options.isLocalServer ?? discoverIsLocalServer)().catch(() => false),
     ]);
-    const latestVersion = 'version' in release ? release.version : undefined;
-    const updateError = 'error' in release ? release.error : undefined;
+    const { version: latestVersion, error: updateError } = release;
     const update = assessUpdateStatus({
       running: version,
       installed: installedVersion,
@@ -160,7 +174,7 @@ export class Management {
       ...(updateError ? { updateError } : {}),
       ignition,
       tested: TESTED_OPENCODE,
-      compatibility: assessCompatibility(version, ignition),
+      compatibility,
       connection: status,
       message,
     };

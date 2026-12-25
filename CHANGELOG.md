@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.0
+
+### Highlights
+
+* **See every chat at a glance.** Tabs carry a colored lightning bolt: blue while a chat is running, amber when it needs you, neutral when idle. Subagents count towards their chat, and several windows and the OpenCode terminal can follow the same session.
+* **Chat where it suits you.** Editor tabs, the side bar and a new bottom-panel chat are independent of each other, and VS Code can move the views.
+* **Queue first, steer on purpose.** Enter during a response queues your message; **Steer now** moves it ahead. Scheduled, queued and steering messages share one list above the message box, in the order they are expected to go.
+* **Context, cache and cost.** The context reading stays visible while a response runs, says when it is out of date, and shows cache use and what the chat has cost.
+* **Review what a chat changed.** The change summary in the header opens a read-only Session Changes view. Bookmark responses and jump back to them, and inspect subagents with their status, model and time.
+* **Recover and diagnose.** See the running, installed and latest OpenCode versions, restart a server that Ignition started, watch retries as they happen, and copy diagnostics with credentials removed.
+
+### Also new
+
+* First-run guidance when there is no folder, OpenCode connection or model.
+* A history picker in the header, renaming from the title, and paging that keeps what was already loaded.
+* Separate controls for agent, model and reasoning effort.
+* Copy buttons on each response, long prompts that collapse, and thinking and tool activity that starts folded.
+
+### Changed
+
+* Follow-ups always queue. The `ignition.followUpDelivery` setting no longer has an effect.
+* **Stop** now carries on with the next queued message, which keeps its files and its place. A response stopped in another client leaves the queue waiting.
+* Opening **Service & Updates** in the settings tab asks the public npm registry for the newest OpenCode version. Nothing else is sent.
+* Tested with OpenCode 2.6.7.
+
+### Known limits
+
+* OpenCode records changes only in a Git repository. In a folder that merely contains repositories, Ignition says that the changes are unknown.
+* An OpenCode server that no longer answers cannot be restarted from Ignition.
+
+## 1.0.0
+
+First release on the Visual Studio Marketplace, with the features listed under 0.1.0.
+
 ## 0.1.0
 
 First release.

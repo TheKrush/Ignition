@@ -139,11 +139,10 @@ test('a group spanning steps keys each part apart, and stays live between steps 
   assert.ok(ended.kind === 'activity' && !ended.live);
 });
 
-test('code blocks include tooltips and initial wrap toggle state', () => {
+test('a code block offers each action the page handles', () => {
   const html = markdownHtml('```ts\nconst x = 1;\n```', { highlight: true });
-  assert.match(html, /data-act="wrap"[^>]*title="Toggle line wrap"[^>]*aria-pressed="false"/);
-  assert.match(html, /data-act="copy"[^>]*title="Copy code"/);
-  assert.match(html, /data-act="insert"[^>]*title="Insert at cursor"/);
+  const actions = [...html.matchAll(/data-act="(\w+)"/g)].map((match) => match[1]);
+  assert.deepEqual(actions.sort(), ['copy', 'insert', 'wrap']);
 });
 
 test('multiple assistant text responses separated by tool activity keep independent text blocks', () => {

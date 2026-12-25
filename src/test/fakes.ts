@@ -1,4 +1,5 @@
 // A scripted OpenCode client and a headless UI for tests.
+import { TESTED_OPENCODE } from '../core/compatibility';
 import type { HostMessage } from '../core/protocol';
 import { Hub } from '../host/hub';
 import type { PickRequest, Ui } from '../host/ui';
@@ -80,6 +81,14 @@ export function fakeClient(
   return { client: client as any, calls };
 }
 
+/** Waits for something to become true, for work that nothing can be awaited on. */
+export async function until(check: () => boolean, ms = 3000): Promise<void> {
+  for (const start = Date.now(); !check(); ) {
+    if (Date.now() - start > ms) throw new Error('timed out waiting');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 export function fakeUi(picks: Array<string | undefined> = []) {
   const posted: HostMessage[] = [];
   const copied: string[] = [];
@@ -110,7 +119,7 @@ export async function readyHub(clientOptions?: Parameters<typeof fakeClient>[0],
   const surface = fakeUi(picks);
   const unattended: string[] = [];
   const hub = new Hub(surface.ui, '/work', (id) => unattended.push(id));
-  hub.onStatus('ready', '2.6.4');
+  hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(fake.client);
   const chat = hub.createChat((message) => surface.posted.push(message));
   return { hub, chat, ...fake, ...surface, unattended };

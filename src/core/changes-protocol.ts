@@ -30,6 +30,27 @@ export type ChangesRequest =
   | { type: 'refresh' }
   | { type: 'openPatch'; file: string };
 
+export interface DiffLine {
+  text: string;
+  kind: 'hunk' | 'add' | 'del' | 'meta' | 'context';
+}
+
+/** The lines of a unified diff. Inside a hunk only the first character says what a line is: `---` there is a removed `--`. */
+export function diffLines(patch: string): DiffLine[] {
+  const lines = patch.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  let inHunk = false;
+  return lines.map((text) => {
+    if (text.startsWith('@@')) {
+      inHunk = true;
+      return { text, kind: 'hunk' };
+    }
+    if (text && !' +-\\'.includes(text[0])) inHunk = false;
+    if (!inHunk || text.startsWith('\\')) return { text, kind: 'meta' };
+    return { text, kind: text.startsWith('+') ? 'add' : text.startsWith('-') ? 'del' : 'context' };
+  });
+}
+
 export function parseChangesRequest(raw: unknown): ChangesRequest | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const msg = raw as Record<string, unknown>;

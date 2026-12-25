@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { orderPendingItems } from '../core/pending';
-import { hasReplyText, presentTurns } from '../core/presentation';
+import { presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type SubagentView, type ViewState } from '../core/protocol';
@@ -1346,7 +1346,6 @@ function Header({
 function Composer({
   state,
   input,
-  followUp,
   editing,
   onEdited,
   wide,
@@ -1355,7 +1354,6 @@ function Composer({
 }: {
   state: ViewState;
   input: { current: HTMLTextAreaElement | null };
-  followUp: Delivery;
   /** The scheduled prompt to change, chosen on its card or from the list. */
   editing: string;
   onEdited: () => void;
@@ -1840,7 +1838,7 @@ function App() {
   const follow = useRef(true);
   const [away, setAway] = useState(false);
   const [editing, setEditing] = useState('');
-  const [prefs, setPrefs] = useState<Prefs>({ followUp: 'queue', width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
+  const [prefs, setPrefs] = useState<Prefs>({ width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
   /** The message that was at the top, and where it stood, while earlier ones are being fetched. */
   const anchor = useRef<{ node: Element; top: number } | undefined>(undefined);
 
@@ -1915,7 +1913,7 @@ function App() {
   }, [state.busy]);
 
   const shown = presentTurns(items);
-  // A response gets one footer, under its last step, once it has stopped (and copy stays available while running).
+  // A response gets one footer, under its last step, once it has stopped.
   const copyable = (index: number) => {
     const item = shown[index];
     if (item.kind !== 'assistant') return false;
@@ -1924,14 +1922,6 @@ function App() {
     const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
     if (sameTurn.some((other) => other.kind === 'assistant')) return false;
     return nextUser >= 0 || !state.busy;
-  };
-  const isTurnEnd = (index: number) => {
-    const item = shown[index];
-    if (item.kind !== 'assistant') return false;
-    const rest = shown.slice(index + 1);
-    const nextUser = rest.findIndex((other) => other.kind === 'user');
-    const sameTurn = nextUser < 0 ? rest : rest.slice(0, nextUser);
-    return !sameTurn.some((other) => other.kind === 'assistant');
   };
 
   const mainRef = useRef<HTMLElement>(null);
@@ -2050,7 +2040,6 @@ function App() {
           const end = index + steps.length - 1;
           const footer = copyable(end);
           const running = state.busy && end === shown.length - 1;
-          const hasText = (footer || (running && isTurnEnd(end))) && hasReplyText(shown, end);
           let asked = index;
           while (asked >= 0 && shown[asked].kind !== 'user') asked--;
           return (
@@ -2058,7 +2047,6 @@ function App() {
               key={item.id}
               steps={steps}
               footer={footer}
-              hasText={hasText}
               // Not offered when the start of the response has not been loaded.
               took={(() => {
                 if (!footer || asked < 0) return undefined;
@@ -2084,7 +2072,6 @@ function App() {
       <Composer
         state={state}
         input={input}
-        followUp={prefs.followUp}
         editing={editing}
         onEdited={() => setEditing('')}
         wide={wide}

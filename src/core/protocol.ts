@@ -64,12 +64,10 @@ export interface BlockedView {
   actions: ('refresh' | 'newChat' | 'check' | 'resend' | 'discard')[];
 }
 
-/** Display preferences from VS Code settings. */
 export type Delivery = 'steer' | 'queue';
 
+/** Display preferences from VS Code settings. */
 export interface Prefs {
-  /** How a message sent while a response runs is delivered. */
-  followUp: Delivery;
   width: 'focused' | 'adaptive' | 'full';
   density: 'comfortable' | 'compact';
   codeWrap: 'off' | 'auto' | 'on';
