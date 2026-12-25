@@ -9,6 +9,7 @@ import { fallback, Service } from '@opencode/client/service';
 export type Endpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>;
 
 const START_TIMEOUT_MS = 30_000;
+const SHUTDOWN_TIMEOUT_MS = 15_000;
 const POLL_MS = 250;
 /** Clock and uptime readings are not exact; a registration this close to boot is not called old. */
 const BOOT_MARGIN_MS = 60_000;
@@ -39,11 +40,77 @@ export async function safeToStart(file = fallback(), upSeconds = uptime()): Prom
 /** A process that was started and may still become the service. */
 interface Start {
   command: string;
+  pid?: number;
   failure?: string;
   ended: boolean;
 }
 
+export interface ManagedService {
+  pid: number;
+  url: string;
+  id?: string;
+}
+
+export type OwnershipStatus =
+  | { kind: 'managed'; info: ManagedService }
+  | { kind: 'external'; reason: string }
+  | { kind: 'none'; reason: string };
+
 let pending: Start | undefined;
+let managed: ManagedService | undefined;
+let restarting: Promise<Endpoint> | undefined;
+
+export function resetServiceOwnershipForTest(): void {
+  pending = undefined;
+  managed = undefined;
+  restarting = undefined;
+}
+
+/** Reads non-secret registration fields (`pid`, `url`, `id`). Never reads or returns `password`. */
+export async function readRegistration(file = fallback()): Promise<ManagedService | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8')) as { pid?: unknown; url?: unknown; id?: unknown } | null;
+    if (!raw || typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0 || typeof raw.url !== 'string' || !raw.url) {
+      return undefined;
+    }
+    return {
+      pid: raw.pid,
+      url: raw.url,
+      ...(typeof raw.id === 'string' && raw.id ? { id: raw.id } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function inspectOwnership(
+  endpoint?: Endpoint,
+  options: { registration?: () => Promise<ManagedService | undefined> } = {},
+): Promise<OwnershipStatus> {
+  const reg = await (options.registration ?? (() => readRegistration()))();
+  if (!reg && !endpoint) {
+    return { kind: 'none', reason: 'No OpenCode server is currently connected or registered.' };
+  }
+  if (!managed) {
+    return {
+      kind: 'external',
+      reason: 'This OpenCode server was not started by this Ignition window (or was running before Ignition attached).',
+    };
+  }
+  if (!reg || reg.pid !== managed.pid || reg.url !== managed.url || (managed.id && reg.id && reg.id !== managed.id)) {
+    return {
+      kind: 'external',
+      reason: 'The running OpenCode server registration does not match the process started by this Ignition window.',
+    };
+  }
+  if (endpoint && endpoint.url !== managed.url) {
+    return {
+      kind: 'external',
+      reason: 'The connected OpenCode endpoint does not match the managed server started by this Ignition window.',
+    };
+  }
+  return { kind: 'managed', info: managed };
+}
 
 function spawnService(command: string[]): Start {
   const env = { ...process.env };
@@ -57,7 +124,7 @@ function spawnService(command: string[]): Start {
     stdio: 'ignore',
     env,
   });
-  const start: Start = { command: command.join('\0'), ended: false };
+  const start: Start = { command: command.join('\0'), pid: child.pid, ended: false };
   child.once('error', () => (start.failure = 'Could not start OpenCode. Check ignition.opencodePath.'));
   child.once('exit', (code) => {
     start.ended = true;
@@ -70,6 +137,8 @@ function spawnService(command: string[]): Start {
 
 export interface StartOptions {
   discover?: () => Promise<Endpoint | undefined>;
+  registration?: () => Promise<ManagedService | undefined>;
+  spawn?: (command: string[]) => Start;
   timeoutMs?: number;
 }
 
@@ -79,17 +148,69 @@ export interface StartOptions {
  */
 export async function startService(command: string[], signal: AbortSignal, options: StartOptions = {}): Promise<Endpoint> {
   const discover = options.discover ?? (() => Service.discover());
+  const readReg = options.registration ?? (() => readRegistration());
   // A start that has not finished is waited for again, so retries never pile processes up.
   if (!pending || pending.ended || pending.failure || pending.command !== command.join('\0')) {
-    pending = spawnService(command);
+    pending = (options.spawn ?? spawnService)(command);
   }
   const start = pending;
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS);
   while (!signal.aborted && Date.now() < deadline) {
     const found = await discover().catch(() => undefined);
-    if (found) return found;
+    if (found) {
+      const reg = await readReg().catch(() => undefined);
+      if (reg && reg.url === found.url && (start.pid === undefined || reg.pid === start.pid)) {
+        managed = reg;
+      }
+      return found;
+    }
     if (start.failure) throw new Error(start.failure);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
   throw new Error('OpenCode did not start in time.');
+}
+
+export interface RestartOptions extends StartOptions {
+  endpoint?: Endpoint;
+  stop?: () => Promise<void>;
+  safeToStart?: () => Promise<boolean>;
+  shutdownTimeoutMs?: number;
+}
+
+/**
+ * Stops and restarts only a server whose ownership is verified as launched by this Ignition host.
+ * Refuses externally managed or ambiguously owned servers.
+ */
+export async function restartManagedService(
+  command: string[],
+  signal: AbortSignal,
+  options: RestartOptions = {},
+): Promise<Endpoint> {
+  if (restarting) throw new Error('A server restart is already in progress.');
+  const run = (async () => {
+    const ownership = await inspectOwnership(options.endpoint, options);
+    if (ownership.kind !== 'managed') {
+      throw new Error(ownership.reason);
+    }
+    const stop = options.stop ?? (() => Service.stop({ file: fallback() }));
+    const canStart = options.safeToStart ?? (() => safeToStart());
+    await stop();
+    const deadline = Date.now() + (options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS);
+    while (!signal.aborted && Date.now() < deadline) {
+      if (await canStart().catch(() => false)) break;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    if (!(await canStart().catch(() => false))) {
+      throw new Error('Managed OpenCode server did not shut down in time.');
+    }
+    managed = undefined;
+    pending = undefined;
+    return await startService(command, signal, options);
+  })();
+  restarting = run;
+  try {
+    return await run;
+  } finally {
+    if (restarting === run) restarting = undefined;
+  }
 }

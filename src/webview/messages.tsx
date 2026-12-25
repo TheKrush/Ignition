@@ -243,8 +243,13 @@ function CopyButton({ label, onCopy }: { label: string; onCopy: (copyID: string)
 function Failure({ text, busy }: { text: string; busy: boolean }) {
   return (
     <div class="failure" role="group" aria-label="Turn failed">
-      <b>Turn failed</b>
-      <div>{text}</div>
+      <div class="failure-head">
+        <span class="failure-icon" aria-hidden="true">
+          !
+        </span>
+        <b>Turn failed</b>
+      </div>
+      <div class="failure-body">{text}</div>
       <div class="row">
         <button disabled={busy} onClick={() => post({ type: 'pickModel' })}>
           Switch Model

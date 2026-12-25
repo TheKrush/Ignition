@@ -158,6 +158,11 @@
         "category": "Ignition"
       },
       {
+        "command": "ignition.restartServer",
+        "title": "Restart OpenCode Server",
+        "category": "Ignition"
+      },
+      {
         "command": "ignition.showLog",
         "title": "Show Log",
         "category": "Ignition"

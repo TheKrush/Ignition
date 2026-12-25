@@ -117,6 +117,135 @@ export function redactSecrets(value: string): string {
   return value.length > MAX_REDACTED ? `${clean.slice(0, MAX_REDACTED)}...` : clean;
 }
 
+export type ProviderErrorCategory =
+  | 'auth'
+  | 'rate_limit'
+  | 'quota'
+  | 'model_unavailable'
+  | 'timeout'
+  | 'connection'
+  | 'unsupported'
+  | 'server'
+  | 'provider_rejected'
+  | 'unknown';
+
+export interface ProviderFailureInfo {
+  category: ProviderErrorCategory;
+  label: string;
+  status?: number;
+  message: string;
+}
+
+function scrubDiagnostic(raw: string): string {
+  const first =
+    raw
+      .replace(ANSI, '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? 'unknown error';
+  const clean = redactSecrets(first.slice(0, MAX_SCANNED))
+    .replace(WINDOWS_HOME, '~')
+    .replace(POSIX_HOME, '$1~')
+    .replace(OPAQUE, '[redacted]');
+  return clean.length > 240 ? `${clean.slice(0, 240)}...` : clean;
+}
+
+function bodyDetail(body: unknown): string | undefined {
+  if (typeof body !== 'string' || !body.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown } | unknown; message?: unknown; detail?: unknown };
+    const candidate =
+      (parsed?.error && typeof parsed.error === 'object' ? (parsed.error as { message?: unknown }).message : undefined) ??
+      (typeof parsed?.error === 'string' ? parsed.error : undefined) ??
+      parsed?.message ??
+      parsed?.detail;
+    if (typeof candidate === 'string' && candidate.trim()) return scrubDiagnostic(candidate);
+  } catch {
+    // Non-JSON response body: scrub bounded prefix.
+  }
+  return scrubDiagnostic(body.slice(0, 400));
+}
+
+export function classifyProviderError(error: unknown): ProviderFailureInfo {
+  if (!error || typeof error !== 'object') {
+    const msg = typeof error === 'string' && error.trim() ? scrubDiagnostic(error) : 'Unknown error';
+    return { category: 'unknown', label: 'Unknown provider error', message: msg };
+  }
+  const rec = error as {
+    type?: unknown;
+    message?: unknown;
+    status?: unknown;
+    _tag?: unknown;
+    response?: { body?: unknown };
+  };
+  const status = typeof rec.status === 'number' && Number.isInteger(rec.status) ? rec.status : undefined;
+  const errType = typeof rec.type === 'string' ? rec.type : typeof rec._tag === 'string' ? rec._tag : '';
+  const baseMsg = typeof rec.message === 'string' && rec.message.trim() ? scrubDiagnostic(rec.message) : '';
+  const detail = bodyDetail(rec.response?.body);
+  const combined =
+    baseMsg && detail && !baseMsg.toLowerCase().includes(detail.toLowerCase()) && /^(provider returned error|unknown error)$/i.test(baseMsg)
+      ? `${baseMsg}: ${detail}`
+      : baseMsg || detail || 'Unknown error';
+  const hay = `${errType} ${combined}`.toLowerCase();
+
+  let category: ProviderErrorCategory = 'unknown';
+  let label = 'Unknown provider error';
+  if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|authentication|invalid api key/.test(hay)) {
+    category = 'auth';
+    label = 'Authentication failure';
+  } else if (status === 429 || /rate[_ -]?limit|too many requests/.test(hay)) {
+    category = 'rate_limit';
+    label = 'Rate limited';
+  } else if (status === 402 || /insufficient[_ -]?quota|quota exceeded|allowance exhausted|billing/.test(hay)) {
+    category = 'quota';
+    label = 'Allowance or quota exhausted';
+  } else if (status === 404 || /model[_ -]?not[_ -]?found|model.*unavailable/.test(hay)) {
+    category = 'model_unavailable';
+    label = 'Model unavailable';
+  } else if (status === 408 || status === 504 || classifyError(error) === 'timeout') {
+    category = 'timeout';
+    label = 'Request timeout';
+  } else if (classifyError(error) === 'unreachable') {
+    category = 'connection';
+    label = 'Connection failure';
+  } else if (status === 400 || status === 422 || /invalid[_ -]?request|unsupported/.test(hay)) {
+    category = 'unsupported';
+    label = 'Unsupported request or capability';
+  } else if ((status !== undefined && status >= 500) || /server[_ -]?error|internal error|bad gateway|service unavailable/.test(hay)) {
+    category = 'server';
+    label = 'Server-side failure';
+  } else if (/provider|api/.test(errType.toLowerCase())) {
+    category = 'provider_rejected';
+    label = 'Provider rejection';
+  }
+
+  return {
+    category,
+    label,
+    ...(status !== undefined ? { status } : {}),
+    message: combined,
+  };
+}
+
+export function formatOpenCodeFailure(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const rec = error as { message?: unknown; status?: unknown; type?: unknown; response?: { body?: unknown } };
+    if (rec.message === '' && rec.status === undefined && !rec.response?.body) return '';
+    const info = classifyProviderError(error);
+    const hasStructured =
+      info.status !== undefined ||
+      (typeof rec.type === 'string' && rec.type.length > 0) ||
+      (typeof rec.response?.body === 'string' && rec.response.body.trim().length > 0);
+    if (!hasStructured) {
+      return typeof rec.message === 'string' ? redactSecrets(rec.message) : info.message;
+    }
+    const statusPart = info.status !== undefined ? ` (HTTP ${info.status})` : '';
+    return `${info.label}${statusPart}: ${info.message}`;
+  }
+  const info = classifyProviderError(error);
+  return info.message;
+}
+
 /** One short line with secrets, long opaque strings and home directories removed. */
 export function safeErrorText(error: unknown): string {
   const first =

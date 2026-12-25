@@ -1,6 +1,7 @@
 // One chat tab: its session, transcript, model selection and sending.
 import { makeBookmarkPreview } from '../core/bookmarks';
 import { versionNote } from '../core/compatibility';
+import { formatOpenCodeFailure } from '../core/errors';
 import { parseSlash } from '../core/slash';
 import {
   cleanRef,
@@ -153,6 +154,8 @@ export class Chat {
   private subagentCount?: { sessionID: string; count: number };
   private insightReads = 0;
   private lastActivityAt?: number;
+  private retry?: ViewState['retry'];
+  private continuingAfterRestart = false;
   /** Armed by stop() so a queued inbox item is dispatched once interruption is confirmed. */
   private dispatchAfterStopSessionID?: string;
   private dispatchingAfterStop = false;
@@ -326,6 +329,8 @@ export class Chat {
       title: this.session?.title,
       ...(typeof this.lastActivityAt === 'number' ? { lastActivityAt: this.lastActivityAt } : {}),
       busy: this.busy,
+      ...(this.retry ? { retry: this.retry } : {}),
+      ...(this.continuingAfterRestart ? { continuingAfterRestart: true } : {}),
       selection: {
         agent: this.shownAgent(selection),
         model: catalog
@@ -618,7 +623,13 @@ export class Chat {
       this.busy = active ? id in active : this.hub.active.has(id);
       this.runUnknown = !active && !this.busy;
       if (this.runUnknown) this.hub.ui.log(`could not tell whether ${id} is running`);
-      if (!this.busy) this.running = undefined;
+      if (!this.busy) {
+        this.running = undefined;
+        this.retry = undefined;
+        this.continuingAfterRestart = false;
+      } else if (reloading && !this.running && !this.retry) {
+        this.continuingAfterRestart = true;
+      }
       this.queued = new Map(
         (inbox as any[])
           .filter((entry) => entry.type === 'user')
@@ -1502,9 +1513,23 @@ export class Chat {
       case 'session.step.started': {
         this.runEvents++;
         this.busy = true;
+        this.retry = undefined;
+        this.continuingAfterRestart = false;
         this.running = { agent: data.agent, model: data.model };
         const changed = this.transcript.apply(type, data);
         if (changed) this.postItem(changed);
+        break;
+      }
+      case 'session.retry.scheduled': {
+        this.runEvents++;
+        this.busy = true;
+        const route = this.running?.model ? `${this.running.model.providerID}/${this.running.model.id}` : undefined;
+        this.hub.recordFailure('retry', data.error, route);
+        this.retry = {
+          ...(typeof data.attempt === 'number' ? { attempt: data.attempt } : {}),
+          ...(typeof data.at === 'number' ? { at: data.at } : {}),
+          reason: formatOpenCodeFailure(data.error),
+        };
         break;
       }
       case 'session.moved':
@@ -1527,10 +1552,16 @@ export class Chat {
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':
+        if (type === 'session.execution.failed') {
+          const route = this.running?.model ? `${this.running.model.providerID}/${this.running.model.id}` : undefined;
+          this.hub.recordFailure('turn', data.error, route);
+        }
         this.runEvents++;
         this.runUnknown = false;
         this.busy = false;
         this.running = undefined;
+        this.retry = undefined;
+        this.continuingAfterRestart = false;
         this.submitted = undefined;
         this.compacting = false;
         this.lastActivityAt = Date.now();

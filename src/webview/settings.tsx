@@ -158,7 +158,16 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
         <p class="desc">The version shown is the running service's, which may not change until the service restarts.</p>
       </div>
       <div class="card">
-        <Row title="Diagnostics & Recovery" desc="Diagnostics copy versions, the connection state and counts.">
+        <Row
+          title="Diagnostics & Recovery"
+          desc="Reconnect re-attaches without stopping OpenCode. Restart OpenCode Server stops and restarts only a server launched by this Ignition window."
+        >
+          <button class="secondary" onClick={() => act({ type: 'reconnect' })}>
+            Reconnect
+          </button>
+          <button class="secondary" onClick={() => act({ type: 'restartServer' })}>
+            Restart OpenCode Server...
+          </button>
           <button class="secondary" onClick={() => act({ type: 'copyDiagnostics' })}>
             Copy Diagnostics
           </button>

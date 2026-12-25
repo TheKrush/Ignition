@@ -2,7 +2,7 @@
 // running sessions and the session list.
 import { readBookmarkStore, removeBookmarkEntry, toggleBookmarkEntry, type BookmarkEntry } from '../core/bookmarks';
 import { slashEntries, type SlashEntry } from '../core/slash';
-import { safeErrorText } from '../core/errors';
+import { classifyProviderError, safeErrorText, type ProviderErrorCategory } from '../core/errors';
 import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
 import { modelLabel, type Catalog, type ModelRef } from '../core/models';
 import type { FormView, PermissionView, SubagentStatus, SubagentView, ViewState } from '../core/protocol';
@@ -117,6 +117,16 @@ export class Hub {
   private activity?: Map<string, boolean>;
   private disposed = false;
   private requestsLoad = 0;
+  /** Bounded ring buffer of sanitized failure diagnostics (never stores prompts, raw bodies, or secrets). */
+  private readonly failureLog: {
+    at: number;
+    category: ProviderErrorCategory;
+    status?: number;
+    message: string;
+    route?: string;
+    operation: string;
+    connection: Hub['connection']['status'];
+  }[] = [];
   /** Session-allowance replies on their way or accepted, so none is sent twice. */
   private readonly answered = new Set<string>();
   /** Those that failed: the user is asked instead of trying again unseen. */
@@ -928,14 +938,69 @@ export class Hub {
     }, delay);
   }
 
+  serverActivitySummary(now = Date.now()): {
+    connectionStatus: Hub['connection']['status'];
+    activeSessions: number;
+    pendingRequests: number;
+    queuedMessages: number;
+    imminentSchedules: number;
+  } {
+    let queuedMessages = 0;
+    for (const chat of this.chats) queuedMessages += chat.state().queued.length;
+    const imminentSchedules =
+      this.scheduler
+        ?.list()
+        .filter((entry) => (entry.status === 'pending' || entry.status === 'waiting' || entry.status === 'sending') && entry.at - now <= 5 * 60_000)
+        .length ?? 0;
+    return {
+      connectionStatus: this.connection.status,
+      activeSessions: this.active.size,
+      pendingRequests: this.permissions.length + this.forms.length,
+      queuedMessages,
+      imminentSchedules,
+    };
+  }
+
+  recordFailure(operation: string, error: unknown, route?: string): void {
+    const info = classifyProviderError(error);
+    const now = Date.now();
+    const prev = this.failureLog[this.failureLog.length - 1];
+    if (prev && now - prev.at < 2000 && prev.operation === operation && prev.category === info.category && prev.message === info.message) {
+      return;
+    }
+    const entry = {
+      at: now,
+      category: info.category,
+      ...(info.status !== undefined ? { status: info.status } : {}),
+      message: info.message,
+      ...(route ? { route } : {}),
+      operation,
+      connection: this.connection.status,
+    };
+    this.failureLog.push(entry);
+    if (this.failureLog.length > 10) this.failureLog.shift();
+    const statusText = entry.status !== undefined ? ` (HTTP ${entry.status})` : '';
+    const routeText = entry.route ? ` | route: ${entry.route}` : '';
+    this.ui.log(`[${new Date(now).toISOString()}] [${operation}] ${info.label}${statusText}${routeText} | ${info.message}`);
+  }
+
   /** Safe to share: no prompts, replies, paths, addresses or credentials. */
   diagnostics(): string {
-    return [
+    const base = [
       `connection: ${this.connection.status}`,
       `models: ${this.catalog?.models.length ?? 0}, agents: ${this.catalog?.agents.length ?? 0}`,
       `open chats: ${this.chats.size}, running sessions: ${this.active.size}`,
       `pending permissions: ${this.permissions.length}, questions: ${this.forms.length}`,
-    ].join('\n');
+    ];
+    if (this.failureLog.length) {
+      base.push('recent failures (sanitized):');
+      for (const f of this.failureLog.slice(-5)) {
+        const statusPart = f.status !== undefined ? ` HTTP ${f.status}` : '';
+        const routePart = f.route ? ` route=${f.route}` : '';
+        base.push(`  - ${new Date(f.at).toISOString()} [${f.operation}] ${f.category}${statusPart}${routePart}: ${f.message}`);
+      }
+    }
+    return base.join('\n');
   }
 
   dispose(): void {

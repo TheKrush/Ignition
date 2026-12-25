@@ -147,6 +147,12 @@ export interface SubagentView {
   parentID: string;
 }
 
+export interface RetryView {
+  attempt?: number;
+  at?: number;
+  reason: string;
+}
+
 export interface ViewState {
   /** Prompts scheduled for this chat. */
   scheduled?: ScheduledView[];
@@ -172,6 +178,10 @@ export interface ViewState {
   /** Epoch ms of the last recorded session activity (idle or updated time). */
   lastActivityAt?: number;
   busy: boolean;
+  /** Present while OpenCode is actively waiting to retry a failed step. */
+  retry?: RetryView;
+  /** True when reconnected/restarted into an active execution before new step output arrives. */
+  continuingAfterRestart?: boolean;
   selection: {
     agent?: string;
     model?: string;

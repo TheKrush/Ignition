@@ -1112,10 +1112,38 @@ summary:active {
 
 .failure {
   margin: 6px 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--vscode-errorForeground);
-  background: var(--vscode-inputValidation-errorBackground, var(--code-bg));
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--vscode-errorForeground, #f14c4c);
+  border-radius: 6px;
+  background: var(--surface-card, var(--vscode-editorWidget-background));
   overflow-wrap: anywhere;
+}
+
+.failure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.failure-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--vscode-errorForeground, #f14c4c);
+  border: 1px solid var(--vscode-errorForeground, #f14c4c);
+  flex-shrink: 0;
+}
+
+.failure-body {
+  color: var(--vscode-foreground);
+  line-height: 1.45;
 }
 
 .footer {

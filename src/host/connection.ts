@@ -2,7 +2,7 @@
 import { OpenCode } from '@opencode/client/promise';
 import { Service } from '@opencode/client/service';
 import { classifyError, safeErrorText } from '../core/errors';
-import { safeToStart, startService, type Endpoint } from './service';
+import { restartManagedService, safeToStart, startService, type Endpoint } from './service';
 
 export type { Endpoint };
 
@@ -78,10 +78,24 @@ export class Connection {
     void this.loop();
   }
 
+  currentEndpoint(): Endpoint | undefined {
+    return this.endpoint;
+  }
+
   /** Drops the current stream, or skips the backoff wait, and connects again. */
   retry(): void {
     this.stream?.abort();
     this.wake?.();
+  }
+
+  async restartManaged(signal?: AbortSignal): Promise<Endpoint> {
+    this.stream?.abort();
+    const combined = signal ? AbortSignal.any([this.abort.signal, signal]) : this.abort.signal;
+    const next = await restartManagedService([this.command(), 'serve', '--service'], combined, { endpoint: this.endpoint });
+    this.endpoint = next;
+    this.strikes = 0;
+    this.retry();
+    return next;
   }
 
   dispose(): void {

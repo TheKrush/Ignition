@@ -1634,20 +1634,34 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
   const parts = last?.kind === 'assistant' && !last.done ? last.parts : [];
   const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
   const waiting = state.permissions.length ? 'Waiting for your approval' : state.forms.length ? 'Waiting for your answer' : undefined;
+  const retryText = state.retry
+    ? [
+        state.retry.at !== undefined && state.retry.at > now
+          ? `Retrying in ${Math.max(1, Math.ceil((state.retry.at - now) / 1000))}s`
+          : 'Retrying',
+        state.retry.attempt !== undefined ? `attempt ${state.retry.attempt}` : undefined,
+        state.retry.reason,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
   const phase =
     waiting ??
-    (tool?.type === 'tool'
-      ? `Running ${tool.name}`
-      : parts[parts.length - 1]?.type === 'text'
-        ? 'Writing the response'
-        : parts[parts.length - 1]?.type === 'reasoning'
-          ? 'Thinking'
-          : 'Working');
+    retryText ??
+    (state.continuingAfterRestart
+      ? 'Continuing after restart'
+      : tool?.type === 'tool'
+        ? `Running ${tool.name}`
+        : parts[parts.length - 1]?.type === 'text'
+          ? 'Writing the response'
+          : parts[parts.length - 1]?.type === 'reasoning'
+            ? 'Thinking'
+            : 'Working');
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
   return (
-    <div class={`working ${waiting ? 'waiting' : ''}`}>
+    <div class={`working ${waiting ? 'waiting' : state.retry ? 'retrying' : ''}`}>
       {/* Only the phase is announced; a counting clock would never stop talking. */}
-      <span role="status">{phase}...</span>
+      <span role="status">{retryText ? phase : `${phase}...`}</span>
       <span aria-hidden="true" title="Since your last message">
         {elapsed}
       </span>

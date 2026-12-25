@@ -1,6 +1,6 @@
 // Builds the chat transcript from OpenCode's stored messages and live events.
 import type { ModelRef } from './models';
-import { redactSecrets } from './errors';
+import { formatOpenCodeFailure, redactSecrets } from './errors';
 
 // Provider and tool errors can quote a request, credentials included.
 const shownError = (message: string | undefined) => (message === undefined ? undefined : redactSecrets(message));
@@ -128,7 +128,7 @@ export function fromMessage(message: Data): Item | undefined {
         agent: message.agent,
         model: message.model,
         parts,
-        error: shownError(message.error?.message),
+        error: message.error ? formatOpenCodeFailure(message.error) : undefined,
         done: message.time?.completed !== undefined,
         ...(typeof message.time?.created === 'number' ? { startedAt: message.time.created } : {}),
         ...(typeof message.time?.completed === 'number' ? { endedAt: message.time.completed } : {}),
@@ -136,7 +136,13 @@ export function fromMessage(message: Data): Item | undefined {
     }
     case 'idle':
       if (message.outcome === 'failed') {
-        return { kind: 'notice', id: message.id, tone: 'error', outcome: 'failed', text: shownError(message.error?.message) ?? 'The turn failed.' };
+        return {
+          kind: 'notice',
+          id: message.id,
+          tone: 'error',
+          outcome: 'failed',
+          text: message.error ? formatOpenCodeFailure(message.error) : 'The turn failed.',
+        };
       }
       return message.outcome === 'interrupted'
         ? { kind: 'notice', id: message.id, tone: 'info', outcome: 'interrupted', text: 'Stopped.' }
@@ -305,7 +311,7 @@ export class Transcript {
       item.done = true;
     } else if (group === 'step' && action === 'failed') {
       item.done = true;
-      item.error = shownError(data.error?.message) ?? 'The model request failed.';
+      item.error = data.error ? formatOpenCodeFailure(data.error) : 'The model request failed.';
     } else {
       return undefined;
     }

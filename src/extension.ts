@@ -8,6 +8,7 @@ import type { Chat } from './host/chat';
 import { isActive, type ScheduledPrompt } from './core/schedule';
 import { fileClaims, Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
+import { inspectOwnership } from './host/service';
 import { isInsideReal, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, tabActivityState, type TabActivityState } from './host/hub';
@@ -825,6 +826,57 @@ export function activate(context: vscode.ExtensionContext): void {
       (await targetChat('Copy the last response of which chat?', () => true))?.copyResponse(),
     ),
     command('reconnect', () => (connection.retry(), wake())),
+    command('restartServer', async () => {
+      const ownership = await inspectOwnership(connection.currentEndpoint());
+      if (ownership.kind !== 'managed') {
+        const choice = await vscode.window.showWarningMessage(
+          `Ignition cannot safely restart this OpenCode server: ${ownership.reason} Restart it from OpenCode's terminal or service manager, then choose Reconnect.`,
+          { modal: true },
+          'Reconnect',
+          'Open Settings',
+        );
+        if (choice === 'Reconnect') connection.retry();
+        else if (choice === 'Open Settings') void vscode.commands.executeCommand('ignition.openSettings');
+        return;
+      }
+
+      const activity = hub.serverActivitySummary();
+      const details: string[] = [];
+      if (activity.connectionStatus !== 'ready') {
+        details.push('Full server activity could not be confirmed because the connection is not ready.');
+      } else {
+        if (activity.activeSessions > 0) details.push(`${activity.activeSessions} active session(s)/subagent(s)`);
+        if (activity.pendingRequests > 0) details.push(`${activity.pendingRequests} pending permission/question request(s)`);
+        if (activity.queuedMessages > 0) details.push(`${activity.queuedMessages} queued/steering message(s)`);
+        if (activity.imminentSchedules > 0) details.push(`${activity.imminentSchedules} scheduled prompt(s) due within 5 minutes`);
+      }
+      const warning = [
+        `Restart the OpenCode server (PID ${ownership.info.pid})?`,
+        'Restarting may interrupt work across ALL clients connected to this server, not only the current chat. Active turns, native inbox items, and running subagents may not survive a restart; persisted conversation history, bookmarks, and scheduled-prompt records are preserved.',
+        details.length ? `Current window state: ${details.join(', ')}.` : 'No active work is reported in this window.',
+      ].join('\n\n');
+
+      const confirmed = await vscode.window.showWarningMessage(warning, { modal: true }, 'Restart Server');
+      if (confirmed !== 'Restart Server') return;
+
+      try {
+        await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: 'Ignition: Restarting OpenCode Server...', cancellable: true },
+          async (_progress, token) => {
+            const controller = new AbortController();
+            const sub = token.onCancellationRequested(() => controller.abort());
+            try {
+              await connection.restartManaged(controller.signal);
+            } finally {
+              sub.dispose();
+            }
+          },
+        );
+        void vscode.window.showInformationMessage('Ignition: OpenCode server restarted and reconnected.');
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Ignition: Could not restart OpenCode server: ${errorText(error)}`);
+      }
+    }),
     command('showLog', () => output.show(true)),
     command('copyDiagnostics', () =>
       ui.copy(

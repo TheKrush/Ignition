@@ -134,6 +134,7 @@ const PLAIN = [
   'update',
   'reload',
   'reconnect',
+  'restartServer',
   'showLog',
   'copyDiagnostics',
   'changePath',

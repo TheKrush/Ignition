@@ -132,6 +132,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
       case 'reload':
         return (await management.reload()) ? 'OpenCode reloaded its workspace locations.' : undefined;
       case 'reconnect':
+      case 'restartServer':
       case 'showLog':
       case 'copyDiagnostics':
         return void (await vscode.commands.executeCommand(`ignition.${request.type}`));
