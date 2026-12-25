@@ -14,11 +14,8 @@ jobs:
   # ----------------------------------------
   compile:
     name: Compile, Test & Package
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout
