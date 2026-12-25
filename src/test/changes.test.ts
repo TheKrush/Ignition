@@ -141,6 +141,35 @@ test('readInsights checks latest turn when multi-turn range returns empty, and C
   assert.equal(chat.state().changesUnavailable, undefined);
 });
 
+test('Chat refreshes session changes on session.step.ended and file-modifying session.tool.success events', async () => {
+  const { hub, client, chat } = await readyHub();
+  client.message.list = async () => ({
+    data: [{ id: 'u1', type: 'user', text: 'edit it', time: { created: 1 } }],
+    cursor: {},
+  });
+  let diffList: any[] = [];
+  (client.session as any).diff = async () => diffList;
+
+  await chat.open('ses_1');
+  await chat.refreshChanges();
+  assert.equal(chat.state().changes?.files, 0);
+
+  diffList = [{ file: 'src/edited.ts', status: 'modified', additions: 4, deletions: 2, patch: '@@' }];
+  // Read-only tool should not trigger an extra diff refresh, whereas edit/write and step.ended should.
+  hub.onEvent({ type: 'session.tool.success', data: { sessionID: 'ses_1', name: 'read' } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(chat.state().changes?.files, 0);
+
+  hub.onEvent({ type: 'session.tool.success', data: { sessionID: 'ses_1', name: 'edit' } });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(chat.state().changes, { files: 1, added: 4, removed: 2, scope: 'session' });
+
+  diffList = [{ file: 'src/edited.ts', status: 'modified', additions: 8, deletions: 2, patch: '@@' }];
+  hub.onEvent({ type: 'session.step.ended', data: { sessionID: 'ses_1' } });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(chat.state().changes, { files: 1, added: 8, removed: 2, scope: 'session' });
+});
+
 test('parseChangesRequest validates webview requests', () => {
   assert.deepEqual(parseChangesRequest({ type: 'ready' }), { type: 'ready' });
   assert.deepEqual(parseChangesRequest({ type: 'refresh' }), { type: 'refresh' });

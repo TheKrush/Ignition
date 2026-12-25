@@ -4,6 +4,21 @@ import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
 import { MAX_SCHEDULED_TEXT } from '../core/schedule';
 import { post } from './vscode';
 
+export function PencilIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M11.3 2.2a1.4 1.4 0 0 1 2 2L5.6 11.9l-2.9.8.8-2.9 7.8-7.6Z"
+      />
+    </svg>
+  );
+}
+
 export function ClockIcon() {
   return (
     <svg class="clock" viewBox="0 0 16 16" aria-hidden="true">
@@ -262,8 +277,14 @@ export function ScheduledPendingCard({
       )}
       {(status === 'pending' || stopped) && act('sendNow', stopped ? 'Retry now' : 'Send now')}
       {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
-        <button type="button" class="link" onClick={() => onEdit(entry.id)}>
-          Edit
+        <button
+          type="button"
+          class="pending-edit"
+          aria-label="Edit scheduled prompt"
+          title="Edit scheduled prompt"
+          onClick={() => onEdit(entry.id)}
+        >
+          <PencilIcon />
         </button>
       )}
       {status === 'cancelled' && act('restore', 'Restore')}

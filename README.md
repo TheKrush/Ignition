@@ -13,30 +13,24 @@ They are separate extensions. Ignition does not need PromptFuel.
 
 ## Features
 
-- **Chats in editor tabs, history in the sidebar** — every conversation is its own tab. The Ignition sidebar lists the chats for the current folder, with folders, pins, search, archive, rename and delete. For a long history, **Load All Chats** and **Archive Older Chats...** (previewed, leaves pinned and filed chats alone, can be undone) are in the sidebar's `...` menu.
-- **Side bar chat** — move a chat to a side bar view and back, and switch which chat it shows. With several workspace folders open, you choose which one Ignition works in.
-- **Context and changes** — see by the message box how full the context is, compact a conversation, and open the patches of the last turn from its reply.
-- **Settings** — Ignition's preferences plus OpenCode's providers, models, agents, saved permissions, MCP servers and version, in one tab. Changing an agent's model there writes OpenCode's global configuration, after you confirm.
-- **Model selection you can check** — the picker shows the model Ignition will send and why ("from agent plan", "your pick", "OpenCode default"). Each reply records the model OpenCode actually used, and a mismatch is flagged.
-- **Agents, models and reasoning variants** — one searchable picker for agent and model, with starred favorites, recent picks and a provider filter for large catalogs. Aliases show the upstream model behind them.
-- **Streaming Markdown** — syntax-highlighted code with Copy and Insert, and copy buttons for your messages and for a whole answer as Markdown. A finished answer shows how long it took.
-- **Context** — attach the editor selection, workspace files (`@`), files and images from disk, or paste an image.
-- **Tool activity** — thinking and tool calls are folded into one line between pieces of the reply; open it for each call's input and output. It stays open while running or after a failure. Running subagents are counted by the message box.
-- **Commands and skills** — type `/` for OpenCode's commands and skills, and Ignition's own `/new`, `/compact`, `/model` and `/agent`. A command comes from OpenCode or the project and can run shell commands or change the agent or model.
-- **Permissions and questions** — answer them in the chat: allow once, allow for this session, always allow in this project (after confirming what OpenCode will save), or deny with an optional note. A notification tells you when a chat that is not open is waiting (`ignition.notifications`).
-- **Stop, steer and queue** — stop a response, or send a follow-up while it runs. **Steer** is read before the response's next model call, such as between tool calls; OpenCode does not cut off text already being written, so a reply with no further steps finishes first and then continues with your message. **Queue** waits until the response finishes (`ignition.followUpDelivery`; Alt+Enter uses the other way). To redirect a response immediately, stop it and send.
-- **Uses your OpenCode setup** — Ignition attaches to OpenCode's background service, so configuration, sign-ins and history are shared with the OpenCode terminal app.
-- **Native look** — follows your VS Code theme.
+- **Three chat surfaces & native placement** — open conversations in editor tabs, the embedded sidebar chat, or the dedicated bottom-panel chat, and move views between the panel and sidebars using VS Code's native view controls. Editor tabs show full-color lightning bolt activity indicators (neutral idle, blue running, amber needs-attention).
+- **Session navigation** — the Ignition sidebar lists chats for the current workspace with folders, pins, server search, pagination, archive, inline rename (title or pencil), and a header history picker. Multiple Ignition windows and the OpenCode terminal can observe the same session concurrently.
+- **Context, cache & change review** — see context window utilization, observed cache stats, and session inactivity near the composer, compact conversations, and click the header change summary (`+N −M` or `Changes`) to open a dedicated read-only Session Changes panel backed by OpenCode's `session.diff` (parent-session recorded snapshots; unrelated workspace edits are excluded, and subagent edits outside parent snapshots may not appear).
+- **Bookmarks & subagent inspector** — bookmark individual assistant responses (stored locally per workspace in `workspaceState`) and inspect associated subagent sessions (`waiting`, `running`, `completed`, `failed`, `interrupted`, `unknown`) with child/parent navigation. Wide conversations (`>= 960 px`) dock these in a shared detail panel; narrower views use compact popovers.
+- **Agent, model & reasoning separation** — distinct composer chips for configured Agent, selected Model (with alphabetical favorites, recent models, and provider attribution), and capability-aware Reasoning effort where advertised by the model. Each reply records the model OpenCode actually ran.
+- **Responsive layout & Markdown** — adaptive, focused, and full-width conversation modes, right-aligned collapsible user prompts, syntax-highlighted code with Copy/Insert, per-response Copy/Bookmark controls, and folded thinking/tool activity groups.
+- **Queue-first follow-ups & explicit steering** — pressing Enter while busy queues your message behind the current turn; promote a queued message with **Steer now** when you want it delivered at the next execution boundary, or **Stop** to interrupt.
+- **Permissions, questions & onboarding** — answer permission approvals and interactive questions inline, and get contextual setup/recovery guidance when no workspace, OpenCode connection, or model is available.
+- **Settings & OpenCode integration** — manage Ignition preferences and OpenCode providers, models, agents, saved permissions, MCP servers, and service status in one tab.
 
 ## Scheduled Prompts
 
-Use the clock beside **Send** to send a prompt to the current chat once, at a later time: pick a shortcut such as **In 2h** or a local date and time, and confirm. Pending prompts appear above the message box, where you can change, send, cancel or restore them; **Ignition: Scheduled Prompts** (also the clock on the chat list and side bar chat) lists them across chats.
+Use the **calendar-clock** icon beside **Send** to schedule a one-time continuation in the current chat: pick a shortcut (such as **In 2h**) or a local date and time (submitted with `Ctrl+Enter`/`Cmd+Enter`). Scheduled, queued, and steering messages appear in one unified pending-message stack above the composer ordered with next expected delivery at the top.
 
-- The prompt is sent with the model the chat has selected when it is sent, not when you schedule it. Attachments and `/` commands cannot be scheduled.
+- Scheduled prompts are executed by Ignition's extension-host scheduler using the conversation's selected agent, model, and reasoning variant at execution time, and are always sent with `queue` delivery (never steering).
 - VS Code must stay open and the computer awake. More than 5 minutes late, a prompt is marked **Missed** and waits for you.
-- A busy chat is waited for; a scheduled prompt never steers a running response. Permission requests work as usual.
-- If it is not known whether OpenCode received a prompt, it is not sent again unless you ask, and **Retry now** checks the chat first.
-- A scheduled prompt belongs to the workspace folder it was made in and is sent only from there.
+- Submitted cards dismiss automatically; missed, failed, uncertain, and cancelled cards stay until acted upon.
+- A scheduled prompt belongs to the workspace folder it was created in and uses atomic lockfile claims to prevent duplicate dispatch across windows in the same profile.
 
 ![The Schedule prompt dialog with the target chat, the prompt, time shortcuts, date and time fields and the confirmation](docs/images/ignition-scheduled.png)
 

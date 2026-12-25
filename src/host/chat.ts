@@ -1559,10 +1559,31 @@ export class Chat {
         this.compacting = false;
         this.fail('Could not compact the chat', data.error?.message ?? 'compaction failed');
         break;
+      case 'session.step.ended': {
+        const changed = this.transcript.apply(type, data);
+        if (changed) this.postItem(changed);
+        if (this.hub.client) {
+          void this.refreshInsights(this.hub.client, session.id, data.cost ?? this.insights?.context?.cost);
+        }
+        return;
+      }
       case 'session.step.succeeded':
+      case 'session.usage.recorded':
       case 'session.usage.updated': {
         if (this.hub.client) {
           void this.refreshInsights(this.hub.client, session.id, data.cost ?? this.insights?.context?.cost);
+        }
+        return;
+      }
+      case 'session.tool.success': {
+        const changed = this.transcript.apply(type, data);
+        if (changed) this.postItem(changed);
+        if (
+          this.hub.client &&
+          typeof data.name === 'string' &&
+          /^(edit|write|apply_patch|patch|bash|delete)$/i.test(data.name)
+        ) {
+          void this.refreshInsights(this.hub.client, session.id, this.insights?.context?.cost);
         }
         return;
       }

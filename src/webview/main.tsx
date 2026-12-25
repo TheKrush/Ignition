@@ -8,7 +8,7 @@ import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Pref
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
-import { ClockIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
+import { ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -330,21 +330,6 @@ function GearIcon() {
   );
 }
 
-function PencilIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-      <path
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5.2 12.8l-2.7.7.7-2.7z"
-      />
-    </svg>
-  );
-}
-
 function HistoryIcon() {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -601,7 +586,143 @@ function HeaderBookmarkIcon({ filled }: { filled: boolean }) {
   );
 }
 
-function BookmarkNavigator({ state }: { state: ViewState }) {
+const DETAIL_PANEL_MIN_WIDTH = 960;
+type DetailTab = 'bookmarks' | 'agents';
+
+function BookmarksBody({
+  bookmarks,
+  jumpingKey,
+  jumpError,
+  onJump,
+  onRemove,
+}: {
+  bookmarks: readonly NonNullable<ViewState['bookmarks']>[number][];
+  jumpingKey?: string;
+  jumpError?: string;
+  onJump: (key: string) => void;
+  onRemove: (key: string) => void;
+}) {
+  return (
+    <>
+      {jumpError && (
+        <div class="bookmarks-notice error" role="alert">
+          {jumpError}
+        </div>
+      )}
+      {bookmarks.length === 0 ? (
+        <div class="bookmarks-empty">No bookmarked responses in this chat yet.</div>
+      ) : (
+        <ul class="bookmarks-list" role="list">
+          {bookmarks.map((entry) => (
+            <li key={entry.key} class="bookmark-item">
+              <button
+                type="button"
+                class="bookmark-jump"
+                disabled={jumpingKey === entry.key}
+                title={entry.preview}
+                onClick={() => onJump(entry.key)}
+              >
+                <span class="bookmark-preview">{entry.preview}</span>
+                <span class="bookmark-age">
+                  {jumpingKey === entry.key ? 'Loading…' : formatAge(entry.at)}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="bookmark-remove"
+                aria-label="Remove bookmark"
+                title="Remove bookmark"
+                onClick={() => onRemove(entry.key)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function SubagentsBody({
+  items,
+  loading,
+  error,
+  disconnected,
+  now,
+  onSelect,
+}: {
+  items: readonly SubagentView[];
+  loading: boolean;
+  error?: string;
+  disconnected: boolean;
+  now: number;
+  onSelect: (sessionID: string) => void;
+}) {
+  if (error || disconnected) {
+    return (
+      <div class="agents-state error" role="alert">
+        <span>{error ?? 'OpenCode is not connected.'}</span>
+      </div>
+    );
+  }
+  if (loading && items.length === 0) {
+    return <div class="agents-state">Loading subagents…</div>;
+  }
+  if (items.length === 0) {
+    return <div class="agents-state">No associated subagents recorded.</div>;
+  }
+  return (
+    <ul class="agents-list" role="list">
+      {items.map((item) => {
+        const elapsed =
+          typeof item.startedAt === 'number'
+            ? item.status === 'running' || item.status === 'waiting'
+              ? formatDurationShort(now - item.startedAt)
+              : typeof item.endedAt === 'number' && item.endedAt >= item.startedAt
+                ? formatDurationShort(item.endedAt - item.startedAt)
+                : undefined
+            : undefined;
+        const identityParts = [item.model, item.agent].filter(Boolean);
+        const statusParts = [subagentStatusLabel(item), elapsed].filter(Boolean);
+        return (
+          <li key={item.id} class="agent-list-item">
+            <button
+              type="button"
+              class={`agent-row ${item.status}`}
+              title={`Open subagent conversation: ${item.title}${item.agent ? `\nAgent: ${item.agent}` : ''}`}
+              onClick={() => onSelect(item.id)}
+            >
+              <span class={`agent-glyph ${item.status}`} aria-hidden="true">
+                {subagentGlyph(item.status)}
+              </span>
+              <span class="agent-info">
+                <span class="agent-title">{item.title}</span>
+                {identityParts.length > 0 && <span class="agent-meta-primary">{identityParts.join(' · ')}</span>}
+                <span class="agent-meta-status">{statusParts.join(' · ')}</span>
+              </span>
+              <span class="agent-chevron" aria-hidden="true">
+                {'\u203A'}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function BookmarkNavigator({
+  state,
+  wide,
+  dockedOpen,
+  onToggleDocked,
+}: {
+  state: ViewState;
+  wide: boolean;
+  dockedOpen: boolean;
+  onToggleDocked: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [jumpingKey, setJumpingKey] = useState<string | undefined>();
   const [jumpError, setJumpError] = useState<string | undefined>();
@@ -614,6 +735,10 @@ function BookmarkNavigator({ state }: { state: ViewState }) {
     setJumpingKey(undefined);
     setJumpError(undefined);
   }, [state.sessionID]);
+
+  useEffect(() => {
+    if (wide && open) setOpen(false);
+  }, [wide, open]);
 
   useEffect(() => {
     const listen = (event: MessageEvent<HostMessage>) => {
@@ -661,6 +786,7 @@ function BookmarkNavigator({ state }: { state: ViewState }) {
   }, [open]);
 
   if (!state.sessionID) return null;
+  const active = wide ? dockedOpen : open;
 
   return (
     <div class="bookmarks-wrap" ref={root}>
@@ -669,73 +795,57 @@ function BookmarkNavigator({ state }: { state: ViewState }) {
         type="button"
         class={`icon bookmarks-trigger${bookmarks.length > 0 ? ' has-items' : ''}`}
         aria-label={bookmarks.length > 0 ? `Bookmarks (${bookmarks.length})` : 'Bookmarks'}
-        aria-expanded={open}
-        aria-haspopup="dialog"
+        aria-expanded={active}
+        aria-haspopup={wide ? undefined : 'dialog'}
         title={bookmarks.length > 0 ? `Bookmarks (${bookmarks.length})` : 'Bookmarks'}
         onClick={() => {
           setJumpError(undefined);
-          setOpen((was) => !was);
+          if (wide) onToggleDocked();
+          else setOpen((was) => !was);
         }}
       >
         <HeaderBookmarkIcon filled={bookmarks.length > 0} />
         {bookmarks.length > 0 && <span class="bookmark-count">{bookmarks.length}</span>}
       </button>
-      {open && (
+      {!wide && open && (
         <div class="bookmarks-popover" role="dialog" aria-label="Bookmarked responses">
           <div class="bookmarks-head">
             <span class="bookmarks-title">Bookmarks</span>
             <span class="bookmarks-total">{bookmarks.length}</span>
           </div>
-          {jumpError && (
-            <div class="bookmarks-notice error" role="alert">
-              {jumpError}
-            </div>
-          )}
-          {bookmarks.length === 0 ? (
-            <div class="bookmarks-empty">No bookmarked responses in this chat yet.</div>
-          ) : (
-            <ul class="bookmarks-list" role="list">
-              {bookmarks.map((entry) => (
-                <li key={entry.key} class="bookmark-item">
-                  <button
-                    type="button"
-                    class="bookmark-jump"
-                    disabled={jumpingKey === entry.key}
-                    title={entry.preview}
-                    onClick={() => {
-                      setJumpError(undefined);
-                      setJumpingKey(entry.key);
-                      post({ type: 'jumpToBookmark', key: entry.key });
-                    }}
-                  >
-                    <span class="bookmark-preview">{entry.preview}</span>
-                    <span class="bookmark-age">
-                      {jumpingKey === entry.key ? 'Loading…' : formatAge(entry.at)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="bookmark-remove"
-                    aria-label="Remove bookmark"
-                    title="Remove bookmark"
-                    onClick={() => {
-                      setJumpError(undefined);
-                      post({ type: 'removeBookmark', key: entry.key });
-                    }}
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <BookmarksBody
+            bookmarks={bookmarks}
+            jumpingKey={jumpingKey}
+            jumpError={jumpError}
+            onJump={(key) => {
+              setJumpError(undefined);
+              setJumpingKey(key);
+              post({ type: 'jumpToBookmark', key });
+            }}
+            onRemove={(key) => {
+              setJumpError(undefined);
+              post({ type: 'removeBookmark', key });
+            }}
+          />
         </div>
       )}
     </div>
   );
 }
 
-function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean }) {
+function SubagentInspector({
+  state,
+  ready,
+  wide,
+  dockedOpen,
+  onToggleDocked,
+}: {
+  state: ViewState;
+  ready: boolean;
+  wide: boolean;
+  dockedOpen: boolean;
+  onToggleDocked: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<SubagentView[]>([]);
@@ -749,6 +859,10 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
   const waiting = state.agentsWaiting ?? 0;
   const total = state.agentsTotal ?? 0;
   const visible = running > 0 || waiting > 0 || total > 0;
+
+  useEffect(() => {
+    if (wide && open) setOpen(false);
+  }, [wide, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -814,18 +928,21 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
         ref={trigger}
         type="button"
         class="chip agents-chip"
-        aria-expanded={open}
-        aria-haspopup="dialog"
+        aria-expanded={wide ? dockedOpen : open}
+        aria-haspopup={wide ? undefined : 'dialog'}
         disabled={!ready && !open}
         title="Inspect associated subagents"
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => {
+          if (wide) onToggleDocked();
+          else setOpen((was) => !was);
+        }}
       >
         {(waiting > 0 || running > 0) && (
           <span class={`agent-dot ${waiting > 0 ? 'waiting' : 'running'}`} aria-hidden="true" />
         )}
         <span>{chipLabel}</span>
       </button>
-      {open && (
+      {!wide && open && (
         <div class="agents-popover" role="dialog" aria-label="Associated subagents">
           <div class="agents-head">
             <span class="agents-title">Agents</span>
@@ -846,64 +963,172 @@ function SubagentInspector({ state, ready }: { state: ViewState; ready: boolean 
               </button>
             </div>
           </div>
-          {error || disconnected ? (
-            <div class="agents-state error" role="alert">
-              <span>{error ?? 'OpenCode is not connected.'}</span>
-            </div>
-          ) : loading && items.length === 0 ? (
-            <div class="agents-state">Loading subagents…</div>
-          ) : items.length === 0 ? (
-            <div class="agents-state">No associated subagents recorded.</div>
-          ) : (
-            <ul class="agents-list" role="list">
-              {items.map((item) => {
-                const elapsed =
-                  typeof item.startedAt === 'number'
-                    ? item.status === 'running' || item.status === 'waiting'
-                      ? formatDurationShort(now - item.startedAt)
-                      : typeof item.endedAt === 'number' && item.endedAt >= item.startedAt
-                        ? formatDurationShort(item.endedAt - item.startedAt)
-                        : undefined
-                    : undefined;
-                const identityParts = [item.model, item.agent].filter(Boolean);
-                const statusParts = [subagentStatusLabel(item), elapsed].filter(Boolean);
-                return (
-                  <li key={item.id} class="agent-list-item">
-                    <button
-                      type="button"
-                      class={`agent-row ${item.status}`}
-                      title={`Open subagent conversation: ${item.title}${item.agent ? `\nAgent: ${item.agent}` : ''}`}
-                      onClick={() => {
-                        setOpen(false);
-                        post({ type: 'openChat', sessionID: item.id });
-                      }}
-                    >
-                      <span class={`agent-glyph ${item.status}`} aria-hidden="true">
-                        {subagentGlyph(item.status)}
-                      </span>
-                      <span class="agent-info">
-                        <span class="agent-title">{item.title}</span>
-                        {identityParts.length > 0 && (
-                          <span class="agent-meta-primary">{identityParts.join(' · ')}</span>
-                        )}
-                        <span class="agent-meta-status">{statusParts.join(' · ')}</span>
-                      </span>
-                      <span class="agent-chevron" aria-hidden="true">
-                        {'\u203A'}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <SubagentsBody
+            items={items}
+            loading={loading}
+            error={error}
+            disconnected={disconnected}
+            now={now}
+            onSelect={(id) => {
+              setOpen(false);
+              post({ type: 'openChat', sessionID: id });
+            }}
+          />
         </div>
       )}
     </div>
   );
 }
 
-function Header({ state }: { state: ViewState }) {
+function DetailPanel({
+  state,
+  tab,
+  onClose,
+}: {
+  state: ViewState;
+  tab: DetailTab;
+  onClose: () => void;
+}) {
+  const bookmarks = state.bookmarks ?? [];
+  const [jumpingKey, setJumpingKey] = useState<string | undefined>();
+  const [jumpError, setJumpError] = useState<string | undefined>();
+  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<SubagentView[]>([]);
+  const [error, setError] = useState<string | undefined>();
+  const [disconnected, setDisconnected] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setJumpingKey(undefined);
+    setJumpError(undefined);
+  }, [state.sessionID]);
+
+  useEffect(() => {
+    if (tab !== 'bookmarks') return;
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'revealBookmark') return;
+      setJumpingKey(undefined);
+      if (message.unavailable) {
+        setJumpError(message.error ?? 'Bookmarked response is no longer available.');
+        return;
+      }
+      setJumpError(undefined);
+      const highlight = () => {
+        const el = document.querySelector<HTMLElement>(`[data-response-key="${CSS.escape(message.key)}"]`);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('bookmark-highlight');
+        void el.offsetWidth;
+        el.classList.add('bookmark-highlight');
+        window.setTimeout(() => el.classList.remove('bookmark-highlight'), 1600);
+      };
+      requestAnimationFrame(() => requestAnimationFrame(highlight));
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== 'agents') return;
+    setLoading(true);
+    post({ type: 'listSubagents' });
+  }, [tab, state.sessionID, state.agentsRunning, state.agentsWaiting, state.agentsTotal]);
+
+  useEffect(() => {
+    if (tab !== 'agents') return;
+    const listen = (event: MessageEvent<HostMessage>) => {
+      const message = event.data;
+      if (message?.type !== 'subagents') return;
+      if (state.sessionID && message.sessionID && message.sessionID !== state.sessionID) return;
+      setLoading(false);
+      setItems(message.items);
+      setError(message.error);
+      setDisconnected(!!message.disconnected);
+      setNow(Date.now());
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, [tab, state.sessionID]);
+
+  useEffect(() => {
+    if (tab !== 'agents') return;
+    const hasLive = items.some((item) => (item.status === 'running' || item.status === 'waiting') && typeof item.startedAt === 'number');
+    if (!hasLive) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [tab, items]);
+
+  return (
+    <aside class="detail-panel" aria-label={tab === 'bookmarks' ? 'Bookmarks panel' : 'Agents panel'}>
+      <div class="detail-panel-head">
+        <div class="detail-panel-title-group">
+          <span class="detail-panel-title">{tab === 'bookmarks' ? 'Bookmarks' : 'Agents'}</span>
+          <span class="bookmarks-total">{tab === 'bookmarks' ? bookmarks.length : `${items.length} total`}</span>
+        </div>
+        <div class="detail-panel-actions">
+          {tab === 'agents' && (
+            <button
+              type="button"
+              class="icon agents-refresh"
+              aria-label="Refresh subagents"
+              title="Refresh subagents"
+              disabled={loading}
+              onClick={() => {
+                setLoading(true);
+                post({ type: 'listSubagents' });
+              }}
+            >
+              {'\u21BB'}
+            </button>
+          )}
+          <button type="button" class="icon" aria-label="Close panel" title="Close panel" onClick={onClose}>
+            ×
+          </button>
+        </div>
+      </div>
+      <div class="detail-panel-body">
+        {tab === 'bookmarks' ? (
+          <BookmarksBody
+            bookmarks={bookmarks}
+            jumpingKey={jumpingKey}
+            jumpError={jumpError}
+            onJump={(key) => {
+              setJumpError(undefined);
+              setJumpingKey(key);
+              post({ type: 'jumpToBookmark', key });
+            }}
+            onRemove={(key) => {
+              setJumpError(undefined);
+              post({ type: 'removeBookmark', key });
+            }}
+          />
+        ) : (
+          <SubagentsBody
+            items={items}
+            loading={loading}
+            error={error}
+            disconnected={disconnected}
+            now={now}
+            onSelect={(id) => post({ type: 'openChat', sessionID: id })}
+          />
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function Header({
+  state,
+  wide,
+  detailTab,
+  onToggleDetail,
+}: {
+  state: ViewState;
+  wide: boolean;
+  detailTab?: DetailTab;
+  onToggleDetail: (tab: DetailTab) => void;
+}) {
   const ready = state.connection.status === 'ready';
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1096,7 +1321,12 @@ function Header({ state }: { state: ViewState }) {
             </button>
           )
         )}
-        <BookmarkNavigator state={state} />
+        <BookmarkNavigator
+          state={state}
+          wide={wide}
+          dockedOpen={detailTab === 'bookmarks'}
+          onToggleDocked={() => onToggleDetail('bookmarks')}
+        />
         <RecentChats state={state} />
         <button class="icon" aria-label="New chat" title="New chat" disabled={!ready} onClick={() => post({ type: 'startNewChat' })}>
           <PlusIcon />
@@ -1115,6 +1345,9 @@ function Composer({
   followUp,
   editing,
   onEdited,
+  wide,
+  detailTab,
+  onToggleDetail,
 }: {
   state: ViewState;
   input: { current: HTMLTextAreaElement | null };
@@ -1122,6 +1355,9 @@ function Composer({
   /** The scheduled prompt to change, chosen on its card or from the list. */
   editing: string;
   onEdited: () => void;
+  wide: boolean;
+  detailTab?: DetailTab;
+  onToggleDetail: (tab: DetailTab) => void;
 }) {
   const [scheduling, setScheduling] = useState(false);
   const [text, setText] = useState(vscode.getState()?.draft ?? '');
@@ -1322,7 +1558,13 @@ function Composer({
           </button>
         )}
         <span class="spacer" />
-        <SubagentInspector state={state} ready={ready} />
+        <SubagentInspector
+          state={state}
+          ready={ready}
+          wide={wide}
+          dockedOpen={detailTab === 'agents'}
+          onToggleDocked={() => onToggleDetail('agents')}
+        />
         <InactivityControl state={state} />
         <Context state={state} />
         <span class="send-group">
@@ -1545,8 +1787,14 @@ function Pending({
                     Steer now
                   </button>
                 )}
-                <button class="link" onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}>
-                  Edit
+                <button
+                  type="button"
+                  class="pending-edit"
+                  aria-label="Edit pending message"
+                  title="Edit pending message"
+                  onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}
+                >
+                  <PencilIcon />
                 </button>
                 <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
                   ×
@@ -1668,41 +1916,113 @@ function App() {
     return !sameTurn.some((other) => other.kind === 'assistant');
   };
 
+  const mainRef = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(false);
+  const [detailTab, setDetailTab] = useState<DetailTab | undefined>(undefined);
+  const toggleDetail = (tab: DetailTab) => setDetailTab((cur) => (cur === tab ? undefined : tab));
+
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const check = () => setWide(el.clientWidth >= DETAIL_PANEL_MIN_WIDTH);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!state.sessionID) setDetailTab(undefined);
+  }, [state.sessionID]);
+
+  const { status, message } = state.connection;
+  const modelReady =
+    !!state.selection.model &&
+    state.selection.model !== 'models unavailable' &&
+    state.selection.model !== 'loading...';
+
   return (
-    <main class={`width-${prefs.width} density-${prefs.density} wrap-${prefs.codeWrap}`}>
-      <Header state={state} />
-      <Connection state={state} />
-      <VersionNote state={state} />
-      <Blocked state={state} />
-      <div
-        class="transcript"
-        ref={scroller}
-        onScroll={measure}
-        tabIndex={0}
-        aria-label="Conversation"
-      >
-        {state.hasEarlier && (
-          <button class="link" onClick={loadEarlier}>
-            Load earlier messages
-          </button>
-        )}
-        {!items.length && !state.blocked && state.connection.status === 'ready' && (
-          <div class="empty">
-            <h2>Ignition</h2>
-            <p>Put that fuel to work.</p>
-            <p class="muted">Type a message, add context with + or @, or right-click a selection in the editor.</p>
-            {state.selection.model && (
-              <p class="muted">
-                Your message will use {state.selection.agent ?? 'no agent'} with {state.selection.model}.
-              </p>
+    <main ref={mainRef} class={`width-${prefs.width} density-${prefs.density} wrap-${prefs.codeWrap}`}>
+      <div class="chat-workspace">
+        <div class="chat-main">
+          <Header state={state} wide={wide} detailTab={detailTab} onToggleDetail={toggleDetail} />
+          <Connection state={state} />
+          <VersionNote state={state} />
+          <Blocked state={state} />
+          <div
+            class="transcript"
+            ref={scroller}
+            onScroll={measure}
+            tabIndex={0}
+            aria-label="Conversation"
+          >
+            {state.hasEarlier && (
+              <button class="link" onClick={loadEarlier}>
+                Load earlier messages
+              </button>
             )}
-            <div class="row">
-              <button onClick={() => post({ type: 'attach' })}>Add context</button>
-              <button onClick={() => post({ type: 'pickModel' })}>Choose model</button>
-              <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
-            </div>
-          </div>
-        )}
+            {!items.length && !state.blocked && (
+              <div class="empty">
+                <h2>Ignition</h2>
+                {status === 'noWorkspace' ? (
+                  <>
+                    <p>Open a workspace folder to start or resume OpenCode conversations.</p>
+                    <p class="muted">{message || 'Chats, file context, and permissions belong to a workspace folder.'}</p>
+                    <div class="row">
+                      <button class="primary" onClick={() => post({ type: 'retry' })}>
+                        {message ? 'Choose Folder' : 'Open Folder'}
+                      </button>
+                      <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
+                    </div>
+                  </>
+                ) : status === 'connecting' ? (
+                  <>
+                    <p>Connecting to OpenCode...</p>
+                    <p class="muted">Checking the local OpenCode service and available models.</p>
+                  </>
+                ) : status === 'error' ? (
+                  <>
+                    <p>OpenCode is not connected.</p>
+                    <p class="muted">
+                      {message || 'Make sure OpenCode is installed and running, or check your executable path and providers in Settings.'}
+                    </p>
+                    <div class="row">
+                      <button class="primary" onClick={() => post({ type: 'retry' })}>
+                        Retry
+                      </button>
+                      <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
+                      <button onClick={() => post({ type: 'showLog' })}>View Log</button>
+                    </div>
+                  </>
+                ) : !modelReady ? (
+                  <>
+                    <p>No model is currently available.</p>
+                    <p class="muted">
+                      Configure a provider in OpenCode or choose an enabled model to start a conversation.
+                    </p>
+                    <div class="row">
+                      <button class="primary" onClick={() => post({ type: 'pickModel' })}>
+                        Choose model
+                      </button>
+                      <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p>Put that fuel to work.</p>
+                    <p class="muted">Type a message, add context with + or @, or right-click a selection in the editor.</p>
+                    <p class="muted">
+                      Your message will use {state.selection.agent ?? 'no agent'} with {state.selection.model}.
+                    </p>
+                    <div class="row">
+                      <button onClick={() => post({ type: 'attach' })}>Add context</button>
+                      <button onClick={() => post({ type: 'pickModel' })}>Choose model</button>
+                      <button onClick={() => post({ type: 'openSettings' })}>Settings</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
         {shown.map((item, index) => {
           if (item.kind !== 'assistant') return <Message key={item.id} item={item} busy={state.busy} />;
           // Consecutive steps are drawn as one reply, from the first of them.
@@ -1739,7 +2059,21 @@ function App() {
         </div>
       )}
       <Pending state={state} items={items} error={error} onEdit={setEditing} />
-      <Composer state={state} input={input} followUp={prefs.followUp} editing={editing} onEdited={() => setEditing('')} />
+      <Composer
+        state={state}
+        input={input}
+        followUp={prefs.followUp}
+        editing={editing}
+        onEdited={() => setEditing('')}
+        wide={wide}
+        detailTab={detailTab}
+        onToggleDetail={toggleDetail}
+      />
+        </div>
+        {wide && detailTab && state.sessionID && (
+          <DetailPanel state={state} tab={detailTab} onClose={() => setDetailTab(undefined)} />
+        )}
+      </div>
     </main>
   );
 }
