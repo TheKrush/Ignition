@@ -21,7 +21,7 @@
 
 ## Releases
 
-A commit on `master` or `release/*` with `[publish-package]` on its own line in the message runs the release workflow: it computes the next version from tags, bumps `package.json`, packages the VSIX and creates a GitHub Release. Marketplace upload is manual.
+A commit on `master` or `release/*` with `[publish-package]` on its own line in the message runs the release workflow with a patch bump: it computes the next version from tags, bumps `package.json`, packages the VSIX and creates a GitHub Release. For a minor or major release (such as `1.1.0`), trigger **Publish Package** manually via `workflow_dispatch` on `master` with `bump=minor` or `bump=major`. Marketplace upload is manual.
 
 ## Future work
 

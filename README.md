@@ -37,15 +37,27 @@ Use the **calendar-clock** icon beside **Send** to schedule a one-time continuat
 
 ## Screenshots
 
-### Chat
+### Chat, queueing, steering & subagents
 
-![An Ignition chat tab showing a prompt, the grouped thinking and tool activity, the reply and the agent and model control](docs/images/ignition-chat.png)
+![An Ignition chat tab showing separate agent, model and reasoning controls, a queued follow-up with Steer now, a scheduled prompt card, and the docked Agents panel](docs/images/ignition-chat.png)
+
+### Session navigation & bookmarks
+
+![An Ignition chat tab with the header Recent chats search popover open alongside the docked Bookmarks panel](docs/images/ignition-navigation-bookmarks.png)
+
+### Session changes
+
+![The read-only Session Changes panel listing modified, added and deleted files with a unified diff preview](docs/images/ignition-changes.png)
 
 ### Permission request
 
-![An Ignition chat tab showing a permission request with allow once, allow for this session, always allow and deny choices](docs/images/ignition-permission.png)
+![An Ignition chat tab showing a permission request with allow once, allow for this session, always allow in this project and deny choices](docs/images/ignition-permission.png)
 
-The screenshots are rendered from the extension's own chat view with sample content.
+### Settings & OpenCode management
+
+![The Ignition Settings and OpenCode Management tab showing service compatibility, version checks and recovery actions](docs/images/ignition-settings.png)
+
+The screenshots are rendered from the extension's own views with sample content.
 
 ## Requirements
 
@@ -91,6 +103,8 @@ Router models (for example an OpenRouter "auto" or "free" route) choose the upst
 - **A revert staged elsewhere.** Sending would make it permanent, so Ignition will not send until the revert is resolved in OpenCode.
 - **A chat that moves to another folder.** OpenCode lets an agent, or another client, move a chat to a different folder, sometimes without asking. Nothing is deleted. The tab keeps the conversation so far, names the new folder, and says whether the chat is running or waiting for an answer there. **Open Folder** opens it in a new window, where you can answer and continue; **Stop...** asks first, and is offered only in a tab that had the chat open when it moved. Ignition sends nothing to the chat from the old folder. An unsent draft stays in the box. A scheduled prompt that comes due while the chat is away is kept and marked as failed, and you can retry it once the chat is back. OpenCode itself can still run messages that were already queued, in the new folder, unless you take them back from the list above the message box or in that folder.
 - **A chat from another folder, or one that cannot be opened.** The tab keeps that chat and says which it is: in another folder, deleted, or unreadable for now. It is never silently replaced.
+
+![An Ignition chat tab showing a session that moved to another folder, preserving the conversation and offering Open Folder and Stop actions](docs/images/ignition-moved-session.png)
 
 ## Privacy & Data
 
@@ -152,7 +166,7 @@ In the chat list, `F2` renames a chat and `Delete` deletes it. No other keyboard
 - An OpenCode server that no longer answers cannot be restarted from Ignition, because its process can no longer be told apart from another program's. End it yourself, then choose **Reconnect**.
 - No fork, revert or review of a single tool's changes, and the default model can only be set in OpenCode's configuration. Providers and MCP servers are shown, and MCP servers can be connected and disconnected, but not added or edited. Use the OpenCode terminal app for those.
 - Attachments are limited to 8 MB each when pasted or dropped, and a message to 20 attachments. Dragging from the VS Code Explorer is not supported; use **Add File to Chat**.
-- Developed and tested on Windows. CI builds and runs unit tests on Windows and Linux; macOS is untested.
+- Developed and tested on Windows. CI builds, runs unit tests, and packages on Linux (Ubuntu); macOS is untested.
 
 ## Development
 
