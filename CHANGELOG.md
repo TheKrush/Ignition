@@ -23,11 +23,17 @@
 * Follow-ups always queue. The `ignition.followUpDelivery` setting no longer has an effect.
 * **Stop** now carries on with the next queued message, which keeps its files and its place. A response stopped in another client leaves the queue waiting.
 * Opening **Service & Updates** in the settings tab asks the public npm registry for the newest OpenCode version. Nothing else is sent.
+* **Allow for this session** counts only in the folder where you chose it, so a chat that moves does not take it along. What you allowed in 1.0.0 is asked about once more.
 * Tested with OpenCode 2.6.7.
+
+### Fixed
+
+* A chat that OpenCode moves to another folder no longer seems to be lost. Its tab keeps the conversation, says where the chat went and what it is doing there, and can open that folder or stop the response. Nothing is sent to it from the old folder, including scheduled prompts.
 
 ### Known limits
 
 * OpenCode records changes only in a Git repository. In a folder that merely contains repositories, Ignition says that the changes are unknown.
+* Session Changes cannot compare a turn in which the chat moved to another folder. Later turns show their own changes.
 * An OpenCode server that no longer answers cannot be restarted from Ignition.
 
 ## 1.0.0

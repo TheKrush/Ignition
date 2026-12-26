@@ -94,6 +94,14 @@ test('changes read again after the chat has moved on cover the same turns and ne
   const failed = await refreshed();
   assert.equal(failed.unavailable, true);
   assert.match(failed.error ?? '', /boom/);
+
+  // Moved since: its files are another folder's, so OpenCode is not asked to compare them from here.
+  const get = client.session.get;
+  client.session.get = async (input: unknown) => ({ ...(await get(input)), location: { directory: '/other' } });
+  asked.length = 0;
+  const moved = await refreshed();
+  assert.match(moved.error ?? '', /in another folder now/);
+  assert.equal(asked.length, 0);
   manager.dispose();
   hub.dispose();
 });

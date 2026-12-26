@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addRules, covered, readRules } from '../core/session-allow';
 
-const rules = addRules([], 'ses_1', 'shell', ['git status *']);
+const rules = addRules([], '/work', 'ses_1', 'shell', ['git status *']);
 
 test('an allowance covers matching requests of that chat and action only', () => {
   assert.ok(covered(rules, 'ses_1', 'shell', ['git status']));
@@ -17,9 +17,12 @@ test('an allowance covers matching requests of that chat and action only', () =>
 });
 
 test('pattern characters are literal and stored data is checked', () => {
-  const literal = addRules([], 'ses_1', 'read', ['a.(b)']);
+  const literal = addRules([], '/work', 'ses_1', 'read', ['a.(b)']);
   assert.ok(covered(literal, 'ses_1', 'read', ['a.(b)']));
   assert.ok(!covered(literal, 'ses_1', 'read', ['axb']));
   assert.deepEqual(readRules([{ sessionID: 1 }, null, rules[0]]), [rules[0]]);
-  assert.equal(addRules(rules, 'ses_1', 'shell', ['git status *']).length, 1);
+  assert.equal(addRules(rules, '/work', 'ses_1', 'shell', ['git status *']).length, 1);
+  assert.equal(addRules(rules, '/other', 'ses_1', 'shell', ['git status *']).length, 2, 'another folder is another choice');
+  const { directory: _, ...unplaced } = rules[0];
+  assert.deepEqual(readRules([unplaced]), [], 'one stored without its folder is asked about again');
 });

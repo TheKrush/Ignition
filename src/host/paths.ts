@@ -1,5 +1,6 @@
 // Workspace containment: which files Ignition may read, attach or open for the user.
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
+import { unlinked } from '../core/plain';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** True when `target` is a path strictly below `root`, compared without touching the disk. */
@@ -28,6 +29,18 @@ async function canonical(path: string): Promise<string> {
     if (parent === full) throw error;
     return join(await canonical(parent), basename(full));
   }
+}
+
+/** What stands in the way of opening a folder OpenCode named, or undefined. A network path is not touched to find out. */
+export async function folderProblem(directory: string): Promise<string | undefined> {
+  if (!isAbsolute(directory) || directory.includes('\0')) return 'OpenCode did not give a full path for that folder.';
+  if (isNetworkPath(directory)) return undefined;
+  const found = await stat(directory).catch(() => undefined);
+  return found?.isDirectory() ? undefined : `${unlinked(directory)} was not found on this computer.`;
+}
+
+export function isNetworkPath(directory: string): boolean {
+  return /^[\\/]{2}/.test(directory);
 }
 
 /** The real path of `target` when it is below `root` even after following links, otherwise undefined. */

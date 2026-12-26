@@ -354,7 +354,7 @@ test('a chat that moved away before the send receives nothing', async () => {
   client.session.get = async (input: unknown) => ({ ...(await get(input)), location: { directory: '/other' } });
   await chat.send('hello');
   assert.equal(named(calls, 'session.prompt').length, 0);
-  assert.equal(chat.state().blocked?.kind, 'foreign');
+  assert.equal(chat.state().blocked?.kind, 'moved');
   hub.dispose();
 });
 

@@ -2,6 +2,8 @@
 import { makeBookmarkPreview } from '../core/bookmarks';
 import { versionNote } from '../core/compatibility';
 import { formatOpenCodeFailure } from '../core/errors';
+import { isActive } from '../core/schedule';
+import { visible } from '../core/plain';
 import { parseSlash } from '../core/slash';
 import {
   cleanRef,
@@ -34,7 +36,7 @@ import { isCommandNotFound, isMessageNotFound, isRejection, newMessageID, newSes
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
-import { errorText, KEY, type Hub } from './hub';
+import { errorText, KEY, sameFolder, type ElsewhereActivity, type Hub } from './hub';
 import { changesSnapshot, readInsights, summarizeChanges, type DiffRange, type Insights } from './insights';
 import type { ChangesSnapshot } from '../core/changes-protocol';
 import type { Attachment, PickItem } from './ui';
@@ -93,6 +95,23 @@ interface SessionState {
   cost?: number;
 }
 
+/**
+ * A chat of this view that lives in another folder. It is kept apart from `Chat.session`, which everything
+ * that sends to or changes a chat goes through, so none of that can reach it.
+ */
+interface ElsewhereChat {
+  session: SessionState;
+  directory?: string;
+  /** It was open here when it moved, so what is on screen is its conversation up to then. */
+  shown: boolean;
+  /** Older messages of it were not loaded here. */
+  partial: boolean;
+  /** Unset while OpenCode cannot say. */
+  activity?: ElsewhereActivity;
+}
+
+const ELSEWHERE_WAIT_MS = 200;
+
 /** When OpenCode last recorded something happening in a chat. */
 function activityAt(info: unknown): number | undefined {
   const time = (info as { time?: { idle?: unknown; updated?: unknown } }).time;
@@ -136,6 +155,9 @@ export class Chat {
   /** The chat this tab belongs to when it could not be opened, so it is never silently replaced. */
   private failedID?: string;
   private problem?: BlockedView;
+  private elsewhere?: ElsewhereChat;
+  private elsewhereReads = 0;
+  private elsewhereTimer?: ReturnType<typeof setTimeout>;
   private queued = new Map<string, { text: string; payload: any; delivery?: 'steer' | 'queue' }>();
   /** A message OpenCode may or may not have received. Nothing else is sent until this is settled. */
   private unconfirmed?: Submission;
@@ -189,7 +211,17 @@ export class Chat {
   }
 
   get sessionID(): string | undefined {
-    return this.session?.id ?? this.pendingID ?? this.failedID;
+    return this.session?.id ?? this.pendingID ?? this.elsewhere?.session.id ?? this.failedID;
+  }
+
+  /** The chat on screen, whether or not this view may still use it. Only for showing and for what is kept here. */
+  private get shownSession(): SessionState | undefined {
+    return this.session ?? this.elsewhere?.session;
+  }
+
+  /** A chat that moved away is waiting for an answer that has to be given where it is now. */
+  get waitingElsewhere(): boolean {
+    return !!this.elsewhere?.activity?.asking.length;
   }
 
   /** True when this tab can show that chat's requests. A blocked tab cannot. */
@@ -198,7 +230,7 @@ export class Chat {
   }
 
   get title(): string | undefined {
-    return this.session?.title;
+    return this.shownSession?.title;
   }
 
   private diffRange(): DiffRange {
@@ -228,9 +260,9 @@ export class Chat {
   }
 
   changesSnapshot(loading = false): ChangesSnapshot {
-    const sessionID = this.session?.id ?? this.pendingID ?? '';
+    const sessionID = this.shownSession?.id ?? this.pendingID ?? '';
     const insights = sessionID && this.insights?.sessionID === sessionID ? this.insights : undefined;
-    return changesSnapshot({ id: sessionID, title: this.session?.title }, insights, loading);
+    return changesSnapshot({ id: sessionID, title: this.title }, insights, loading);
   }
 
   async refreshChanges(): Promise<void> {
@@ -244,7 +276,7 @@ export class Chat {
     if (!this.hub.catalog) return undefined;
     return resolveSelection({
       catalog: this.hub.catalog,
-      session: this.session,
+      session: this.shownSession,
       pickedAgent: this.pickedAgent,
       pickedModel: this.pickedModel,
       lastAgent: this.seedAgent,
@@ -254,12 +286,44 @@ export class Chat {
 
   private blocked(): BlockedView | undefined {
     if (this.problem) return this.problem;
+    if (this.elsewhere) return this.elsewhereView(this.elsewhere);
     if (!this.revert) return this.unconfirmedView();
     return {
       kind: 'revert',
       message:
         'A revert is staged for this chat in another OpenCode client. Sending a message from here would make it final and permanently discard the reverted messages. Resolve the revert in OpenCode first, then refresh this chat.',
       actions: ['refresh', 'newChat'],
+    };
+  }
+
+  private elsewhereView({ session, directory, shown, partial, activity }: ElsewhereChat): BlockedView {
+    const known = this.hub.client ? activity : undefined;
+    const queued = this.queued.size;
+    const scheduled = this.hub.scheduler?.forSession(session.id).filter(isActive).length ?? 0;
+    const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+    const details = [
+      !known
+        ? 'Whether it is running there is not known right now.'
+        : known.asking.length
+          ? `It is waiting there for an answer: ${known.asking.slice(0, 3).join('; ')}${known.asking.length > 3 ? `; and ${known.asking.length - 3} more` : ''}.`
+          : known.running
+            ? 'It is still running there.'
+            : known.agents
+              ? `It is idle, but ${count(known.agents, 'subagent')} of it ${known.agents === 1 ? 'is' : 'are'} still running.`
+              : 'It is not running now.',
+      ...(queued
+        ? [`${count(queued, 'queued message')} went with it. OpenCode can run ${queued === 1 ? 'it' : 'them'} in that folder. To prevent that, take ${queued === 1 ? 'it' : 'them'} back below.`]
+        : []),
+      ...(scheduled ? [`${count(scheduled, 'scheduled prompt')} will not be sent while the chat is there.`] : []),
+    ];
+    const where = directory ? visible(directory) : 'another folder';
+    return {
+      kind: shown ? 'moved' : 'foreign',
+      message: shown
+        ? `This chat was moved to ${where}. Nothing was deleted. Below is ${partial ? 'the part of the conversation that was loaded here' : 'the conversation'} up to the move; it continues in that folder.`
+        : `This chat is in ${where}, not in this window's folder, so its conversation is not shown here. Nothing was deleted.`,
+      details,
+      actions: [...(directory ? (['openFolder'] as const) : []), ...(shown && known?.running ? (['stop'] as const) : []), 'refresh', 'newChat'],
     };
   }
 
@@ -288,6 +352,7 @@ export class Chat {
     const selection = this.selection();
     // While a response runs, the chips show what is running and cannot be changed.
     const ref = this.busy ? (this.running?.model ?? this.session?.model ?? selection?.model) : selection?.model;
+    const shown = this.shownSession;
     const warnings: string[] =
       this.hub.catalogFailed && !this.hub.catalog
         ? ['Could not load models. Run "Ignition: Reconnect".']
@@ -307,7 +372,7 @@ export class Chat {
       );
     }
     const catalog = this.hub.catalog;
-    const id = this.session?.id;
+    const id = shown?.id;
     const insights = id && this.insights?.sessionID === id ? this.insights : undefined;
     const usage = insights?.context;
     return {
@@ -339,10 +404,8 @@ export class Chat {
           : {}),
       connection: this.hub.connection,
       sessionID: this.sessionID,
-      ...(this.session?.id && this.hub.parents.get(this.session.id)
-        ? { parentSessionID: this.hub.parents.get(this.session.id) }
-        : {}),
-      title: this.session?.title,
+      ...(id && this.hub.parents.get(id) ? { parentSessionID: this.hub.parents.get(id) } : {}),
+      title: shown?.title,
       ...(typeof this.lastActivityAt === 'number' ? { lastActivityAt: this.lastActivityAt } : {}),
       busy: this.busy,
       ...(this.retry ? { retry: this.retry } : {}),
@@ -386,7 +449,7 @@ export class Chat {
   }
 
   private scheduledState(): Pick<ViewState, 'scheduled'> {
-    const id = this.session?.id;
+    const id = this.shownSession?.id;
     const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
     if (!entries?.length) return {};
     return {
@@ -438,7 +501,9 @@ export class Chat {
     const error = !scheduler
       ? 'Scheduling is not available.'
       : this.session?.id !== message.sessionID
-        ? 'The chat changed, so nothing was scheduled.'
+        ? this.elsewhere?.session.id === message.sessionID
+          ? 'The chat is in another folder now, so nothing was scheduled or changed.'
+          : 'The chat changed, so nothing was scheduled.'
         : message.id
           ? await scheduler.edit(message.id, message.text, message.at)
           : await scheduler.create(message.sessionID, message.text, message.at);
@@ -525,6 +590,7 @@ export class Chat {
     this.lastActivityAt = undefined;
     this.failedID = undefined;
     this.problem = undefined;
+    this.elsewhere = undefined;
     this.busy = false;
     this.queued.clear();
     this.earlier = undefined;
@@ -552,11 +618,12 @@ export class Chat {
   }
 
   /** Keeps this tab bound to a chat it must not use, with the reason shown and a way out. */
-  private blockSession(kind: 'foreign' | 'loadError', id: string, message: string): void {
+  private blockSession(kind: 'loadError', id: string, message: string): void {
     this.epoch++;
     this.abandonSubmission();
     this.session = undefined;
     this.pendingID = undefined;
+    this.elsewhere = undefined;
     this.failedID = id;
     this.problem = {
       kind,
@@ -573,6 +640,102 @@ export class Chat {
     this.onTitle('Unavailable chat');
     this.postTranscript();
     this.postState();
+  }
+
+  /**
+   * The chat lives in another folder. What this view already showed of it stays on screen, with where it
+   * went, but nothing here acts on it any more. One that was not open here is named and not read.
+   */
+  private goElsewhere(id: string, info: { title?: string; location?: { directory?: unknown } }, found: 'event' | 'read' | 'send'): void {
+    const directory = typeof info.location?.directory === 'string' ? info.location.directory : undefined;
+    const before = this.elsewhere?.session.id === id ? this.elsewhere : undefined;
+    const open = this.session?.id === id ? this.session : undefined;
+    const session = open ?? before?.session ?? { id };
+    // A send that is still being prepared stops here, and gives its text back. A page being read is dropped.
+    this.epoch++;
+    this.generation++;
+    const unsure = this.unconfirmed?.state === 'unknown' || this.unconfirmed?.state === 'checking';
+    this.abandonSubmission();
+    if (unsure) {
+      this.error('Your last message may have reached the chat before it moved. Its text is back in the message box: look in the other folder before you send it again.');
+    }
+    this.elsewhere = {
+      session: { ...session, title: info.title ?? session.title },
+      directory,
+      shown: !!open || !!before?.shown,
+      partial: open ? !!this.earlier : !!before?.partial,
+      ...(before?.directory && directory && sameFolder(before.directory, directory) ? { activity: before.activity } : {}),
+    };
+    this.session = undefined;
+    this.pendingID = undefined;
+    this.failedID = undefined;
+    this.problem = undefined;
+    this.clearTransient();
+    this.retry = undefined;
+    this.continuingAfterRestart = false;
+    this.busy = false;
+    this.earlier = undefined;
+    if (!open && !before) {
+      this.insights = undefined;
+      this.lastActivityAt = undefined;
+      this.queued.clear();
+      this.transcript.reset();
+      this.postTranscript();
+    }
+    if (!before) {
+      this.hub.ui.log(
+        `chat ${id} ${open ? 'moved out of' : 'is not in'} this folder (found by ${found}; queued: ${this.queued.size}; scheduled: ${
+          this.hub.scheduler?.forSession(id).filter(isActive).length ?? 0
+        })`,
+      );
+    }
+    this.onTitle(this.title);
+    this.postState();
+    this.refreshElsewhere();
+  }
+
+  /** Asks where the chat is before something is started in it, as a move may not have been reported yet. */
+  private async stillHere(client: NonNullable<Hub['client']>, id: string): Promise<boolean> {
+    const info = await client.session.get({ sessionID: id }, within());
+    if (this.session?.id !== id) return false;
+    if (this.hub.owns(info.location?.directory)) return true;
+    this.goElsewhere(id, info, 'read');
+    return false;
+  }
+
+  /** Reads again shortly what a chat in another folder is doing. Does nothing for any other chat. */
+  refreshElsewhere(): void {
+    if (!this.elsewhere) return;
+    this.elsewhereTimer ??= setTimeout(() => {
+      this.elsewhereTimer = undefined;
+      void this.readElsewhere();
+    }, ELSEWHERE_WAIT_MS);
+  }
+
+  private async readElsewhere(): Promise<void> {
+    const client = this.hub.client;
+    const id = this.elsewhere?.session.id;
+    if (!client || !id) return;
+    const read = ++this.elsewhereReads;
+    const known = [...this.queued.keys()];
+    let activity: ElsewhereActivity | undefined;
+    let waiting: Set<string> | undefined;
+    try {
+      const [found, inbox] = await Promise.all([
+        this.hub.activityElsewhere(client, id, this.elsewhere!.shown),
+        known.length ? client.session.inbox.list({ sessionID: id }, within()) : undefined,
+      ]);
+      activity = found;
+      waiting = inbox && new Set(inbox.map((entry) => entry.id));
+    } catch (error) {
+      this.hub.ui.log(`could not read what a moved chat is doing: ${errorText(error)}`);
+    }
+    if (read !== this.elsewhereReads || this.elsewhere?.session.id !== id) return;
+    // Only what was already listed here is checked; nothing new is taken from the other folder.
+    if (waiting) for (const queued of known) if (!waiting.has(queued)) this.queued.delete(queued);
+    this.elsewhere = { ...this.elsewhere, activity };
+    this.postState();
+    this.hub.sessionsChanged();
   }
 
   /** Refetches after a (re)connect. */
@@ -604,14 +767,7 @@ export class Chat {
         // Ownership is checked before any message is read, so another folder's chat is never loaded.
         const info = await client.session.get({ sessionID: id }, within());
         if (generation !== this.generation) return;
-        if (!this.hub.owns(info.location?.directory)) {
-          this.blockSession(
-            'foreign',
-            id,
-            'This chat belongs to a different workspace folder, so Ignition will not open it or send to it here.',
-          );
-          return;
-        }
+        if (!this.hub.owns(info.location?.directory)) return this.goElsewhere(id, info, 'read');
         const [page, inbox, active] = await Promise.all([
           client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }, within()),
           client.session.inbox.list({ sessionID: id }, within()),
@@ -627,6 +783,12 @@ export class Chat {
           break;
         }
       }
+      if (this.hub.elsewhere.has(id)) {
+        // Reported as moved while it was being read, so what was read may be from before that.
+        const latest = await client.session.get({ sessionID: id }, within());
+        if (generation !== this.generation) return;
+        if (!this.hub.owns(latest.location?.directory)) return this.goElsewhere(id, latest, 'read');
+      }
       const [info, page, inbox, active] = snapshot;
       // The chat being left may have reported a compaction while this one loaded.
       if (!reloading) this.compacting = false;
@@ -634,6 +796,8 @@ export class Chat {
       this.pendingID = undefined;
       this.failedID = undefined;
       this.problem = undefined;
+      if (this.elsewhere?.session.id === id) this.hub.ui.log(`chat ${id} is in this folder again`);
+      this.elsewhere = undefined;
       this.lastActivityAt = activityAt(info);
       this.revert = info.revert;
       this.hub.parents.set(id, info.parentID);
@@ -666,10 +830,24 @@ export class Chat {
     } catch (error) {
       if (generation !== this.generation) return;
       this.pendingID = undefined;
+      const gone = (error as { _tag?: string })?._tag === 'SessionNotFoundError';
+      if (this.elsewhere?.session.id === id && !gone) {
+        // Where it is was known a moment ago, and what is on screen is still true.
+        this.elsewhere = { ...this.elsewhere, activity: undefined };
+        this.fail('Could not check on the chat', error);
+        this.postState();
+        return;
+      }
       this.fail('Could not open the chat', error);
       // A chat that is already open stays as it is. One that could not be restored keeps its identity.
       if (!reloading) {
-        this.blockSession('loadError', id, `This chat could not be opened: ${errorText(error)}`);
+        this.blockSession(
+          'loadError',
+          id,
+          gone
+            ? 'OpenCode no longer has this chat. It was deleted, not moved.'
+            : `This chat could not be opened: ${errorText(error)}`,
+        );
       }
     }
   }
@@ -1074,11 +1252,7 @@ export class Chat {
           }
         }
         if (!this.hub.owns(info.location?.directory)) {
-          this.blockSession(
-            'foreign',
-            session.id,
-            'This chat now belongs to a different workspace folder, so Ignition will not send to it.',
-          );
+          this.goElsewhere(session.id, info, 'send');
           restore();
           this.error('The chat moved to another folder. Your message was not sent.');
           return;
@@ -1119,7 +1293,7 @@ export class Chat {
         this.nextSessionID = undefined;
         // An id that already existed returns that chat as it is, wherever it lives.
         if (created.location && !this.hub.owns(created.location.directory)) {
-          this.blockSession('foreign', created.id, 'This chat belongs to a different workspace folder.');
+          this.goElsewhere(created.id, created, 'send');
           restore();
           this.error('The new chat was created in another folder. Your message was not sent.');
           return;
@@ -1268,10 +1442,11 @@ export class Chat {
 
   /** True when a response is running, or might be and OpenCode could not say. */
   get mayBeRunning(): boolean {
-    return this.busy || this.runUnknown;
+    return this.busy || this.runUnknown || (!!this.elsewhere?.shown && !!this.elsewhere.activity?.running);
   }
 
   async stop(): Promise<void> {
+    if (this.elsewhere) return this.stopElsewhere();
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
     this.continueQueueOf = id;
@@ -1292,6 +1467,38 @@ export class Chat {
   }
 
   /**
+   * Stops a chat that moved to another folder. The user agrees to that folder by name, and it is stopped
+   * only if that is still where it is. Its queue is left waiting, for whoever continues it there. A chat
+   * this view was not showing when it moved is stopped from its own folder, where one can see what it does.
+   */
+  private async stopElsewhere(): Promise<void> {
+    const client = this.hub.client;
+    const chat = this.elsewhere;
+    if (!client || !chat?.directory || !chat.shown || !chat.activity?.running) return;
+    const { directory } = chat;
+    const { id } = chat.session;
+    const agreed = await this.hub.ui.confirm(
+      `Stop the response this chat is running in ${visible(directory)}?\n\nThe chat was moved there, so another window may be using it. Queued messages are not removed.`,
+      'Stop',
+    );
+    if (!agreed || client !== this.hub.client || this.elsewhere?.session.id !== id) return;
+    try {
+      const info = await client.session.get({ sessionID: id }, within());
+      if (this.elsewhere?.session.id !== id) return;
+      if (typeof info.location?.directory !== 'string' || !sameFolder(info.location.directory, directory)) {
+        this.error('The chat has moved again, so nothing was stopped.');
+        return await this.open(id);
+      }
+      const result = await client.session.interrupt({ sessionID: id }, within());
+      this.hub.ui.log(`stopped chat ${id} in another folder`);
+      if (result?.interrupted === false) this.hub.ui.notify('OpenCode reports nothing was running for this chat.');
+    } catch (error) {
+      this.fail(mayHaveArrived(error) ? 'Could not confirm that the response stopped' : 'Could not stop the response', error);
+    }
+    this.refreshElsewhere();
+  }
+
+  /**
    * After this tab's own stop, lets the queue carry on. OpenCode keeps queued messages waiting after an
    * interrupt, and turning the first one into a steer starts it as it is: same id, files and skills. The
    * rest then follow by themselves. Nothing is taken out of the inbox, so a failure here loses nothing.
@@ -1307,8 +1514,8 @@ export class Chat {
       // The inbox first: a message that has left it by now shows up as a running chat.
       const inbox = await client.session.inbox.list({ sessionID }, within(READ_TIMEOUT_MS));
       const active = await client.session.active(within(READ_TIMEOUT_MS));
-      const { revert } = await client.session.get({ sessionID }, within(READ_TIMEOUT_MS));
-      if (revert || this.session?.id !== sessionID || this.busy || this.sending || this.revert || sessionID in active) return;
+      const { revert, location } = await client.session.get({ sessionID }, within(READ_TIMEOUT_MS));
+      if (revert || !this.hub.owns(location?.directory) || this.session?.id !== sessionID || this.busy || this.sending || this.revert || sessionID in active) return;
       const next = inbox.find((entry) => entry.type === 'user');
       // A steer still here is one OpenCode is already going on to.
       if (!next || inbox.some((entry) => entry.type === 'user' && entry.delivery === 'steer')) return;
@@ -1456,7 +1663,7 @@ export class Chat {
     pending.state = 'sending';
     const runs = this.runEvents;
     try {
-      await client.session.prompt(
+      const accepted = await client.session.prompt(
         {
           id: pending.messageID,
           sessionID: pending.sessionID,
@@ -1468,6 +1675,17 @@ export class Chat {
         within(PROMPT_TIMEOUT_MS),
       );
       if (this.unconfirmed === pending) this.unconfirmed = undefined;
+      else if (pending.abandoned && this.elsewhere?.session.id === pending.sessionID) {
+        // It was on its way when the chat moved, so it is running there and not here.
+        if (pending.queue && accepted?.payload) {
+          this.queued.set(accepted.id, { text: accepted.payload.text, payload: accepted.payload, delivery: accepted.delivery });
+          this.postState();
+          this.refreshElsewhere();
+        } else {
+          this.postItem(this.transcript.upsert(userItem(pending.messageID, { text: pending.text, ...promptParts(pending.attachments) })));
+        }
+        this.error('Your last message reached the chat as it was being moved, so it is answered in the other folder.');
+      }
       this.revision++;
     } catch (error) {
       if (this.unconfirmed !== pending) {
@@ -1499,12 +1717,13 @@ export class Chat {
     // Counted even before the first load finishes, so that load is repeated.
     this.revision++;
     const session = this.session;
-    // A chat that is not open (blocked or failed) only reacts to being moved or deleted.
+    if (this.elsewhere) return this.onElsewhereEvent(this.elsewhere, type, data);
+    // A chat that is not open only reacts to being moved or deleted.
     if (!session) {
-      const id = this.failedID;
-      if (!id) return;
-      if (type === 'session.moved') void this.open(id);
-      else if (type === 'session.deleted') this.reset();
+      // One still being opened is read again too, as where it was read to be may be out of date.
+      const id = this.failedID ?? this.pendingID;
+      if (type === 'session.moved' && id) void this.open(id);
+      else if (type === 'session.deleted' && this.failedID) this.reset();
       return;
     }
     switch (type) {
@@ -1534,10 +1753,13 @@ export class Chat {
         };
         break;
       }
-      case 'session.moved':
-        // Where the chat lives is re-read, never taken from the event.
+      case 'session.moved': {
+        // The event is enough to stop using the chat. Only reading where it lives lets it be used again.
+        const directory = data.location?.directory;
+        if (typeof directory === 'string' && !this.hub.owns(directory)) this.goElsewhere(session.id, data, 'event');
         void this.open(session.id);
         return;
+      }
       case 'session.revert.staged':
         this.revertEvents++;
         this.revert = data.revert ?? true;
@@ -1667,6 +1889,35 @@ export class Chat {
     this.postState();
   }
 
+  /** Keeps what is said about a chat in another folder true, without reading on in its conversation. */
+  private onElsewhereEvent({ session }: ElsewhereChat, type: string, data: any): void {
+    switch (type) {
+      case 'session.moved':
+        return void this.open(session.id);
+      case 'session.deleted':
+        this.reset();
+        this.hub.ui.notify('This chat was deleted in the folder it had moved to.');
+        return;
+      case 'session.renamed':
+        this.elsewhere = { ...this.elsewhere!, session: { ...session, title: data.title } };
+        this.onTitle(data.title);
+        break;
+      case 'session.inbox.cancelled':
+      case 'session.inbox.delivered': {
+        const entry = this.queued.get(data.inboxID);
+        if (!entry) return;
+        this.queued.delete(data.inboxID);
+        // It was written here, so its text stays with the rest of what was said here.
+        if (type === 'session.inbox.delivered') this.postItem(this.transcript.upsert(userItem(data.inboxID, entry.payload)));
+        break;
+      }
+      default:
+        if (type.startsWith('session.execution.')) this.refreshElsewhere();
+        return;
+    }
+    this.postState();
+  }
+
   private noteElsewhere(what: string, kind: 'agent' | 'model'): void {
     this.changedElsewhere = `${what} Your ${kind} pick replaces it when you send.`;
   }
@@ -1715,7 +1966,7 @@ export class Chat {
         return;
       case 'scheduledAction': {
         const scheduler = this.hub.scheduler;
-        const id = this.session?.id;
+        const id = this.shownSession?.id;
         // Only what this tab is showing can be acted on.
         if (!scheduler || !id || !scheduler.forSession(id).some((entry) => entry.id === message.id)) return;
         const problem = await scheduler[message.action](message.id);
@@ -1754,7 +2005,8 @@ export class Chat {
         this.attachments = this.attachments.filter((entry) => entry.id !== message.id);
         return this.postState();
       case 'removeQueued': {
-        const session = this.session;
+        // Taking a message back runs nothing, so it is also possible once the chat has moved away.
+        const session = this.shownSession;
         const entry = this.queued.get(message.id);
         if (!client || !session || !entry) return;
         // Cancelling releases the files, so they are read first.
@@ -1795,6 +2047,7 @@ export class Chat {
       case 'promoteQueued': {
         const session = this.session;
         if (!client || !session || this.queued.get(message.id)?.delivery !== 'queue') return;
+        if (!(await this.stillHere(client, session.id))) return;
         return client.session.inbox.update({ sessionID: session.id, inboxID: message.id, delivery: 'steer' }, within());
       }
       case 'loadEarlier':
@@ -1805,6 +2058,7 @@ export class Chat {
         const session = this.session;
         if (!client || !session || this.busy || this.blocked()) return;
         try {
+          if (!(await this.stillHere(client, session.id))) return;
           await client.session.compact({ sessionID: session.id }, within());
         } catch (error) {
           this.fail('Could not compact the chat', error);
@@ -1815,6 +2069,9 @@ export class Chat {
         const id = this.sessionID;
         return id ? this.open(id) : undefined;
       }
+      case 'openChatFolder':
+        // The folder is the one OpenCode reported and the notice names, never one the webview sends.
+        return this.elsewhere?.directory ? ui.openFolder(this.elsewhere.directory) : undefined;
       case 'startNewChat':
         return this.reset();
       case 'renameChat':
@@ -1938,7 +2195,7 @@ export class Chat {
   }
 
   private toggleBookmark(key: string, messageID: string, partKey: string, preview: string, at?: number): void {
-    const sessionID = this.session?.id;
+    const sessionID = this.shownSession?.id;
     if (!sessionID) return;
     const savedAt = Date.now();
     this.hub.toggleSessionBookmark(sessionID, {
@@ -1952,7 +2209,7 @@ export class Chat {
   }
 
   private removeBookmark(key: string): void {
-    const sessionID = this.session?.id;
+    const sessionID = this.shownSession?.id;
     if (!sessionID) return;
     this.hub.removeSessionBookmark(sessionID, key);
   }
@@ -1964,7 +2221,7 @@ export class Chat {
   }
 
   private async jumpToBookmark(key: string): Promise<void> {
-    const sessionID = this.session?.id;
+    const sessionID = this.shownSession?.id;
     if (!sessionID) return;
     const entry = this.hub.sessionBookmarks(sessionID).find((b) => b.key === key);
     if (!entry) {
@@ -1980,7 +2237,9 @@ export class Chat {
         type: 'revealBookmark',
         key,
         unavailable: true,
-        error: 'This bookmarked response is no longer available in the session history (it may have been compacted or deleted).',
+        error: this.elsewhere
+          ? 'This response was not loaded before the chat moved to another folder. Open that folder to read it.'
+          : 'This bookmarked response is no longer available in the session history (it may have been compacted or deleted).',
       });
       return;
     }
@@ -2027,7 +2286,13 @@ export class Chat {
   private async listSubagents(): Promise<void> {
     const sessionID = this.session?.id;
     if (!sessionID) {
-      this.post({ type: 'subagents', sessionID: '', items: [] });
+      const away = this.elsewhere?.session.id;
+      this.post({
+        type: 'subagents',
+        sessionID: away ?? '',
+        items: [],
+        ...(away ? { error: 'This chat is in another folder. Open that folder to see its subagents.' } : {}),
+      });
       return;
     }
     if (!this.hub.client) {
@@ -2124,6 +2389,9 @@ export class Chat {
       this.hub.ui.notify(message);
     };
     let held = this.transcript;
+    if (this.elsewhere?.partial && held.responseCut(itemID)) {
+      return fail('This response starts before what was loaded here, so nothing was copied. Open the folder the chat moved to and copy it there.');
+    }
     // A long response can start on a page that is not loaded. It is fetched for the copy only, so
     // that nothing on screen moves, and part of a response is never passed off as all of it.
     if (this.earlier && held.responseCut(itemID)) {
@@ -2152,5 +2420,6 @@ export class Chat {
   dispose(): void {
     clearTimeout(this.flushTimer);
     clearTimeout(this.insightTimer);
+    clearTimeout(this.elsewhereTimer);
   }
 }

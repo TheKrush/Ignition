@@ -68,13 +68,31 @@ function VersionNote({ state }: { state: ViewState }) {
   );
 }
 
+/** The chat on screen lives in another folder. */
+const isAway = (state: ViewState) => state.blocked?.kind === 'moved' || state.blocked?.kind === 'foreign';
+
 function Blocked({ state }: { state: ViewState }) {
   const { blocked } = state;
   if (!blocked) return null;
+  // Where a chat went is news, not a fault.
+  const away = isAway(state);
   return (
-    <div class="banner error" role="alert">
-      <span>{blocked.message}</span>
+    <div class={away ? 'banner info away' : 'banner error'} role={away ? 'status' : 'alert'}>
+      <span>
+        {blocked.message}
+        {blocked.details?.map((detail) => <span class="detail" key={detail}>{detail}</span>)}
+      </span>
       <span class="actions">
+        {blocked.actions.includes('openFolder') && (
+          <button class="primary" onClick={() => post({ type: 'openChatFolder' })}>
+            Open Folder
+          </button>
+        )}
+        {blocked.actions.includes('stop') && (
+          <button title="Stop the response running in that folder" onClick={() => post({ type: 'stop' })}>
+            Stop...
+          </button>
+        )}
         {blocked.actions.includes('refresh') && (
           <button onClick={() => post({ type: 'refreshChat' })}>{blocked.kind === 'loadError' ? 'Retry' : 'Refresh'}</button>
         )}
@@ -143,7 +161,8 @@ function InactivityControl({ state }: { state: ViewState }) {
     };
   }, [open]);
 
-  if (!state.sessionID || (state.lastActivityAt === undefined && !state.context?.cache)) return null;
+  // How long a chat has been idle is not known here once it goes on in another folder.
+  if (isAway(state) || !state.sessionID || (state.lastActivityAt === undefined && !state.context?.cache)) return null;
 
   const idleLabel = state.busy
     ? 'Active'
@@ -1176,7 +1195,7 @@ function Header({
   }, []);
 
   const beginEdit = () => {
-    if (!state.sessionID || !ready) return;
+    if (!state.sessionID || !ready || isAway(state)) return;
     setDraft(state.title ?? '');
     setRenameError('');
     setEditing(true);
@@ -1259,8 +1278,8 @@ function Header({
             <button
               type="button"
               class="title-button"
-              title={state.sessionID && ready ? `${state.title ?? 'New chat'} (click to rename)` : state.title}
-              disabled={!state.sessionID || !ready}
+              title={state.sessionID && ready && !isAway(state) ? `${state.title ?? 'New chat'} (click to rename)` : state.title}
+              disabled={!state.sessionID || !ready || isAway(state)}
               onClick={beginEdit}
             >
               <h1>{shownTitle}</h1>
@@ -1271,7 +1290,7 @@ function Header({
                 class="icon"
                 aria-label="Rename chat"
                 title="Rename chat"
-                disabled={!ready}
+                disabled={!ready || isAway(state)}
                 onClick={beginEdit}
               >
                 <PencilIcon />
@@ -1472,9 +1491,11 @@ function Composer({
         rows={2}
         aria-label="Message"
         placeholder={
-          !busy
-            ? 'Ask OpenCode... (@ adds a file)'
-            : 'Queue a follow-up...'
+          isAway(state)
+            ? 'This chat continues in another folder. What you type here is kept but cannot be sent.'
+            : !busy
+              ? 'Ask OpenCode... (@ adds a file)'
+              : 'Queue a follow-up...'
         }
         onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
         onKeyDown={(event) => {
@@ -1798,7 +1819,7 @@ function Pending({
                     {expanded ? 'Less' : 'More'}
                   </button>
                 )}
-                {entry.delivery === 'queue' && (
+                {entry.delivery === 'queue' && !isAway(state) && (
                   <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
                     Steer now
                   </button>

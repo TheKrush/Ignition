@@ -50,6 +50,8 @@ export interface Ui {
   insert(text: string): Promise<void>;
   openFile(path: string): Promise<void>;
   openLink(url: string): Promise<void>;
+  /** Opens a folder in a window of its own. */
+  openFolder(directory: string): Promise<void>;
   /** Offers the editor selection, workspace files and files on disk. */
   chooseAttachments(source: 'menu' | 'mention'): Promise<Omit<Attachment, 'id'>[]>;
   get<T>(key: string): T | undefined;

@@ -23,6 +23,7 @@ const NO_FIELDS = new Set([
   'showChanges',
   'compact',
   'refreshChat',
+  'openChatFolder',
   'startNewChat',
   'loadOlderRecentChats',
   'listSubagents',

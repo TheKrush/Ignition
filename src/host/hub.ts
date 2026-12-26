@@ -4,7 +4,9 @@ import { readBookmarkStore, removeBookmarkEntry, toggleBookmarkEntry, type Bookm
 import { slashEntries, type SlashEntry } from '../core/slash';
 import { classifyProviderError, safeErrorText, type ProviderErrorCategory } from '../core/errors';
 import { addRules, covered, readRules, type SessionRule } from '../core/session-allow';
+import { unlinked, visible } from '../core/plain';
 import { modelLabel, type Catalog, type ModelRef } from '../core/models';
+import { isActive } from '../core/schedule';
 import type { FormView, PermissionView, SubagentStatus, SubagentView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
 import type { Client, ServerEvent } from './connection';
@@ -48,13 +50,16 @@ export const KEY = {
 const LOAD_ATTEMPTS = 120;
 const LOAD_WAIT_MS = 250;
 
-function folderKey(path: string): string {
+function folderKey(path: string, platform: NodeJS.Platform): string {
+  if (platform !== 'win32') return path.replace(/\/+$/, '');
   const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+  // Both ways: a Kelvin sign and a k have the same lower case, and Windows takes them for two names.
+  return `${slashed.toLowerCase()}|${slashed.toUpperCase()}`;
 }
 
-export function sameFolder(a: string, b: string): boolean {
-  return folderKey(a) === folderKey(b);
+/** The same path however it is written. Links and `..` are not followed, which can only answer no. */
+export function sameFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  return !!a && !!b && folderKey(a, platform) === folderKey(b, platform);
 }
 
 export const errorText = safeErrorText;
@@ -70,6 +75,14 @@ async function inBatches<T>(items: T[], size: number, task: (item: T) => Promise
   for (let start = 0; start < items.length; start += size) {
     await Promise.all(items.slice(start, start + size).map(task));
   }
+}
+
+/** What is known of a chat that has moved to another folder. */
+export interface ElsewhereActivity {
+  running: boolean;
+  agents: number;
+  /** What it is waiting for an answer to, in words. */
+  asking: string[];
 }
 
 export type TabActivityState = 'waiting' | 'running' | 'idle';
@@ -92,6 +105,10 @@ export class Hub {
   /** Sessions being deleted from here, so their tabs do not report it as a surprise. */
   readonly deleting = new Set<string>();
   readonly parents = new Map<string, string | undefined>();
+  /** Chats reported as moved out of this folder on this connection. Only ever a reason not to send. */
+  readonly elsewhere = new Set<string>();
+  /** Titles of the chats this folder's list has shown, to say which one has left it. */
+  private readonly titles = new Map<string, string>();
   private readonly chats = new Set<Chat>();
   private readonly listeners = new Set<() => void>();
   private readonly announced = new Set<string>();
@@ -209,6 +226,8 @@ export class Hub {
   async onReady(client: Client): Promise<void> {
     this.client = client;
     this.catalogFresh = false;
+    // A chat may have come back while no events were heard, so each one is asked about again.
+    this.elsewhere.clear();
     // What failed on the last connection says nothing about this one.
     this.catalogFailed = false;
     this.unsettledReads = 0;
@@ -355,6 +374,7 @@ export class Hub {
   }
 
   private summaries(sessions: any[]): SessionSummary[] {
+    for (const session of sessions) this.titles.set(session.id, session.title || 'Untitled chat');
     const waiting = [...this.permissions, ...this.forms].map((request) => request.sessionID);
     return sessions.map((session) => ({
       id: session.id,
@@ -527,7 +547,7 @@ export class Hub {
         result.stopped = 'cancelled';
         break;
       }
-      if (archived && this.inUse(id)) {
+      if (this.elsewhere.has(id) || (archived && this.inUse(id))) {
         result.skipped.push(id);
         continue;
       }
@@ -541,6 +561,34 @@ export class Hub {
     }
     this.sessionsChanged();
     return result;
+  }
+
+  /**
+   * What a chat that lives in another folder is doing. Only its own requests are read, by session, and
+   * they are described rather than kept: answering them is for a window on that folder. What exactly they
+   * are about is left out unless this view was showing the chat.
+   */
+  async activityElsewhere(client: Client, root: string, shown: boolean): Promise<ElsewhereActivity> {
+    const active = Object.keys((await client.session.active(within())) ?? {});
+    for (const id of active) await this.learnParents(client, id);
+    const working = active.filter((id) => this.belongsTo(id, root));
+    const found = await Promise.all(
+      working.map((sessionID) =>
+        Promise.all([client.permission.list({ sessionID }, within()), client.session.form.list({ sessionID }, within())]),
+      ),
+    );
+    // One asked by a subagent that is still in this folder has a card here.
+    const here = new Set([...this.permissions, ...this.forms].map((request) => request.id));
+    const asking = found.flatMap(([permissions, forms]) => [
+      ...permissions
+        .filter((request) => !here.has(request.id))
+        .map((request) => {
+          const about = shown && request.resources?.length ? `: "${visible(request.resources.join(', ').slice(0, 200))}"` : '';
+          return `permission for "${visible(String(request.action).slice(0, 60))}"${about}`;
+        }),
+      ...forms.filter((form) => !here.has(form.id)).map(() => 'a question'),
+    ]);
+    return { running: active.includes(root), agents: working.filter((id) => id !== root).length, asking };
   }
 
   /** How many subagents below this chat are running. */
@@ -671,6 +719,7 @@ export class Hub {
       this.ui.notify(`Could not ${archived ? 'archive' : 'restore'} the chat: OpenCode is not connected.`);
       return;
     }
+    if (!this.stillHere(id)) return;
     try {
       await this.client.session.update({ sessionID: id, archived }, within());
     } catch (error) {
@@ -705,7 +754,8 @@ export class Hub {
 
   /** Allows what `resources` cover for this chat and its subagents, until removed. */
   allowForSession(sessionID: string, action: string, resources: readonly string[]): void {
-    this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.rootOf(sessionID), action, resources));
+    if (!this.directory) return;
+    this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.directory, this.rootOf(sessionID), action, resources));
   }
 
   /** A tab is sending its own answer to this request. */
@@ -724,14 +774,14 @@ export class Hub {
     this.ui.set(
       KEY.sessionAllows,
       this.sessionRules().filter(
-        (rule) => rule.sessionID !== remove.sessionID || rule.action !== remove.action || rule.resource !== remove.resource,
+        (rule) => rule.directory !== remove.directory || rule.sessionID !== remove.sessionID || rule.action !== remove.action || rule.resource !== remove.resource,
       ),
     );
   }
 
   /** Answers "once" to what a session allowance already covers, and takes it off the list. */
   private answerAllowed(client: Client): void {
-    const rules = this.sessionRules();
+    const rules = this.sessionRules().filter((rule) => this.owns(rule.directory));
     if (!rules.length) return;
     this.permissions = this.permissions.filter((request) => {
       const { required } = request as { required?: boolean };
@@ -759,7 +809,7 @@ export class Hub {
 
   async renameSession(id: string, current: string): Promise<void> {
     const title = (await this.ui.input('Rename chat', current))?.trim();
-    if (!title || !this.client) return;
+    if (!title || !this.client || !this.stillHere(id)) return;
     await this.client.session.update({ sessionID: id, title }, within());
     this.sessionsChanged();
   }
@@ -767,9 +817,29 @@ export class Hub {
   async deleteSession(id: string, title: string): Promise<boolean> {
     if (!this.client) return false;
     if (!(await this.ui.confirm(`Delete "${title}"? This cannot be undone.`, 'Delete'))) return false;
+    const client = this.client;
+    if (!client) {
+      this.ui.notify('The chat was not deleted: OpenCode is not connected.');
+      return false;
+    }
+    // This cannot be undone, so where the chat is now is asked and not remembered.
+    try {
+      const { location } = await client.session.get({ sessionID: id }, within());
+      // It may have been reported as moved while that was read.
+      if (!this.owns(location?.directory) || this.elsewhere.has(id)) {
+        this.ui.notify('This chat is in another folder now, so it was not deleted.');
+        this.sessionsChanged();
+        return false;
+      }
+    } catch (error) {
+      this.ui.log(`could not check a chat before deleting it: ${errorText(error)}`);
+      this.ui.notify(`The chat was not deleted: ${errorText(error)}`);
+      this.sessionsChanged();
+      return false;
+    }
     this.deleting.add(id);
     try {
-      await this.client.session.remove({ sessionID: id }, within());
+      await client.session.remove({ sessionID: id }, within());
     } catch (error) {
       this.ui.log(`could not delete a chat: ${errorText(error)}`);
       if (mayHaveArrived(error)) {
@@ -879,6 +949,7 @@ export class Hub {
         // One chat that cannot be read must not hide every other request.
         await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`));
       }
+      this.dropMoved();
       // First, so that nobody is called over for a request that is about to be answered for them.
       this.answerAllowed(client);
       for (const request of [...this.permissions, ...this.forms]) {
@@ -887,6 +958,7 @@ export class Hub {
         const root = this.rootOf(request.sessionID);
         if (![...this.chats].some((chat) => chat.shows(root))) this.onUnattended(root);
       }
+      this.chats.forEach((chat) => chat.refreshElsewhere());
       this.postAll();
       this.sessionsChanged();
     } catch (error) {
@@ -925,7 +997,12 @@ export class Hub {
       this.dropBookmarks(data.sessionID);
     }
     // Where it lives now is only known by asking.
-    if (type === 'session.moved') this.forgetPages();
+    if (type === 'session.moved') {
+      this.forgetPages();
+      this.noteMove(data);
+      // What it is waiting for is listed by folder, so it leaves or joins this one's list with it.
+      this.refreshRequestsSoon();
+    }
     if (type === 'session.created') {
       this.parents.set(data.sessionID, data.parentID);
       this.sessionsChanged();
@@ -954,8 +1031,57 @@ export class Hub {
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
     // A subagent starting or finishing changes what its chat shows.
     if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
-      this.chats.forEach((chat) => chat.sessionID && this.belongsTo(data.sessionID, chat.sessionID) && chat.postState());
+      this.chats.forEach((chat) => {
+        if (!chat.sessionID || !this.belongsTo(data.sessionID, chat.sessionID)) return;
+        chat.postState();
+        chat.refreshElsewhere();
+      });
     }
+  }
+
+  /** What a chat asks for once it has moved is not for this folder to answer, even while an old list still has it. */
+  private dropMoved(): void {
+    const here = (request: { sessionID: string }) => !this.elsewhere.has(request.sessionID);
+    this.permissions = this.permissions.filter(here);
+    this.forms = this.forms.filter(here);
+  }
+
+  /** False, with a word to the user, for a chat that moved after the list or the question about it was shown. */
+  private stillHere(id: string): boolean {
+    if (!this.elsewhere.has(id)) return true;
+    this.ui.notify('This chat has moved to another folder, so nothing was changed.');
+    this.sessionsChanged();
+    return false;
+  }
+
+  /** A chat of this folder's list that leaves it says where it went. One open in a tab says so there. */
+  private noteMove(data: { sessionID: string; location?: { directory?: unknown } }): void {
+    const { sessionID } = data;
+    const directory = data.location?.directory;
+    if (typeof directory !== 'string') return;
+    if (this.owns(directory)) return void this.elsewhere.delete(sessionID);
+    const again = this.elsewhere.has(sessionID);
+    this.elsewhere.add(sessionID);
+    this.dropMoved();
+    const title = this.titles.get(sessionID);
+    this.titles.delete(sessionID);
+    if ([...this.chats].some((chat) => chat.sessionID === sessionID)) return;
+    // Said once: a chat can go on moving from folder to folder.
+    if (again) return;
+    const root = this.rootOf(sessionID);
+    if (root !== sessionID && [...this.chats].some((chat) => chat.shows(root))) {
+      this.ui.log(`subagent ${sessionID} moved out of this folder`);
+      this.ui.notify(`A subagent of this chat was moved to ${unlinked(directory)}. If the chat seems stuck, open that folder: what the subagent asks for can only be answered there.`);
+      return;
+    }
+    const scheduled = this.scheduler?.forSession(sessionID).filter(isActive).length ?? 0;
+    if (title === undefined && !scheduled) return;
+    this.ui.log(`chat ${sessionID} moved out of this folder (not open here; scheduled: ${scheduled})`);
+    this.ui.notify(
+      `"${unlinked(title ?? 'A chat')}" was moved to ${unlinked(directory)}. Nothing was deleted: open that folder to continue it.${
+        scheduled ? ' Its scheduled prompts are kept here and will not be sent while it is there.' : ''
+      }`,
+    );
   }
 
   private reloadCatalogSoon(delay = 500): void {
@@ -1023,6 +1149,7 @@ export class Hub {
       `models: ${this.catalog?.models.length ?? 0}, agents: ${this.catalog?.agents.length ?? 0}`,
       `open chats: ${this.chats.size}, running sessions: ${this.active.size}`,
       `pending permissions: ${this.permissions.length}, questions: ${this.forms.length}`,
+      `moves to another folder seen: ${this.elsewhere.size}`,
     ];
     if (this.failureLog.length) {
       base.push('recent failures (what was said is in the Ignition log):');

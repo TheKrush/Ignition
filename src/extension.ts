@@ -6,10 +6,11 @@ import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { isActive, type ScheduledPrompt } from './core/schedule';
+import { visible } from './core/plain';
 import { fileClaims, Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
 import { configureServiceOwnership, inspectOwnership } from './host/service';
-import { isInsideReal, resolveInside } from './host/paths';
+import { folderProblem, isInsideReal, isNetworkPath, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
 import { errorText, Hub, KEY, tabActivityState, type TabActivityState } from './host/hub';
 import { openSettings } from './settingsPanel';
@@ -283,6 +284,13 @@ export function activate(context: vscode.ExtensionContext): void {
       const open = await vscode.window.showInformationMessage(`Open this link?\n\n${url}`, { modal: true }, 'Open');
       if (open) await vscode.env.openExternal(vscode.Uri.parse(url, true));
     },
+    openFolder: async (directory) => {
+      const problem = await folderProblem(directory);
+      if (problem) return void vscode.window.showWarningMessage(`Ignition: ${problem}`);
+      // Reaching a network folder can send credentials to it, so that is never done on one click.
+      if (isNetworkPath(directory) && !(await ui.confirm(`Open this network folder?\n\n${visible(directory)}`, 'Open'))) return;
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(directory), { forceNewWindow: true });
+    },
     chooseAttachments,
     get: <T>(key: string) => stateFor(key).get<T>(key),
     set: (key, value) => void stateFor(key).update(key, value),
@@ -376,7 +384,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const refreshTabIcons = () => {
     for (const [panel, chat] of panels) {
       const id = chat.sessionID;
-      const waiting = !!id && hub.waitingFor(id);
+      const waiting = (!!id && hub.waitingFor(id)) || chat.waitingElsewhere;
       const running = chat.state().busy || (!!id && hub.runningFor(id));
       const next = tabActivityState(waiting, running);
       if (tabIconStates.get(panel) === next) continue;
@@ -775,7 +783,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const session = hub.sessionRules().map((rule) => ({
           label: rule.action,
           description: safe(rule.resource),
-          detail: 'For one chat session (answered by Ignition)',
+          detail: `For one chat session in ${safe(rule.directory)} (answered by Ignition)`,
           question: `Stop allowing "${rule.action}: ${rule.resource}" for that chat?`,
           remove: async () => hub.removeSessionRule(rule),
         }));

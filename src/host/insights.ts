@@ -121,6 +121,12 @@ function readCacheTokens(raw: any): CacheTokens | undefined {
   return { input, cacheRead, cacheWrite };
 }
 
+/** OpenCode compares two states of one folder, so a range with a move inside it has no answer. */
+const diffError = (error: unknown): string =>
+  /spans a location change/i.test(String((error as { message?: unknown } | undefined)?.message))
+    ? 'This chat was moved to another folder during this turn, so what the turn changed cannot be compared. Changes made by later turns can be shown.'
+    : safeErrorText(error);
+
 export async function readInsights(
   client: Client,
   sessionID: string,
@@ -188,7 +194,7 @@ export async function readInsights(
           const diff = await api.diff({ sessionID, context: 3 }, within(30_000));
           return { files: mapDiffEntries(diff), scope: 'turn' };
         } catch (turnError) {
-          return { files: [], unavailable: true, error: safeErrorText(turnError ?? rangeError) };
+          return { files: [], unavailable: true, error: diffError(turnError ?? rangeError) };
         }
       }
     }
@@ -196,7 +202,7 @@ export async function readInsights(
       const diff = await api.diff({ sessionID, context: 3 }, within(30_000));
       return { files: mapDiffEntries(diff), scope: 'turn' };
     } catch (error) {
-      return { files: [], unavailable: true, error: safeErrorText(error) };
+      return { files: [], unavailable: true, error: diffError(error) };
     }
   };
   const [usage, changed] = await Promise.all([

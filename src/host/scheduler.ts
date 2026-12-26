@@ -345,7 +345,10 @@ export class Scheduler {
       const now = this.now();
       return now - entry.at > GRACE_MS && (entry.status === 'pending' || away || now - started > GRACE_MS);
     };
-    const elsewhere = 'The conversation now belongs to a different workspace folder.';
+    const elsewhere = 'The conversation was moved to a different workspace folder, so this was not sent. Retry if it comes back, or send it from there.';
+    // Where OpenCode said it was, unless a move has been reported since.
+    const here = (info: { location?: { directory?: string } }) =>
+      this.hub.owns(info.location?.directory) && !this.hub.elsewhere.has(sessionID);
     const reverting = 'A revert is staged for this conversation. Resolve it in OpenCode, then retry.';
     const wait = async (holdNote?: string) => {
       if (tooLate()) return this.settle(entry, 'missed', MISSED);
@@ -356,7 +359,7 @@ export class Scheduler {
     try {
       const info = await client.session.get({ sessionID }, within());
       if (changed()) return;
-      if (!this.hub.owns(info.location?.directory)) {
+      if (!here(info)) {
         return this.settle(entry, 'failed', elsewhere);
       }
       if (info.revert) {
@@ -383,6 +386,7 @@ export class Scheduler {
       }
       const agent = selection.agent?.id;
       if (changed()) return;
+      if (!here(info)) return this.settle(entry, 'failed', elsewhere);
       if (agent && agent !== info.agent) await client.session.switchAgent({ sessionID, agent }, within());
       if (!sameRef(model, info.model)) await client.session.switchModel({ sessionID, model }, within());
       if (changed()) return;
@@ -421,7 +425,7 @@ export class Scheduler {
         current = await this.change(sending, { status: entry.status });
         throw error;
       }
-      const refused = !this.hub.owns(latest.location?.directory) ? elsewhere : latest.revert ? reverting : undefined;
+      const refused = !here(latest) ? elsewhere : latest.revert ? reverting : undefined;
       const paused = this.disposed || this.hub.isEditing(entry.id);
       const occupied = this.busy(sessionID, running ?? {}) || !!this.hub.chatFor(sessionID)?.holdsSends;
       if (refused || paused || occupied || tooLate()) {

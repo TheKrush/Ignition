@@ -242,7 +242,8 @@ test('a chat from another folder is not shown and cannot be sent to', async () =
   await chat.open('ses_1');
   assert.equal(chat.state().blocked?.kind, 'foreign');
   assert.equal(chat.sessionID, 'ses_1');
-  assert.equal(title, 'Unavailable chat', 'a blocked tab is not called a new chat');
+  assert.equal(title, 'Chat', 'the tab still says which chat it is');
+  assert.match(chat.state().blocked!.message, /\/other/);
   await chat.send('hello');
   assert.equal(named(calls, 'session.prompt').length, 0);
   assert.equal(named(calls, 'message.list').length, 0, 'its messages are never loaded');
@@ -256,7 +257,7 @@ test('a session that cannot be verified is treated as foreign', async () => {
   hub.dispose();
 });
 
-test('folders match regardless of drive-letter case and separators', async () => {
+test('a trailing separator does not make it another folder', async () => {
   const { hub, chat } = await readyHub({ info: { location: { directory: '/work/' } } });
   await chat.open('ses_1');
   assert.equal(chat.state().blocked, undefined);
@@ -295,21 +296,6 @@ test('a failed restore can be retried', async () => {
   await chat.handle({ type: 'refreshChat' });
   assert.equal(chat.state().blocked, undefined);
   assert.equal(chat.state().selection.model, 'Qwen');
-  hub.dispose();
-});
-
-test('a session moved to another folder is blocked, and unblocked when it comes back', async () => {
-  const { hub, chat, client } = await readyHub();
-  await chat.open('ses_1');
-  const get = client.session.get;
-  client.session.get = async (input: unknown) => ({ ...(await get(input)), location: { directory: '/other' } });
-  chat.onEvent('session.moved', { sessionID: 'ses_1', location: { directory: '/other' } });
-  await settle();
-  assert.equal(chat.state().blocked?.kind, 'foreign');
-  client.session.get = get;
-  chat.onEvent('session.moved', { sessionID: 'ses_1', location: { directory: '/work' } });
-  await settle();
-  assert.equal(chat.state().blocked, undefined);
   hub.dispose();
 });
 

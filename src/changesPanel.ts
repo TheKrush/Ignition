@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { parseChangesRequest, type ChangesMessage, type ChangesSnapshot } from './core/changes-protocol';
 import { safeErrorText } from './core/errors';
 import { chatHtml } from './host/html';
+import { within } from './host/deadline';
 import type { Hub } from './host/hub';
 import { changesSnapshot, readInsights, type DiffRange } from './host/insights';
 import type { Ui } from './host/ui';
@@ -135,6 +136,11 @@ export class ChangesReviewManager implements vscode.Disposable {
         return;
       }
       try {
+        const { location } = await this.hub.client.session.get({ sessionID }, within());
+        if (!this.hub.owns(location?.directory)) {
+          this.applyError(sessionID, 'This chat is in another folder now. Open that folder to see its changes.');
+          return;
+        }
         // The chat may have gone on since it was last shown, so this never claims to be the whole session.
         const range = this.ranges.get(sessionID);
         const insights = await readInsights(this.hub.client, sessionID, undefined, range?.from ? { ...range, partial: true } : undefined);

@@ -59,9 +59,12 @@ export type ItemView = Item & { route?: RouteView };
 
 /** Why this chat cannot be used right now, and what the user can do about it. */
 export interface BlockedView {
-  kind: 'revert' | 'foreign' | 'loadError' | 'unconfirmed';
+  /** `moved` was open here when it went to another folder; `foreign` already was elsewhere when it was opened. */
+  kind: 'revert' | 'moved' | 'foreign' | 'loadError' | 'unconfirmed';
   message: string;
-  actions: ('refresh' | 'newChat' | 'check' | 'resend' | 'discard')[];
+  /** What else is known, one statement each. */
+  details?: string[];
+  actions: ('openFolder' | 'stop' | 'refresh' | 'newChat' | 'check' | 'resend' | 'discard')[];
 }
 
 export type Delivery = 'steer' | 'queue';
@@ -265,6 +268,7 @@ export type WebviewMessage =
   | { type: 'promoteQueued'; id: string }
   | { type: 'loadEarlier' }
   | { type: 'refreshChat' }
+  | { type: 'openChatFolder' }
   | { type: 'startNewChat' }
   | { type: 'renameChat'; title: string }
   | { type: 'listRecentChats'; query?: string }

@@ -706,6 +706,21 @@ a:focus-visible {
   flex-shrink: 0;
 }
 
+.banner .detail {
+  display: block;
+  margin-top: 4px;
+}
+
+/* A folder's path and what the chat is doing there need the width, so the buttons go below. */
+.banner.away {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.banner.away .actions {
+  flex-wrap: wrap;
+}
+
 .transcript {
   flex: 1;
   width: 100%;
