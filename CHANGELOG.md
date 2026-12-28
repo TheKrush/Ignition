@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+* VS Code windows that share workspace storage now share the same scheduled prompt state. Old edits, cancellations, and **Send Now** actions can no longer overwrite a newer change or claim the same send twice.
+* Scheduled prompts are held if the chat's saved agent, provider, model, or reasoning variant changes or cannot be verified. Review and reschedule any prompts saved before this update.
+* After an interrupted send, **Check delivery** can look for an OpenCode receipt. Reopening VS Code never automatically resends an unresolved prompt.
+
+### Known limits
+
+* OpenCode can change the chat's route after Ignition's final check or while the prompt is queued. Keep the chat on the intended route until the send is resolved.
+
 ## 1.1.0
 
 ### Highlights
