@@ -93,6 +93,7 @@ export function ScheduleDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   // The chat named when the dialog opened; the host refuses if the tab has moved on since.
   const [sessionID] = useState(state.sessionID!);
+  const [editing] = useState(() => entry && { id: entry.id, revision: entry.revision });
   const [text, setText] = useState(entry?.text ?? draft);
   const [start] = useState(() => new Date(entry && entry.at > Date.now() ? entry.at : minuteAfter(Date.now() + 3_600_000)));
   const [date, setDate] = useState(dateValue(start));
@@ -105,6 +106,13 @@ export function ScheduleDialog({
     : !(at > now)
       ? 'Choose a time in the future.'
       : '';
+
+  const submit = () => {
+    setSaving(true);
+    setError('');
+    const message = { type: 'schedulePrompt', sessionID, text, at } as const;
+    post(editing ? { ...message, ...editing } : message);
+  };
 
   useEffect(() => dialog.current?.showModal(), []);
   // The host holds this prompt back for as long as the dialog is open on it.
@@ -149,9 +157,7 @@ export function ScheduleDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (problem || saving) return;
-          setSaving(true);
-          setError('');
-          post({ type: 'schedulePrompt', sessionID, text, at, ...(entry ? { id: entry.id } : {}) });
+          submit();
         }}
       >
         <b id="schedule-title">{entry ? 'Change scheduled prompt' : 'Schedule prompt'}</b>
@@ -167,9 +173,7 @@ export function ScheduleDialog({
           onKeyDown={(event) => {
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !problem && !saving) {
               event.preventDefault();
-              setSaving(true);
-              setError('');
-              post({ type: 'schedulePrompt', sessionID, text, at, ...(entry ? { id: entry.id } : {}) });
+              submit();
             }
           }}
         />
@@ -243,8 +247,9 @@ export function ScheduledPendingCard({
 }) {
   const { status, uncertain } = entry;
   const stopped = status === 'missed' || status === 'failed';
+  const unresolved = status === 'sending' && uncertain;
   const title =
-    uncertain && stopped
+    unresolved || (uncertain && stopped)
       ? 'Outcome unknown'
       : status === 'pending' && entry.at <= now
         ? 'Due'
@@ -253,8 +258,10 @@ export function ScheduledPendingCard({
   const longText = entry.text.length > 90 || entry.text.includes('\n');
   const detail =
     entry.note ?? (status === 'waiting' ? 'Queued behind active work. It will not be sent as a steer.' : undefined);
+  const sendAction = (action: 'sendNow' | 'cancel' | 'restore' | 'dismiss') =>
+    post({ type: 'scheduledAction', action, id: entry.id, revision: entry.revision });
   const act = (name: 'sendNow' | 'cancel' | 'restore' | 'dismiss', label: string) => (
-    <button type="button" class="link" onClick={() => post({ type: 'scheduledAction', action: name, id: entry.id })}>
+    <button type="button" class="link" onClick={() => sendAction(name)}>
       {label}
     </button>
   );
@@ -276,6 +283,7 @@ export function ScheduledPendingCard({
         </button>
       )}
       {(status === 'pending' || stopped) && act('sendNow', stopped ? 'Retry now' : 'Send now')}
+      {unresolved && act('sendNow', 'Check delivery')}
       {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
         <button
           type="button"
@@ -293,7 +301,7 @@ export function ScheduledPendingCard({
           type="button"
           aria-label="Cancel scheduled prompt"
           title="Cancel scheduled prompt"
-          onClick={() => post({ type: 'scheduledAction', action: 'cancel', id: entry.id })}
+          onClick={() => sendAction('cancel')}
         >
           ×
         </button>
@@ -303,7 +311,7 @@ export function ScheduledPendingCard({
           type="button"
           aria-label="Dismiss scheduled prompt"
           title="Dismiss scheduled prompt"
-          onClick={() => post({ type: 'scheduledAction', action: 'dismiss', id: entry.id })}
+          onClick={() => sendAction('dismiss')}
         >
           ×
         </button>

@@ -81,10 +81,13 @@ export function parseMessage(raw: unknown): Parsed {
       const value = text(raw.text, MAX_SCHEDULED_TEXT);
       const at = raw.at;
       const found = raw.id === undefined ? undefined : id(raw.id);
+      const revision = id(raw.revision);
       if (!sessionID || (raw.id !== undefined && !found)) return bad('id');
       if (value === undefined) return bad('text is too long');
       if (typeof at !== 'number' || !Number.isSafeInteger(at)) return bad('time');
-      return { message: { type, sessionID, text: value, at, ...(found ? { id: found } : {}) } };
+      if (found ? !revision : raw.revision !== undefined) return bad('revision');
+      const message = { type, sessionID, text: value, at };
+      return { message: found && revision ? { ...message, id: found, revision } : message };
     }
     case 'editingScheduled': {
       const found = raw.id === undefined ? undefined : id(raw.id);
@@ -93,9 +96,10 @@ export function parseMessage(raw: unknown): Parsed {
     }
     case 'scheduledAction': {
       const found = id(raw.id);
+      const revision = id(raw.revision);
       const action = raw.action;
-      if (!found || (action !== 'sendNow' && action !== 'cancel' && action !== 'restore' && action !== 'dismiss')) return bad('action');
-      return { message: { type, id: found, action } };
+      if (!found || !revision || (action !== 'sendNow' && action !== 'cancel' && action !== 'restore' && action !== 'dismiss')) return bad('action');
+      return { message: { type, id: found, revision, action } };
     }
     case 'attachData': {
       const dataUrl = text(raw.dataUrl, MAX_DATA_URL);

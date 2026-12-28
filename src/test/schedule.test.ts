@@ -1,52 +1,51 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { after, test } from 'node:test';
 import { TESTED_OPENCODE } from '../core/compatibility';
 import { GRACE_MS, prune, readSchedules, scheduleError, type ScheduledPrompt } from '../core/schedule';
-import { fileClaims, Scheduler, type Claim } from '../host/scheduler';
+import { ScheduleStore } from '../host/schedule-store';
+import { Scheduler } from '../host/scheduler';
 import { parseMessage } from '../host/validate';
 import { readyHub } from './fakes';
 
 const START = 1_800_000_000_000;
 const MINUTE = 60_000;
 
-function memory(initial?: unknown) {
-  let stored = initial;
-  return {
-    get: <T>() => structuredClone(stored) as T | undefined,
-    update: async (_key: string, value: unknown) => void (stored = structuredClone(value)),
-    read: () => stored as ScheduledPrompt[],
-  };
-}
+const directories: string[] = [];
+after(async () => {
+  for (const directory of directories) {
+    assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
-function claims(): Claim {
-  const taken = new Map<string, string>();
-  const take = async (key: string, messageID: string) => {
-    const holder = taken.get(key);
-    if (holder === undefined) taken.set(key, messageID);
-    return holder;
-  };
-  return Object.assign(take, { release: async (key: string) => void taken.delete(key) });
+function barrier() {
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => { release = resolve; });
+  return { reached, release };
 }
 
 const tagged = (tag: string) => Object.assign(new Error(tag), { _tag: tag });
 
-async function setup(options: { info?: Record<string, unknown> } = {}) {
+async function setup(options: { info?: Record<string, unknown> } = {}, initial?: unknown) {
   const base = await readyHub(options);
   const clock = { now: START };
-  const store = memory();
-  const claim = claims();
+  const directory = await mkdtemp(join(tmpdir(), 'ignition-schedule-'));
+  directories.push(directory);
+  const store = new ScheduleStore(directory, () => initial);
   const attention: ScheduledPrompt[] = [];
-  const open = (from = store) =>
-    new Scheduler(base.hub, from, claim, { now: () => clock.now, attention: (entry) => attention.push(entry) });
+  const open = (hub = base.hub) => new Scheduler(hub, new ScheduleStore(directory, () => initial), {
+    now: () => clock.now, attention: (entry) => attention.push(entry),
+  });
   const scheduler = open();
   const sent = () => base.calls.filter((call) => call.method === 'session.prompt').map((call) => call.input);
   const entry = () => scheduler.list()[0];
   /** Schedules one prompt for ten minutes from now. */
   const schedule = async (text = 'do the thing') => {
     assert.equal(await scheduler.create('ses_1', text, clock.now + 10 * MINUTE), undefined);
-    return scheduler.list()[0].id;
+    return scheduler.list().find((entry) => entry.text === text)!.id;
   };
   /** Moves the clock on in small steps, as the heartbeat would see it. */
   const advance = async (minutes: number, using = scheduler) => {
@@ -55,7 +54,7 @@ async function setup(options: { info?: Record<string, unknown> } = {}) {
       await using.tick();
     }
   };
-  return { ...base, clock, store, claim, attention, open, scheduler, sent, entry, schedule, advance };
+  return { ...base, clock, directory, store, attention, open, scheduler, sent, entry, schedule, advance };
 }
 
 test('stored schedules that are malformed or repeated are dropped, and old finished ones pruned', () => {
@@ -69,6 +68,16 @@ test('stored schedules that are malformed or repeated are dropped, and old finis
   assert.ok(scheduleError('  ', START + 1, START));
   assert.ok(scheduleError('x', START, START));
   assert.equal(scheduleError('x', START + 1, START), undefined);
+});
+
+test('an empty workspace does not notify listeners on every heartbeat', async () => {
+  const { scheduler, hub } = await setup();
+  let changes = 0;
+  scheduler.onDidChange(() => changes++);
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.equal(changes, 0);
+  hub.dispose();
 });
 
 test('a due prompt is sent once, queued rather than steered, and is kept in storage', async () => {
@@ -115,17 +124,17 @@ test('a pending permission request also holds it back', async () => {
 
 test('a cancelled prompt is not sent, including one cancelled while being checked', async () => {
   const { scheduler, sent, entry, schedule, advance, client, clock, hub } = await setup();
-  const id = await schedule();
-  await scheduler.cancel(id);
+  await schedule();
+  await scheduler.cancel(entry());
   await advance(12);
   assert.equal(sent().length, 0);
-  await scheduler.restore(id);
+  await scheduler.restore(entry());
   assert.equal(entry().status, 'missed');
 
-  assert.equal(await scheduler.edit(id, 'again', clock.now + MINUTE), undefined);
+  assert.equal(await scheduler.edit(entry(), 'again', clock.now + MINUTE), undefined);
   const active = client.session.active;
   client.session.active = async () => {
-    await scheduler.cancel(id);
+    await scheduler.cancel(entry());
     return {};
   };
   await advance(2);
@@ -164,16 +173,16 @@ test('a waiting prompt is not fired after the computer slept', async () => {
   await scheduler.tick();
   assert.equal(entry().status, 'missed');
   assert.equal(sent().length, 0);
-  assert.equal(await scheduler.sendNow(entry().id), undefined);
+  assert.equal(await scheduler.sendNow(entry()), undefined);
   assert.equal(sent().length, 1);
   hub.dispose();
 });
 
 test('while disconnected nothing is sent, and it becomes missed after the grace window', async () => {
   const { scheduler, sent, entry, schedule, advance, hub } = await setup();
-  const id = await schedule();
+  await schedule();
   hub.onStatus('error', 'gone');
-  assert.ok(await scheduler.sendNow(id));
+  assert.ok(await scheduler.sendNow(entry()));
   assert.equal(entry().status, 'pending');
   await advance(12);
   assert.equal(entry().status, 'pending');
@@ -184,18 +193,41 @@ test('while disconnected nothing is sent, and it becomes missed after the grace 
 });
 
 test('a send cut off by a reload is never repeated without being asked', async () => {
-  const { sent, schedule, advance, client, store, open, clock, hub } = await setup();
+  const { sent, schedule, advance, client, open, clock, hub, scheduler } = await setup();
   await schedule();
-  client.session.prompt = () => new Promise(() => {});
+  const called = barrier();
+  const finish = barrier();
+  const prompt = client.session.prompt;
+  client.session.prompt = async (input: any) => {
+    await prompt(input);
+    called.release();
+    await finish.reached;
+    throw new Error('connection lost');
+  };
   clock.now += 10 * MINUTE;
-  void open().tick();
-  while (store.read()[0].status !== 'sending') await new Promise((resolve) => setImmediate(resolve));
-  const next = open(memory(store.read()));
+  const owner = scheduler.tick();
+  await called.reached;
+  const resumed = await readyHub();
+  const next = open(resumed.hub);
+  assert.match((await next.dismiss(next.list()[0]))!, /may still be in progress/);
+  assert.equal(next.list()[0].messageID, sent()[0].id);
+  scheduler.dispose();
   await advance(3, next);
-  assert.equal(next.list()[0].status, 'failed');
+  assert.equal(next.list()[0].status, 'sending');
   assert.equal(next.list()[0].uncertain, true);
-  assert.equal(sent().length, 0);
-  assert.ok(await next.edit(next.list()[0].id, 'other', clock.now + MINUTE));
+  assert.equal(sent().length, 1);
+  assert.ok(await next.edit(next.list()[0], 'other', clock.now + MINUTE));
+  assert.match((await next.dismiss(next.list()[0]))!, /may still be in progress/);
+  assert.match((await next.sendNow(next.list()[0]))!, /may still be in progress/);
+  assert.equal(resumed.calls.filter(({ method }) => method === 'session.prompt').length, 0);
+  resumed.client.session.message.get = async () => ({ id: sent()[0].id });
+  assert.equal(await next.sendNow(next.list()[0]), undefined);
+  assert.equal(next.list()[0].status, 'submitted');
+  finish.release();
+  await owner;
+  next.reload();
+  assert.equal(next.list()[0].status, 'submitted');
+  resumed.hub.dispose();
   hub.dispose();
 });
 
@@ -213,7 +245,7 @@ test('an unknown outcome is checked, not resent, and a retry reuses the id', asy
   assert.equal(entry().uncertain, true);
 
   client.session.prompt = prompt;
-  assert.equal(await scheduler.sendNow(entry().id), undefined);
+  assert.equal(await scheduler.sendNow(entry()), undefined);
   assert.ok(calls.some((call) => call.method === 'session.message.get'));
   assert.equal(sent().length, 2);
   assert.equal(sent()[1].id, sent()[0].id);
@@ -231,37 +263,217 @@ test('a retry of a message that did arrive sends nothing', async () => {
   };
   await advance(11);
   client.session.message.get = async () => ({ id: entry().messageID });
-  await scheduler.sendNow(entry().id);
+  await scheduler.sendNow(entry());
   assert.equal(sent().length, 1);
   assert.equal(entry().status, 'submitted');
   hub.dispose();
 });
 
-test('two windows holding the same schedule send it once', async () => {
-  const { sent, schedule, store, open, clock, hub } = await setup();
+test('an explicit retry waiting for a busy chat is not re-armed by reopening the workspace', async () => {
+  const { scheduler, schedule, client, advance, entry, open, sent, hub } = await setup();
   await schedule();
-  const first = open(memory(store.read()));
-  const second = open(memory(store.read()));
-  clock.now += 10 * MINUTE;
-  await Promise.all([first.tick(), second.tick()]);
-  assert.equal(sent().length, 1);
-  const statuses = [first.list()[0].status, second.list()[0].status].sort();
-  assert.deepEqual(statuses, ['failed', 'submitted']);
+  const prompt = client.session.prompt;
+  client.session.prompt = async (input: any) => {
+    await prompt(input);
+    throw new Error('connection lost');
+  };
+  await advance(10);
+  hub.active.add('ses_1');
+  assert.equal(await scheduler.sendNow(entry()), undefined);
+  assert.equal(entry().status, 'waiting');
+  assert.equal(entry().uncertain, true);
+  scheduler.dispose();
+  const reopened = await readyHub();
+  const next = open(reopened.hub);
+  await next.tick();
+  assert.equal(next.list()[0].status, 'failed');
+  assert.equal(next.list()[0].uncertain, true);
+  assert.equal(reopened.calls.filter(({ method }) => method === 'session.prompt').length, 0);
+  assert.equal(await next.sendNow(next.list()[0]), undefined);
+  const retried = reopened.calls.filter(({ method }) => method === 'session.prompt');
+  assert.equal(retried.length, 1);
+  assert.equal(retried[0].input.id, sent()[0].id);
+  reopened.hub.dispose();
   hub.dispose();
 });
 
-test('a claim file can be taken only once', async () => {
-  const directory = await mkdtemp(join(__dirname, 'claims-'));
-  const [a, b] = [fileClaims(directory), fileClaims(directory)];
-  const results = await Promise.all([a('x.1', 'msg_a'), b('x.1', 'msg_b')]);
-  assert.equal(results.filter((result) => result === undefined).length, 1);
-  assert.equal(await a('x.2', 'msg_c'), undefined);
-  await rm(directory, { recursive: true, force: true });
+test('two windows holding the same schedule send it once', async () => {
+  const { sent, schedule, open, clock, hub, scheduler, client } = await setup();
+  await schedule();
+  const other = await readyHub();
+  const second = open(other.hub);
+  const firstReady = barrier();
+  const secondReady = barrier();
+  const go = barrier();
+  for (const [participant, ready] of [[client, firstReady], [other.client, secondReady]] as const) {
+    const get = participant.session.get;
+    let reads = 0;
+    participant.session.get = async (input: unknown) => {
+      if (++reads === 2) {
+        ready.release();
+        await go.reached;
+      }
+      return get(input);
+    };
+  }
+  clock.now += 10 * MINUTE;
+  const attempts = [scheduler.tick(), second.tick()];
+  await Promise.all([firstReady.reached, secondReady.reached]);
+  go.release();
+  await Promise.all(attempts);
+  assert.equal(sent().length + other.calls.filter(({ method }) => method === 'session.prompt').length, 1);
+  scheduler.reload();
+  second.reload();
+  assert.equal(scheduler.list()[0].status, 'submitted');
+  assert.equal(second.list()[0].status, 'submitted');
+  other.hub.dispose();
+  hub.dispose();
+});
+
+test('a locked or invalid authoritative store blocks delivery and edits', async () => {
+  const { directory, scheduler, schedule, clock, hub, sent, entry } = await setup();
+  await schedule();
+  clock.now += 10 * MINUTE;
+  await writeFile(join(directory, 'schedules.lock'), '');
+  await scheduler.tick();
+  assert.match((await scheduler.cancel(entry()))!, /locked/);
+  assert.equal(sent().length, 0);
+  await rm(join(directory, 'schedules.lock'));
+  const path = join(directory, 'schedules.json');
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  for (const corrupt of ['{', JSON.stringify({ ...saved, entries: [{ ...saved.entries[0], route: {} }] })]) {
+    await writeFile(path, corrupt);
+    await scheduler.tick();
+    assert.match((await scheduler.sendNow(entry()))!, /Could not read/);
+    assert.equal(sent().length, 0);
+  }
+  hub.dispose();
+});
+
+test('a stale window cannot send across cancellation, rescheduling or Send Now', async () => {
+  for (const action of ['cancel', 'edit', 'sendNow'] as const) {
+    const { client, hub, scheduler, schedule, open, clock, sent } = await setup();
+    await schedule('original');
+    const other = await readyHub();
+    const writer = open(other.hub);
+    const waiting = barrier();
+    const resume = barrier();
+    const get = client.session.get;
+    let reads = 0;
+    client.session.get = async (input: unknown) => {
+      if (++reads === 2) {
+        waiting.release();
+        await resume.reached;
+      }
+      return get(input);
+    };
+    clock.now += 10 * MINUTE;
+    const stale = scheduler.tick();
+    await waiting.reached;
+    const shown = writer.list()[0];
+    if (action === 'edit') assert.equal(await writer.edit(shown, 'edited', clock.now + 2 * MINUTE), undefined);
+    else if (action === 'sendNow') await Promise.all([writer.sendNow(shown), writer.sendNow(shown)]);
+    else assert.equal(await writer.cancel(shown), undefined);
+    resume.release();
+    await stale;
+    assert.equal(sent().length, 0, action);
+    clock.now += 2 * MINUTE;
+    await writer.tick();
+    assert.deepEqual(other.calls.filter(({ method }) => method === 'session.prompt').map(({ input }) => input.text),
+      { cancel: [], edit: ['edited'], sendNow: ['original'] }[action]);
+    assert.equal([...other.calls].filter(({ method }) => /session\.switch/.test(method)).length, 0);
+    other.hub.dispose();
+    hub.dispose();
+  }
+});
+
+test('separate schedules remain distinct and legacy schedules require renewed authorization', async () => {
+  const legacy = { id: 'legacy', sessionID: 'ses_1', directory: '/work', text: 'legacy', at: START, updatedAt: START, status: 'pending' };
+  const { scheduler, schedule, advance, sent, hub } = await setup({}, [legacy]);
+  const first = await schedule('first');
+  const second = await schedule('second');
+  assert.notEqual(first, second);
+  await advance(12);
+  assert.deepEqual(sent().map(({ text }) => text).sort(), ['first', 'second']);
+  assert.notEqual(sent()[0].id, sent()[1].id);
+  assert.match(scheduler.list().find(({ id }) => id === legacy.id)!.note!, /no verified delivery route/);
+  assert.match((await scheduler.sendNow(scheduler.list().find(({ id }) => id === legacy.id)!))!, /no verified delivery route/);
+  hub.dispose();
+});
+
+test('stale Send Now and edit messages cannot revive a cancellation or overwrite a revision', async () => {
+  for (const action of ['cancel', 'revise']) {
+    const { chat, scheduler, schedule, open, clock, sent, posted, hub } = await setup();
+    await chat.open('ses_1');
+    const id = await schedule();
+    const { revision } = chat.state().scheduled![0];
+    const other = await readyHub();
+    const writer = open(other.hub);
+    const displayed = writer.list()[0];
+    if (action === 'cancel') assert.equal(await writer.cancel(displayed), undefined);
+    else assert.equal(await writer.edit(displayed, 'new revision', clock.now + MINUTE), undefined);
+
+    await chat.handle({ type: 'scheduledAction', action: 'sendNow', id, revision });
+    await chat.handle({ type: 'schedulePrompt', sessionID: 'ses_1', id, revision, text: 'stale edit', at: clock.now + MINUTE });
+    assert.ok(posted.some((m) => m.type === 'error' && /prompt changed/.test(m.text)), action);
+    assert.ok(posted.some((m) => m.type === 'scheduled' && /prompt changed/.test(m.error ?? '')), action);
+    assert.equal(scheduler.list()[0].status, action === 'cancel' ? 'cancelled' : 'pending', action);
+    assert.equal(scheduler.list()[0].text, action === 'cancel' ? 'do the thing' : 'new revision', action);
+    assert.equal(sent().length, 0, action);
+    other.hub.dispose();
+    hub.dispose();
+  }
+});
+
+test('final session, agent, provider, model and reasoning mismatches fail without a switch or prompt', async () => {
+  const model = { providerID: 'opencode', id: 'mimo', variant: 'high' };
+  for (const [kind, patch] of Object.entries({
+    session: { id: 'ses_other' },
+    agent: { agent: 'free' },
+    provider: { model: { providerID: 'lmstudio', id: 'qwen' } },
+    model: { model: { ...model, id: 'other-model' } },
+    variant: { model: { ...model, variant: 'default' } },
+    unavailable: { model: { ...model, variant: 'removed' } },
+    missing: { model: undefined },
+  })) {
+    const { client, hub, calls, schedule, advance, sent, entry } = await setup({ info: { model } });
+    hub.catalog!.models.push({ ...hub.catalog!.models[0], id: 'other-model' });
+    await schedule();
+    const get = client.session.get;
+    let reads = 0;
+    client.session.get = async (input: unknown) => ({ ...await get(input), ...(++reads >= 2 ? patch : {}) });
+    await advance(10);
+    assert.equal(reads, 2, kind);
+    assert.equal(sent().length, 0, kind);
+    assert.equal(calls.filter(({ method }) => /session\.switch/.test(method)).length, 0, kind);
+    assert.equal(entry().status, 'failed', kind);
+    assert.match(entry().note!, /could not be verified|changed/, kind);
+    hub.dispose();
+  }
+});
+
+test('a different tab pick during preparation is held without changing or clearing that pick', async () => {
+  const { chat, client, calls, hub, schedule, advance, sent, entry } = await setup();
+  await chat.open('ses_1');
+  await schedule();
+  const get = client.session.get;
+  let reads = 0;
+  hub.ui.pick = async () => 'opencode/mimo';
+  client.session.get = async (input: unknown) => {
+    if (++reads === 2) await chat.handle({ type: 'pickModel' });
+    return get(input);
+  };
+  await advance(10);
+  assert.equal(sent().length, 0);
+  assert.equal(calls.filter(({ method }) => /session\.switch/.test(method)).length, 0);
+  assert.equal(chat.selectionFor('ses_1')?.model?.providerID, 'opencode');
+  assert.match(entry().note!, /selected route differs/);
+  hub.dispose();
 });
 
 test('a staged revert, another folder, a deleted chat and a refusal fail without sending', async () => {
   const cases: [string, (client: any) => void, RegExp][] = [
-    ['revert', (c) => (c.session.get = async () => ({ revert: {}, location: { directory: '/work' } })), /revert/],
+    ['revert', (c) => (c.session.get = async () => ({ id: 'ses_1', revert: {}, location: { directory: '/work' } })), /revert/],
     ['folder', (c) => (c.session.get = async () => ({ location: { directory: '/elsewhere' } })), /folder/],
     ['deleted', (c) => (c.session.get = async () => Promise.reject(tagged('SessionNotFoundError'))), /no longer exists/],
     ['refused', (c) => (c.session.prompt = async () => Promise.reject(tagged('InvalidRequestError'))), /did not accept/],
@@ -280,10 +492,8 @@ test('a staged revert, another folder, a deleted chat and a refusal fail without
 });
 
 test("another folder's schedule is neither shown nor sent", async () => {
-  const { open, sent, clock, hub } = await setup();
   const other = { id: 'x', sessionID: 'ses_9', directory: '/elsewhere', text: 't', at: START, updatedAt: START, status: 'pending' };
-  const store = memory([other]);
-  const scheduler = open(store);
+  const { scheduler, store, sent, clock, hub } = await setup({}, [other]);
   clock.now += MINUTE;
   await scheduler.tick();
   assert.equal(scheduler.list().length, 0);
@@ -301,7 +511,8 @@ test('a tab schedules only for the chat it shows, and commands are refused', asy
   assert.equal(posted.filter((m) => m.type === 'scheduled' && m.error).length, 2);
   await chat.handle({ type: 'schedulePrompt', sessionID: 'ses_1', text: 'hi', at: clock.now + MINUTE });
   assert.equal(chat.state().scheduled?.[0].text, 'hi');
-  await chat.handle({ type: 'scheduledAction', action: 'cancel', id: scheduler.list()[0].id });
+  const { id, revision } = scheduler.list()[0];
+  await chat.handle({ type: 'scheduledAction', action: 'cancel', id, revision });
   assert.equal(chat.state().scheduled?.[0].status, 'cancelled');
   assert.ok('error' in parseMessage({ type: 'schedulePrompt', sessionID: 'ses_1', text: 'hi', at: 'soon' }));
   assert.ok('error' in parseMessage({ type: 'scheduledAction', action: 'constructor', id: 'x' }));
@@ -313,11 +524,11 @@ test('the extension loads at startup, and only a prompt still to be sent asks fo
   assert.ok(manifest.activationEvents.includes('onStartupFinished'));
   const { scheduler, schedule, clock, hub } = await setup();
   assert.equal(scheduler.needsConnection(), false);
-  const id = await schedule();
+  await schedule();
   assert.equal(scheduler.needsConnection(), true);
   clock.now += 10 * MINUTE + GRACE_MS + 1;
   assert.equal(scheduler.needsConnection(), false);
-  await scheduler.cancel(id);
+  await scheduler.cancel(scheduler.list()[0]);
   assert.equal(scheduler.needsConnection(), false);
   hub.dispose();
 });
@@ -332,8 +543,8 @@ test('an unknown outcome stays unknown through a later failure or miss', async (
   };
   await advance(11);
   const get = client.session.get;
-  client.session.get = async () => ({ revert: {}, location: { directory: '/work' } });
-  await scheduler.sendNow(entry().id);
+  client.session.get = async () => ({ id: 'ses_1', revert: {}, location: { directory: '/work' } });
+  await scheduler.sendNow(entry());
   client.session.get = get;
   const check = () => {
     assert.equal(entry().uncertain, true);
@@ -344,14 +555,14 @@ test('an unknown outcome stays unknown through a later failure or miss', async (
   check();
 
   hub.active.add('ses_1');
-  await scheduler.sendNow(entry().id);
+  await scheduler.sendNow(entry());
   assert.equal(entry().status, 'waiting');
   check();
   clock.now += 6 * 60 * MINUTE;
   await scheduler.tick();
   assert.equal(entry().status, 'missed');
   check();
-  assert.ok(await scheduler.edit(entry().id, 'other', clock.now + MINUTE));
+  assert.ok(await scheduler.edit(entry(), 'other', clock.now + MINUTE));
   assert.equal(sent().length, 1);
   hub.dispose();
 });
@@ -380,7 +591,7 @@ test('a revert, a response or a permission request that appears just before send
     const active = client.session.active;
     let reads = 0;
     client.session.active = async () => {
-      // The second read is the one made after the claim.
+      // The second read is the one made before the final route read and claim.
       if (++reads !== 2) return {};
       if (kind === 'busy') return { ses_1: {} };
       if (kind === 'unreadable') throw new Error('socket hang up');
@@ -395,16 +606,15 @@ test('a revert, a response or a permission request that appears just before send
     assert.equal(sent().length, 0, kind);
     assert.equal(entry().status, { revert: 'failed', busy: 'waiting', permission: 'waiting', unreadable: 'pending' }[kind], kind);
     assert.ok(!entry().uncertain, kind);
-    const messageID = entry().messageID;
+    assert.equal(entry().messageID, undefined);
 
-    // The claim was given back, so a later attempt sends once, under the same message id.
+    // No claim was made, so a later attempt can send once.
     client.session.get = get;
     client.session.active = active;
     hub.permissions = [];
-    if (kind === 'revert') await scheduler.sendNow(entry().id);
+    if (kind === 'revert') await scheduler.sendNow(entry());
     else await scheduler.tick();
     assert.equal(sent().length, 1, kind);
-    assert.equal(sent()[0].id, messageID, kind);
     assert.equal(entry().status, 'submitted', kind);
     hub.dispose();
   }
@@ -432,7 +642,6 @@ test('a prompt being edited is held until its dialog or view is gone', async () 
   await chat.open('ses_1');
   const id = await schedule();
   // Opened while the send was being prepared.
-  client.session.switchModel = async () => {};
   const active = client.session.active;
   let reads = 0;
   client.session.active = async () => {
@@ -473,7 +682,7 @@ test('sendNow explains when another view is editing the prompt', async () => {
   await chat.open('ses_1');
   const id = await schedule();
   await chat.handle({ type: 'editingScheduled', id });
-  const err = await scheduler.sendNow(id);
+  const err = await scheduler.sendNow(entry());
   assert.match(err ?? '', /being edited/);
   assert.equal(sent().length, 0);
   assert.equal(entry().status, 'pending');
@@ -522,8 +731,8 @@ test('a prompt held behind an unconfirmed message in the tab records why it is w
 test('rescheduling an entry updates its time and text and dispatches cleanly without duplicate sends', async () => {
   const { chat, scheduler, sent, entry, schedule, clock, hub } = await setup();
   await chat.open('ses_1');
-  const id = await schedule('first');
-  const err = await scheduler.edit(id, 'updated prompt', clock.now + 20 * MINUTE);
+  await schedule('first');
+  const err = await scheduler.edit(entry(), 'updated prompt', clock.now + 20 * MINUTE);
   assert.equal(err, undefined);
   assert.equal(entry().text, 'updated prompt');
   assert.equal(entry().status, 'pending');

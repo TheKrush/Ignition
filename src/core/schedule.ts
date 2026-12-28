@@ -1,4 +1,5 @@
 // One-time scheduled prompts: what is stored and the rules for reading and trimming it.
+import type { ModelRef } from './models';
 
 /** A prompt later than this is not sent without the user saying so. */
 export const GRACE_MS = 5 * 60_000;
@@ -12,6 +13,16 @@ const KEEP_FINISHED_MS = 7 * 86_400_000;
 const STATUSES = ['pending', 'waiting', 'sending', 'submitted', 'missed', 'cancelled', 'failed'] as const;
 export type ScheduledStatus = (typeof STATUSES)[number];
 
+export interface ScheduledRoute {
+  agent: string;
+  model: ModelRef;
+}
+
+export interface ScheduleRevision {
+  id: string;
+  revision: string;
+}
+
 export interface ScheduledPrompt {
   id: string;
   sessionID: string;
@@ -23,7 +34,11 @@ export interface ScheduledPrompt {
   at: number;
   status: ScheduledStatus;
   updatedAt: number;
-  /** Set once a send has been attempted. Later attempts reuse it, so OpenCode cannot add it twice. */
+  /** Replaced by every persisted state transition, including edits and delivery claims. */
+  revision?: string;
+  /** The execution route approved for this conversation. Absent in pre-authorization schedules. */
+  route?: ScheduledRoute;
+  /** An explicit retry uses the same id and checks for evidence of prior acceptance. */
   messageID?: string;
   /** A send was made and it is not known whether it arrived. */
   uncertain?: boolean;
@@ -46,7 +61,7 @@ export function scheduleError(text: string, at: number, now: number): string | u
 }
 
 /** Drops old finished entries. Anything still to be sent or looked at is kept. */
-export function prune(entries: readonly ScheduledPrompt[], now: number): ScheduledPrompt[] {
+export function prune<T extends ScheduledPrompt>(entries: readonly T[], now: number): T[] {
   const recent = entries
     .filter((entry) => finished(entry) && now - entry.updatedAt < KEEP_FINISHED_MS)
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -66,6 +81,8 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
     if (!entry || !text(entry.id) || !text(entry.sessionID) || !text(entry.directory) || !text(entry.text)) return [];
     if (!time(entry.at) || !time(entry.updatedAt) || !STATUSES.includes(entry.status!) || seen.has(entry.id)) return [];
     seen.add(entry.id);
+    const route = entry.route;
+    const model = route?.model;
     return [
       {
         id: entry.id,
@@ -76,6 +93,10 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
         at: entry.at,
         status: entry.status!,
         updatedAt: entry.updatedAt,
+        ...(text(entry.revision) ? { revision: entry.revision } : {}),
+        ...(text(route?.agent) && text(model?.providerID) && text(model?.id) && (model.variant === undefined || text(model.variant))
+          ? { route: { agent: route.agent, model: { providerID: model.providerID, id: model.id, variant: model.variant } } }
+          : {}),
         ...(text(entry.messageID) ? { messageID: entry.messageID } : {}),
         ...(entry.uncertain === true ? { uncertain: true } : {}),
         ...(text(entry.note) ? { note: entry.note } : {}),

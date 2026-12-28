@@ -28,12 +28,15 @@ They are separate extensions. Ignition does not need PromptFuel.
 
 Use the **calendar-clock** icon beside **Send** to schedule a one-time continuation in the current chat: pick a shortcut (such as **In 2h**) or a local date and time (submitted with `Ctrl+Enter`/`Cmd+Enter`). Scheduled, queued, and steering messages appear in one unified pending-message stack above the composer ordered with next expected delivery at the top.
 
-- Scheduled prompts are executed by Ignition's extension-host scheduler using the conversation's selected agent, model, and reasoning variant at execution time, and are always sent with `queue` delivery (never steering).
-- VS Code must stay open and the computer awake. More than 5 minutes late, a prompt is marked **Missed** and waits for you.
+- Ignition records the conversation's current agent, provider, model, and reasoning variant when you schedule. At delivery it checks that the conversation still uses that route and that any open tab's selection agrees. If the route differs or cannot be verified, the prompt is held. To change recipients, start a fresh conversation and schedule there with only the context that recipient should receive. Schedules saved before route verification must be reviewed and scheduled again if still needed.
+- VS Code must stay open and the computer awake. If Ignition is away for more than 5 minutes past the scheduled time, the prompt is marked **Missed**. A prompt that started waiting behind active work while connected can still send when the chat is free.
 - Submitted cards dismiss automatically; missed, failed, uncertain, and cancelled cards stay until acted upon.
-- A scheduled prompt belongs to the workspace folder it was created in and uses atomic lockfile claims to prevent duplicate dispatch across windows in the same profile.
+- Windows sharing the same VS Code workspace storage use one record for edits, cancellations, Send Now, and delivery ownership. A stale button click or edit is refused. An interrupted or unconfirmed send is never replayed automatically after reopening VS Code. **Check delivery** looks for a receipt for an interrupted send and keeps its record if the result remains unknown.
+- Ignition submits scheduled prompts with OpenCode's queue delivery. The OpenCode prompt API has no expected-route check at acceptance or execution. Another client can change the chat after Ignition's final check, including while a prompt is queued. Keep the conversation on its authorized route until pending work is resolved.
 
 ![The Schedule prompt dialog with the target chat, the prompt, time shortcuts, date and time fields and the confirmation](docs/images/ignition-scheduled.png)
+
+If scheduled prompt storage stays locked after a crash, close all VS Code windows using that workspace before recovering it. Remove only the `scheduled-prompts/schedules.lock` file from Ignition's VS Code workspace storage directory, then reopen the workspace. Keep `schedules.json`, which contains the delivery records used to avoid repeating uncertain sends.
 
 ## Screenshots
 
@@ -83,7 +86,7 @@ For a new chat, the first of these that applies:
 3. The model you last picked (only for agents with no pinned model).
 4. OpenCode's default model.
 
-In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. Ignition always sends the model explicitly, so OpenCode never has to fill it in. The model belongs to the chat rather than to one message, so another OpenCode client can change it between your send and the reply; the reply shows what ran, and a difference is flagged. Ignition does not switch the model of a chat while it knows or suspects that a response is running there. OpenCode has no way to switch and send in one step, so a response that another client starts in that instant can still pick up the new choice; Ignition says so when it sees it happen. While a response is running the pickers are locked, and a follow-up uses the running chat's model.
+In an existing chat, the chat keeps its model until you pick another or switch to an agent with a pinned model. For a direct send, Ignition applies the selection to the conversation before submitting the prompt. The model belongs to the chat, so another OpenCode client can change it between your send and the reply. The reply shows what ran and flags a difference. Ignition does not switch the model of a chat while it knows or suspects that a response is running there. OpenCode has no way to switch and send in one step, so a response that another client starts in that instant can still pick up the new choice. Ignition says so when it sees it happen. While a response is running the pickers are locked, and a follow-up uses the running chat's model.
 
 A model you picked, or one an agent pins, that is no longer available is never swapped for another: sending waits until you choose one. Each tab keeps its own starting choice, so picking a model in one tab does not change another. If the chat was changed in another OpenCode client since you last saw it, Ignition shows the new state and asks you to send again. A follow-up sent during a response is not held back this way: it runs with whatever the chat is using.
 

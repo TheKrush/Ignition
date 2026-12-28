@@ -113,6 +113,7 @@ export interface ContextView {
 
 export interface ScheduledView {
   id: string;
+  revision: string;
   text: string;
   at: number;
   status: ScheduledStatus;
@@ -242,8 +243,8 @@ export type WebviewMessage =
   | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
   /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
-  | { type: 'schedulePrompt'; sessionID: string; text: string; at: number; id?: string }
-  | { type: 'scheduledAction'; action: ScheduledAction; id: string }
+  | ({ type: 'schedulePrompt'; sessionID: string; text: string; at: number } & ({ id: string; revision: string } | { id?: never; revision?: never }))
+  | { type: 'scheduledAction'; action: ScheduledAction; id: string; revision: string }
   /** The dialog is open on this scheduled prompt; without an `id`, it has closed. */
   | { type: 'editingScheduled'; id?: string }
   | { type: 'retry' }

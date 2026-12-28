@@ -5,9 +5,10 @@ import * as vscode from 'vscode';
 import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
-import { isActive, type ScheduledPrompt } from './core/schedule';
+import { isActive } from './core/schedule';
 import { visible } from './core/plain';
-import { fileClaims, Scheduler } from './host/scheduler';
+import { ScheduleStore, type StoredSchedule } from './host/schedule-store';
+import { Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
 import { configureServiceOwnership, inspectOwnership } from './host/service';
 import { folderProblem, isInsideReal, isNetworkPath, resolveInside } from './host/paths';
@@ -312,7 +313,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // --- scheduled prompts ------------------------------------------------------------
 
-  const scheduler = new Scheduler(hub, context.workspaceState, fileClaims(vscode.Uri.joinPath(context.globalStorageUri, 'schedule-claims').fsPath), {
+  const scheduleDirectory = context.storageUri && vscode.Uri.joinPath(context.storageUri, 'scheduled-prompts').fsPath;
+  const schedules = new ScheduleStore(scheduleDirectory, () => context.workspaceState.get('scheduledPrompts'));
+  const scheduler = new Scheduler(hub, schedules, {
     attention: (entry) => {
       if (!vscode.workspace.getConfiguration('ignition').get<boolean>('notifications', true)) return;
       const what = entry.status === 'missed' ? 'was missed and not sent' : 'needs a look';
@@ -326,6 +329,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   /** Every chat's scheduled prompts in one list, soonest first. */
   const viewScheduled = async (): Promise<void> => {
+    scheduler.reload();
+    if (scheduler.storageProblem) return void vscode.window.showWarningMessage(`Ignition: ${scheduler.storageProblem}`);
     const entries = scheduler.list().filter(isActive);
     if (!entries.length) {
       return void vscode.window.showInformationMessage('Ignition: No prompts are scheduled. Use the clock button beside Send.');
@@ -342,13 +347,15 @@ export function activate(context: vscode.ExtensionContext): void {
     if (picked) await actOnScheduled(picked.entry);
   };
 
-  const actOnScheduled = async (entry: ScheduledPrompt): Promise<void> => {
+  const actOnScheduled = async (entry: StoredSchedule): Promise<void> => {
     const waiting = entry.status === 'pending' || entry.status === 'waiting';
     const stopped = entry.status === 'missed' || entry.status === 'failed';
+    const unresolved = entry.status === 'sending' && entry.uncertain;
     const actions = [
       { label: 'Open chat', id: 'open' as const },
-      ...(entry.uncertain || entry.status === 'sending' ? [] : [{ label: 'Edit or reschedule', id: 'edit' as const }]),
+      ...(entry.uncertain || entry.status === 'sending' || entry.status === 'cancelled' ? [] : [{ label: 'Edit or reschedule', id: 'edit' as const }]),
       ...(entry.status === 'pending' || stopped ? [{ label: stopped ? 'Retry now' : 'Send now', id: 'sendNow' as const }] : []),
+      ...(unresolved ? [{ label: 'Check delivery', id: 'sendNow' as const }] : []),
       ...(waiting ? [{ label: 'Cancel', id: 'cancel' as const }] : []),
       ...(stopped ? [{ label: 'Dismiss', id: 'dismiss' as const }] : []),
     ];
@@ -356,7 +363,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!action) return;
     if (action.id === 'open') return void (await openChat(entry.sessionID));
     if (action.id === 'edit') return (await openChat(entry.sessionID)).editScheduled(entry.id);
-    const problem = await scheduler[action.id](entry.id);
+    const problem = await scheduler[action.id](entry);
     if (problem) void vscode.window.showWarningMessage(`Ignition: ${problem}`);
   };
 

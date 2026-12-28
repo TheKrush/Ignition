@@ -1,14 +1,16 @@
 // Chats that move to another workspace folder: moved by their own agent, by another client, or while
 // nobody was listening. The fake keeps where each chat is, so what is refused is refused for that reason.
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { dirname, join, resolve } from 'node:path';
+import { test, type TestContext } from 'node:test';
 import { unlinked, visible } from '../core/plain';
 import { sameFolder } from '../host/hub';
 import { readInsights } from '../host/insights';
 import { folderProblem, isNetworkPath } from '../host/paths';
-import { Scheduler, type Claim } from '../host/scheduler';
+import { ScheduleStore } from '../host/schedule-store';
+import { Scheduler } from '../host/scheduler';
 import { fakeUi, readyHub, until } from './fakes';
 
 const ID = 'ses_1';
@@ -544,20 +546,15 @@ test('an allowance for this session does not follow the chat into another folder
   w.hub.dispose();
 });
 
-async function scheduled() {
+async function scheduled(t: TestContext) {
   const w = await world();
   const clock = { now: 1_800_000_000_000 };
-  let stored: unknown;
-  const taken = new Map<string, string>();
-  const claim = Object.assign(
-    async (key: string, id: string) => {
-      const holder = taken.get(key);
-      if (holder === undefined) taken.set(key, id);
-      return holder;
-    },
-    { release: async (key: string) => void taken.delete(key) },
-  ) as Claim;
-  const scheduler = new Scheduler(w.hub, { get: <T>() => stored as T, update: async (_key, value) => void (stored = value) }, claim, { now: () => clock.now });
+  const directory = await mkdtemp(join(tmpdir(), 'ignition-moved-'));
+  t.after(async () => {
+    assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const scheduler = new Scheduler(w.hub, new ScheduleStore(directory), { now: () => clock.now });
   await w.chat.open(ID);
   assert.equal(await scheduler.create(ID, 'carry on', clock.now + 60_000), undefined);
   const due = async () => {
@@ -568,15 +565,16 @@ async function scheduled() {
   return { ...w, scheduler, clock, due, prompts, entry: () => scheduler.list()[0] };
 }
 
-test('a scheduled prompt is never sent while its chat is in another folder, and can be retried when it is back', async () => {
-  const w = await scheduled();
+test('a scheduled prompt is never sent while its chat is in another folder, and can be retried when it is back', async (t) => {
+  const w = await scheduled(t);
   w.move('/other');
   await until(() => /1 scheduled prompt will not be sent/.test(w.details()));
   await w.due();
   assert.equal(w.entry().status, 'failed');
   assert.match(w.entry().note!, /moved to a different workspace folder/);
   assert.equal(w.entry().text, 'carry on');
-  await w.chat.handle({ type: 'scheduledAction', id: w.entry().id, action: 'sendNow' });
+  const { id, revision } = w.entry();
+  await w.chat.handle({ type: 'scheduledAction', id, revision, action: 'sendNow' });
   assert.deepEqual(w.changes(), [], 'nor on request');
   assert.deepEqual(w.chat.state().scheduled?.map((entry) => entry.text), ['carry on'], 'its card stays with the chat');
 
@@ -584,13 +582,13 @@ test('a scheduled prompt is never sent while its chat is in another folder, and 
   await until(() => !w.chat.state().blocked);
   await settle();
   assert.equal(w.prompts().length, 0, 'coming back does not send it either');
-  await w.scheduler.sendNow(w.entry().id);
+  await w.scheduler.sendNow(w.entry());
   assert.equal(w.prompts().length, 1);
   w.hub.dispose();
 });
 
-test('a move reported while a scheduled prompt is being checked still stops it', async () => {
-  const w = await scheduled();
+test('a move reported while a scheduled prompt is being checked still stops it', async (t) => {
+  const w = await scheduled(t);
   // OpenCode's answers say the chat is here; the move is reported between them and the send.
   const active = w.client.session.active;
   let asked = 0;
@@ -605,8 +603,8 @@ test('a move reported while a scheduled prompt is being checked still stops it',
   w.hub.dispose();
 });
 
-test('a chat that came back while disconnected still gets its scheduled prompt, once', async () => {
-  const w = await scheduled();
+test('a chat that came back while disconnected still gets its scheduled prompt, once', async (t) => {
+  const w = await scheduled(t);
   w.move('/other');
   await until(() => /not running/.test(w.details()));
   w.hub.onStatus('error', 'gone');

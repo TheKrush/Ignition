@@ -12,12 +12,12 @@ test('orderPendingItems orders steering > queued > due/waiting > future schedule
     { id: 's2', text: 'Steer 2', delivery: 'steer' as const, files: 0 },
   ];
   const scheduled: ScheduledView[] = [
-    { id: 'fut2', text: 'Future later', at: now + 60_000, status: 'pending' },
-    { id: 'miss', text: 'Missed', at: now - 400_000, status: 'missed' },
-    { id: 'fut1', text: 'Future sooner', at: now + 30_000, status: 'pending' },
-    { id: 'wait', text: 'Waiting behind turn', at: now - 5_000, status: 'waiting' },
-    { id: 'due', text: 'Due now', at: now, status: 'pending' },
-    { id: 'fail', text: 'Failed', at: now - 10_000, status: 'failed', uncertain: true },
+    { id: 'fut2', revision: '1', text: 'Future later', at: now + 60_000, status: 'pending' },
+    { id: 'miss', revision: '1', text: 'Missed', at: now - 400_000, status: 'missed' },
+    { id: 'fut1', revision: '1', text: 'Future sooner', at: now + 30_000, status: 'pending' },
+    { id: 'wait', revision: '1', text: 'Waiting behind turn', at: now - 5_000, status: 'waiting' },
+    { id: 'due', revision: '1', text: 'Due now', at: now, status: 'pending' },
+    { id: 'fail', revision: '1', text: 'Failed', at: now - 10_000, status: 'failed', uncertain: true },
   ];
 
   const ordered = orderPendingItems(queued, scheduled, now);
@@ -35,9 +35,9 @@ test('orderPendingItems hides submitted schedules and deduplicates schedules alr
   const now = 1_000_000;
   const queued = [{ id: 'msg_42', text: 'Already in inbox', delivery: 'queue' as const, files: 0 }];
   const scheduled: ScheduledView[] = [
-    { id: 'sched_done', text: 'Done', at: now - 1000, status: 'submitted', submittedAt: now },
-    { id: 'sched_in_flight', text: 'Transitioning', at: now, status: 'sending', messageID: 'msg_42' },
-    { id: 'sched_next', text: 'Next', at: now + 5000, status: 'pending' },
+    { id: 'sched_done', revision: '1', text: 'Done', at: now - 1000, status: 'submitted', submittedAt: now },
+    { id: 'sched_in_flight', revision: '1', text: 'Transitioning', at: now, status: 'sending', messageID: 'msg_42' },
+    { id: 'sched_next', revision: '1', text: 'Next', at: now + 5000, status: 'pending' },
   ];
 
   const ordered = orderPendingItems(queued, scheduled, now);

@@ -453,8 +453,9 @@ export class Chat {
     const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
     if (!entries?.length) return {};
     return {
-      scheduled: entries.map(({ id, text, at, status, messageID, note, uncertain, submittedAt }) => ({
+      scheduled: entries.map(({ id, revision, text, at, status, messageID, note, uncertain, submittedAt }) => ({
         id,
+        revision,
         text,
         at,
         status,
@@ -504,8 +505,10 @@ export class Chat {
         ? this.elsewhere?.session.id === message.sessionID
           ? 'The chat is in another folder now, so nothing was scheduled or changed.'
           : 'The chat changed, so nothing was scheduled.'
-        : message.id
-          ? await scheduler.edit(message.id, message.text, message.at)
+        : message.id !== undefined
+          ? scheduler.forSession(message.sessionID).some((entry) => entry.id === message.id)
+            ? await scheduler.edit(message, message.text, message.at)
+            : 'That scheduled prompt is no longer shown in this chat.'
           : await scheduler.create(message.sessionID, message.text, message.at);
     this.post({ type: 'scheduled', ...(error ? { error } : {}) });
   }
@@ -1969,7 +1972,7 @@ export class Chat {
         const id = this.shownSession?.id;
         // Only what this tab is showing can be acted on.
         if (!scheduler || !id || !scheduler.forSession(id).some((entry) => entry.id === message.id)) return;
-        const problem = await scheduler[message.action](message.id);
+        const problem = await scheduler[message.action](message);
         if (problem) this.error(problem);
         return;
       }
