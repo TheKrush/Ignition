@@ -9,6 +9,7 @@ import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
 import { ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
+import { startScheduleClock } from './schedule-clock';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -1752,14 +1753,13 @@ function Pending({
   onEdit: (id: string) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const hasScheduled = (state.scheduled?.length ?? 0) > 0;
+  const ordered = orderPendingItems(state.queued, state.scheduled, now);
+  const hasScheduled = ordered.some((entry) => entry.kind === 'scheduled');
   useEffect(() => {
     if (!hasScheduled) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
+    return startScheduleClock(() => setNow(Date.now()), document, window);
   }, [hasScheduled]);
 
-  const ordered = orderPendingItems(state.queued, state.scheduled, now);
   const [expandedPending, setExpandedPending] = useState<Record<string, boolean>>({});
   const inboxCount = ordered.filter((item) => item.kind === 'inbox').length;
 

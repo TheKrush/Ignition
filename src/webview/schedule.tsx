@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
 import { MAX_SCHEDULED_TEXT } from '../core/schedule';
 import { post } from './vscode';
+import { until } from './schedule-clock';
 
 export function PencilIcon() {
   return (
@@ -53,14 +54,6 @@ export function whenLabel(at: number, now: number): string {
         ? 'tomorrow'
         : new Date(at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
   return `${name} at ${clockTime(at)}`;
-}
-
-function until(at: number, now: number): string {
-  const minutes = Math.ceil((at - now) / 60_000);
-  if (minutes <= 0) return 'due now';
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  return `in ${[days && `${days}d`, hours && `${hours}h`, !days && minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(' ')}`;
 }
 
 const two = (value: number) => String(value).padStart(2, '0');
