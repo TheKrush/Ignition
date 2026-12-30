@@ -12,6 +12,7 @@ import { Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
 import { ApprovalStore } from './host/approval-store';
 import { ApprovalDiagnostics } from './host/approval-diagnostics';
+import { showApprovalDiagnostics } from './host/approval-display';
 import { configureServiceOwnership, inspectOwnership } from './host/service';
 import { folderProblem, isInsideReal, isNetworkPath, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
@@ -708,12 +709,18 @@ export function activate(context: vscode.ExtensionContext): void {
     approvalAction = approvalAction.then(() => approvals.disable()).catch(() => {});
     return approvalAction;
   };
-  const approvalCommand = (name: string, run: () => Promise<void>) => vscode.commands.registerCommand(`ignition.${name}`, () => {
+  const approvalCommand = (name: string, run: () => Promise<void>, serialize = true) => vscode.commands.registerCommand(`ignition.${name}`, () => {
+    if (!serialize) return run().catch(() => { void vscode.window.showWarningMessage('Ignition: Approval diagnostics could not complete the operation. Check workspace storage or another capture window.'); });
     approvalAction = approvalAction.then(run).catch(() => {
       void vscode.window.showWarningMessage('Ignition: Approval diagnostics could not complete the operation. Check workspace storage or another capture window.');
     });
     return approvalAction;
   });
+  const approvalRead = <T>(read: () => Promise<T>): Promise<T> => {
+    const result = approvalAction.then(read);
+    approvalAction = result.then(() => undefined, () => undefined);
+    return result;
+  };
 
   context.subscriptions.push(
     output,
@@ -724,7 +731,27 @@ export function activate(context: vscode.ExtensionContext): void {
       ui.notify('Approval diagnostics enabled for this window.');
     }),
     approvalCommand('disableApprovalDiagnostics', async () => { await approvals.disable(); ui.notify('Approval diagnostics disabled.'); }),
-    approvalCommand('showApprovalDiagnostics', async () => ui.showDocument('Approval Diagnostics', await approvals.summary())),
+    approvalCommand('showApprovalDiagnostics', () => showApprovalDiagnostics({
+      chooseView: async () => (await vscode.window.showQuickPick([
+        { label: 'Frequency summary', value: 'summary' as const },
+        { label: 'Resource frequency pages', value: 'resources' as const },
+        { label: 'Proposed persistence frequency pages', value: 'persistence' as const },
+        { label: 'Individual observations', value: 'observations' as const },
+      ], { title: 'Approval Diagnostics' }))?.value,
+      chooseSort: async () => (await vscode.window.showQuickPick([
+        { label: 'Most requests', value: 'requests' as const }, { label: 'Most operator choices', value: 'operator' as const },
+        { label: 'Most automatic decisions', value: 'automatic' as const }, { label: 'Most observed rejections', value: 'rejected' as const },
+        { label: 'Longest observed event waits', value: 'maxWait' as const },
+      ], { title: 'Sort frequency groups' }))?.value,
+      choosePage: async (max) => {
+        const value = await vscode.window.showInputBox({ title: 'Approval diagnostics page', prompt: `Page number (1 to ${max})`, value: '1', validateInput: (input) => /^[1-9]\d{0,3}$/.test(input) && Number(input) <= max ? undefined : `Enter a page from 1 to ${max}.` });
+        return value === undefined ? undefined : Number(value);
+      },
+      summary: async () => approvals.summary(await approvalRead(() => approvals.snapshot())),
+      frequencies: async (kind, page, sort) => approvals.frequencies(kind, page, sort, await approvalRead(() => approvals.snapshot())),
+      details: async (page) => approvals.details(page, await approvalRead(() => approvals.snapshot())),
+      show: (title, content) => ui.showDocument(title, content),
+    }), false),
     approvalCommand('clearApprovalDiagnostics', async () => {
       await approvals.clear();
       if (approvals.enabled) hub.diagnostic(() => approvals.queueList(hub.permissions, Date.now(), (sessionID) => !!hub.parents.get(sessionID)));
