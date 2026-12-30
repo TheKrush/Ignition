@@ -2139,6 +2139,7 @@ export class Chat {
         return this.answer(request.id, async (live) => {
           const forSession = message.decision === 'session';
           if (forSession) this.hub.replying(request.id);
+          const observed = this.hub.diagnostic(() => this.hub.approvalDiagnostics?.attempt(request.sessionID, request.id, message.decision));
           try {
             await live.permission.reply(
               {
@@ -2149,9 +2150,11 @@ export class Chat {
               },
               within(),
             );
+            this.hub.diagnostic(() => observed?.('acknowledged'));
             // Stored only once OpenCode has the answer, so a failed reply grants nothing.
             if (forSession) this.hub.allowForSession(request.sessionID, request.action, request.save!);
           } catch (error) {
+            this.hub.diagnostic(() => observed?.('failed'));
             if (forSession) this.hub.replyFailed(request.id);
             throw error;
           }

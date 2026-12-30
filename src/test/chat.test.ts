@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tabActivityState } from '../host/hub';
 import { readyHub, until } from './fakes';
+import type { ApprovalDiagnostics } from '../host/approval-diagnostics';
 
 const QWEN = { providerID: 'lmstudio', id: 'qwen' };
 const MIMO = { providerID: 'opencode', id: 'mimo' };
@@ -80,6 +81,54 @@ test('requests show only in their own chat, and unknown replies are ignored', as
   assert.equal(named(calls, 'permission.reply').length, 0);
   await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'once' });
   assert.deepEqual(named(calls, 'permission.reply'), [{ sessionID: 'ses_1', requestID: 'per_1', decision: 'once' }]);
+  hub.dispose();
+});
+
+test('throwing diagnostic hooks never change manual approval success or failure', async () => {
+  for (const rpcFails of [false, true]) for (const hookThrows of [false, true]) {
+    const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
+    const { chat, client, hub } = await readyHub({ permissions: [request] });
+    await chat.open('ses_1');
+    hub.approvalDiagnostics = {
+      attempt: () => { if (hookThrows) throw new Error('diagnostics'); return () => { throw new Error('callback'); }; },
+      queueList: () => { throw new Error('diagnostics'); },
+    } as unknown as ApprovalDiagnostics;
+    let replies = 0;
+    client.permission.reply = async () => { replies++; if (rpcFails) throw new Error('unreachable'); };
+    await chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'session' });
+    assert.equal(replies, 1);
+    assert.equal(hub.sessionRules().length, rpcFails ? 0 : 1);
+    if (rpcFails) { await hub.refreshRequests(); assert.equal(hub.permissions.length, 1); }
+    hub.dispose();
+  }
+});
+
+test('throwing diagnostic hooks never change automatic approval success or failure', async () => {
+  for (const rpcFails of [false, true]) for (const hookThrows of [false, true]) {
+    const requests: any[] = [];
+    const { client, hub } = await readyHub({ permissions: requests });
+    hub.allowForSession('ses_1', 'shell', ['echo *']);
+    hub.approvalDiagnostics = {
+      attempt: () => { if (hookThrows) throw new Error('diagnostics'); return () => { throw new Error('callback'); }; },
+      queueList: () => { throw new Error('diagnostics'); },
+    } as unknown as ApprovalDiagnostics;
+    let replies = 0;
+    client.permission.reply = async () => { replies++; if (rpcFails) throw new Error('unreachable'); };
+    requests.push({ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] });
+    await hub.refreshRequests();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(replies, 1);
+    assert.equal(hub.permissions.length, rpcFails ? 1 : 0);
+    hub.dispose();
+  }
+});
+
+test('throwing diagnostic event and status hooks cannot prevent event reconciliation', async () => {
+  const { hub } = await readyHub();
+  hub.approvalDiagnostics = new Proxy({}, { get: () => { throw new Error('diagnostics'); } }) as ApprovalDiagnostics;
+  assert.doesNotThrow(() => hub.onStatus('connecting'));
+  assert.doesNotThrow(() => hub.onEvent({ type: 'permission.asked', location: { directory: hub.directory }, data: {} }));
+  assert.doesNotThrow(() => hub.onEvent({ type: 'permission.replied', data: {} }));
   hub.dispose();
 });
 

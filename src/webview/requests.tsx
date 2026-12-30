@@ -35,12 +35,15 @@ export function PermissionCard({ request }: { request: PermissionView }) {
         <b class="card-title">{request.action}</b>
       </div>
       {request.subagent && <div class="muted card-meta">Asked by a subagent working for this chat.</div>}
+      {request.toolSource && <div class="muted card-meta">Requested by a tool call.</div>}
       {request.message && <div class="card-desc">{request.message}</div>}
+      <div class="muted card-meta">Allow once approves this request and its associated resources:</div>
       <pre class={`resources ${longCommand && !expanded ? 'clipped' : ''}`}>{commandText}</pre>
+      {request.resources.length > 1 && <div class="muted card-meta">OpenCode does not identify which individual resource required approval.</div>}
       {longCommand && (
         <div class="card-expand-row">
           <button type="button" class="link" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
-            {expanded ? 'Show less' : 'Show full command'}
+            {expanded ? 'Show less' : 'Show all resources'}
           </button>
         </div>
       )}
@@ -49,14 +52,13 @@ export function PermissionCard({ request }: { request: PermissionView }) {
           Allow once
         </button>
         {!!request.save?.length && !request.message && (
-          <button disabled={sent} title={`Covers ${request.save.join(', ')} for this chat and its subagents`} onClick={() => reply('session')}>
+          <button disabled={sent} onClick={() => reply('session')}>
             Allow for this session
           </button>
         )}
         {!!request.save?.length && (
           <button
             disabled={sent}
-            title={`Saved by OpenCode for this project: ${request.save.join(', ')}`}
             onClick={() => reply('always')}
           >
             Always allow in this project
@@ -68,9 +70,10 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       </div>
       {!!request.save?.length && (
         <div class="muted card-meta">
+          Patterns for a remembered allowance: {request.save.join(', ')}.{' '}
           {!request.message
-            ? `"Allow for this session" covers ${request.save.join(', ')} for this chat and its subagents: Ignition answers for you. "Always allow" saves it for the whole project. Remove either with "Ignition: Manage Saved Permissions".`
-            : `"Always allow in this project" saves: ${request.save.join(', ')}`}
+            ? 'For this session, Ignition answers matching requests for this chat and its subagents. Always allow saves the patterns for the project. Remove either with "Ignition: Manage Saved Permissions".'
+            : 'Always allow saves these patterns for the project.'}
         </div>
       )}
       <input

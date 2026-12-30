@@ -14,7 +14,7 @@ need(manifest.sponsor?.url, 'package.json is missing the sponsor link');
 need(fs.existsSync(path.join(repo, manifest.icon)), `icon not found: ${manifest.icon}`);
 
 const declared = manifest.contributes.commands.map((command) => command.command);
-const registered = [...source.matchAll(/command\('(\w+)'/g)].map((match) => `ignition.${match[1]}`);
+const registered = [...source.matchAll(/(?:command|approvalCommand)\('(\w+)'/g)].map((match) => `ignition.${match[1]}`);
 for (const command of declared) need(registered.includes(command), `declared but not registered: ${command}`);
 
 for (const items of Object.values(manifest.contributes.menus)) {

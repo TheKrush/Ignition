@@ -293,6 +293,16 @@ test('every read and change sent to OpenCode carries a deadline', async () => {
 
 // --- queued messages and requests -----------------------------------------------------
 
+test('permission tool source is projected without exposing source identifiers', async () => {
+  const { hub, client } = await readyHub();
+  client.permission.request.list = async () => ({ data: [{ id: 'per_1', sessionID: 'ses_1', action: 'edit', resources: ['one', 'two'], source: { type: 'tool', id: 'private-call', messageID: 'private-message' } }] });
+  await hub.refreshRequests();
+  assert.equal(hub.permissions[0].toolSource, true);
+  assert.equal(JSON.stringify(hub.permissions).includes('private-call'), false);
+  assert.equal(JSON.stringify(hub.permissions).includes('private-message'), false);
+  hub.dispose();
+});
+
 test('a stopped run takes its unanswered request off the screen', async () => {
   const { hub, client } = await readyHub();
   let pending = [{ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: [] }];

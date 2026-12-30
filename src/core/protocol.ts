@@ -44,6 +44,8 @@ export interface PermissionView {
   message?: string;
   /** Resource patterns that "Always allow" would save. */
   save?: string[];
+  /** OpenCode identifies the request as coming from a tool call. */
+  toolSource?: boolean;
   /** Asked by a subagent working for this chat, not by the chat itself. */
   subagent?: boolean;
 }

@@ -13,6 +13,7 @@ import type { Client, ServerEvent } from './connection';
 import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
+import type { ApprovalDiagnostics } from './approval-diagnostics';
 
 export interface SessionSummary {
   id: string;
@@ -94,6 +95,11 @@ export function tabActivityState(waiting: boolean, running: boolean): TabActivit
 }
 
 export class Hub {
+  approvalDiagnostics?: ApprovalDiagnostics;
+  /** Diagnostics are strictly observational: even a broken implementation cannot affect replies. */
+  diagnostic<T>(observe: () => T): T | undefined {
+    try { return observe(); } catch { return undefined; }
+  }
   client?: Client;
   catalog?: Catalog;
   /** Set by the scheduler when it is created. */
@@ -214,6 +220,7 @@ export class Hub {
     if (status === 'ready') this.ui.log(`connected to OpenCode ${message ?? ''}`);
     else if (message) this.ui.log(`connection ${status}: ${message}`);
     if (status !== 'ready') {
+      this.diagnostic(() => this.approvalDiagnostics?.disconnect());
       this.client = undefined;
       this.catalogFresh = false;
     }
@@ -792,9 +799,12 @@ export class Hub {
       if (!this.answered.has(request.id)) {
         this.answered.add(request.id);
         this.ui.log(`allowed for this session: ${request.action}`);
+        const observed = this.diagnostic(() => this.approvalDiagnostics?.attempt(request.sessionID, request.id, 'automatic'));
         client.permission
           .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
+          .then(() => { this.diagnostic(() => observed?.('acknowledged')); })
           .catch((error: unknown) => {
+            this.diagnostic(() => observed?.('failed'));
             this.ui.log(`could not answer a permission request: ${errorText(error)}`);
             // Back on screen now: reading the list again may fail too, and then nothing else would show it.
             if (!this.permissions.some((other) => other.id === request.id)) this.permissions.push(request);
@@ -921,6 +931,7 @@ export class Hub {
     const client = this.client;
     if (!client) return;
     const load = ++this.requestsLoad;
+    const observationStarted = Date.now();
     try {
       const [permissions, forms] = await Promise.all([
         client.permission.request.list(this.location(), within()),
@@ -935,6 +946,7 @@ export class Hub {
         resources: request.resources,
         message: request.message,
         save: request.save,
+        toolSource: request.source?.type === 'tool',
         // A request a managed policy insists on is always put to the user.
         required: request.metadata?.required === true,
       }));
@@ -961,6 +973,7 @@ export class Hub {
       this.chats.forEach((chat) => chat.refreshElsewhere());
       this.postAll();
       this.sessionsChanged();
+      this.diagnostic(() => this.approvalDiagnostics?.queueList(permissions.data, observationStarted, (sessionID) => !!this.parents.get(sessionID)));
     } catch (error) {
       this.ui.log(`could not read pending requests: ${errorText(error)}`);
     }
@@ -977,6 +990,11 @@ export class Hub {
       return;
     }
     if (type.startsWith('permission.') || type.startsWith('form.')) {
+      if (type === 'permission.asked' && this.owns(event.location?.directory)) {
+        this.diagnostic(() => this.approvalDiagnostics?.observe(data, 'event', !!this.parents.get(data.sessionID)));
+      } else if (type === 'permission.replied' && (this.owns(event.location?.directory) || this.diagnostic(() => this.approvalDiagnostics?.has(data.sessionID, data.requestID)))) {
+        this.diagnostic(() => this.approvalDiagnostics?.reply(data.sessionID, data.requestID, data.reply));
+      }
       this.refreshRequestsSoon();
       return;
     }

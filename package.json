@@ -97,6 +97,10 @@
       ]
     },
     "commands": [
+      { "command": "ignition.enableApprovalDiagnostics", "title": "Enable Approval Diagnostics", "category": "Ignition" },
+      { "command": "ignition.disableApprovalDiagnostics", "title": "Disable Approval Diagnostics", "category": "Ignition" },
+      { "command": "ignition.showApprovalDiagnostics", "title": "Show Approval Diagnostics", "category": "Ignition" },
+      { "command": "ignition.clearApprovalDiagnostics", "title": "Clear Approval Diagnostics", "category": "Ignition" },
       {
         "command": "ignition.newChat",
         "title": "New Chat",

@@ -10,6 +10,8 @@ import { visible } from './core/plain';
 import { ScheduleStore, type StoredSchedule } from './host/schedule-store';
 import { Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
+import { ApprovalStore } from './host/approval-store';
+import { ApprovalDiagnostics } from './host/approval-diagnostics';
 import { configureServiceOwnership, inspectOwnership } from './host/service';
 import { folderProblem, isInsideReal, isNetworkPath, resolveInside } from './host/paths';
 import { chatHtml } from './host/html';
@@ -25,6 +27,7 @@ type NewAttachment = Omit<Attachment, 'id'>;
 
 /** The last real editor. A focused chat tab leaves `activeTextEditor` undefined. */
 let lastEditor: vscode.TextEditor | undefined;
+let stopApprovalCapture: (() => Promise<void>) | undefined;
 
 function currentEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor ?? lastEditor;
@@ -310,6 +313,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (choice) void openChat(sessionID);
     });
   });
+  const approvalDirectory = context.storageUri && vscode.Uri.joinPath(context.storageUri, 'approval-diagnostics').fsPath;
+  const approvals = new ApprovalDiagnostics(new ApprovalStore(approvalDirectory));
+  hub.approvalDiagnostics = approvals;
 
   // --- scheduled prompts ------------------------------------------------------------
 
@@ -696,9 +702,34 @@ export function activate(context: vscode.ExtensionContext): void {
       return run(...args);
     });
 
+  // These commands do not wake OpenCode. Serialize operator actions with shutdown and clear.
+  let approvalAction: Promise<void> = Promise.resolve();
+  stopApprovalCapture = () => {
+    approvalAction = approvalAction.then(() => approvals.disable()).catch(() => {});
+    return approvalAction;
+  };
+  const approvalCommand = (name: string, run: () => Promise<void>) => vscode.commands.registerCommand(`ignition.${name}`, () => {
+    approvalAction = approvalAction.then(run).catch(() => {
+      void vscode.window.showWarningMessage('Ignition: Approval diagnostics could not complete the operation. Check workspace storage or another capture window.');
+    });
+    return approvalAction;
+  });
+
   context.subscriptions.push(
     output,
     view,
+    approvalCommand('enableApprovalDiagnostics', async () => {
+      await approvals.enable();
+      hub.diagnostic(() => approvals.queueList(hub.permissions, Date.now(), (sessionID) => !!hub.parents.get(sessionID)));
+      ui.notify('Approval diagnostics enabled for this window.');
+    }),
+    approvalCommand('disableApprovalDiagnostics', async () => { await approvals.disable(); ui.notify('Approval diagnostics disabled.'); }),
+    approvalCommand('showApprovalDiagnostics', async () => ui.showDocument('Approval Diagnostics', await approvals.summary())),
+    approvalCommand('clearApprovalDiagnostics', async () => {
+      await approvals.clear();
+      if (approvals.enabled) hub.diagnostic(() => approvals.queueList(hub.permissions, Date.now(), (sessionID) => !!hub.parents.get(sessionID)));
+      ui.notify('Approval diagnostics cleared.');
+    }),
     vscode.workspace.registerTextDocumentContentProvider(DOCUMENTS, {
       provideTextDocumentContent: (uri) => documents.get(uri.toString()) ?? 'This view is no longer available.',
     }),
@@ -910,7 +941,7 @@ export function activate(context: vscode.ExtensionContext): void {
         for (const webview of sinks.values()) void webview.postMessage({ type: 'prefs', prefs: preferences() });
       }
     }),
-    { dispose: () => (scheduler.dispose(), connection.dispose(), hub.dispose()) },
+    { dispose: () => { scheduler.dispose(); connection.dispose(); hub.dispose(); void stopApprovalCapture?.(); } },
   );
 
   void vscode.commands.executeCommand('setContext', 'ignition.sideChat', !!context.workspaceState.get(SIDE_CHAT));
@@ -922,6 +953,9 @@ export function activate(context: vscode.ExtensionContext): void {
   } else if (several) setStatus('chooseFolder');
 }
 
-export function deactivate(): void {
+export function deactivate(): Promise<void> {
   lastEditor = undefined;
+  const stopped = stopApprovalCapture?.() ?? Promise.resolve();
+  stopApprovalCapture = undefined;
+  return stopped;
 }
