@@ -235,7 +235,7 @@ function RecoveryToggle({ state }: { state: ViewState }) {
       title={
         enabled
           ? 'Recovery from confirmed upstream provider congestion is on for this conversation. Turn off to stop waiting.'
-          : 'Automatically continue this conversation after confirmed OpenRouter upstream provider congestion. Off by default; never changes the model, effort, agent or provider, and never recovers personal allowance or ordinary errors.'
+          : 'Recovery is off. Enable for this conversation after confirmed OpenRouter upstream provider congestion. Resets on disconnect or reload. Never changes the route or recovers personal allowance or ordinary errors.'
       }
       disabled={!ready || !!state.blocked}
       onClick={() => post({ type: 'setCongestionRecovery', enabled: !enabled })}

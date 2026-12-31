@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import {
   RECOVERY_CONTINUATION_TEXT,
   RECOVERY_MAX_ATTEMPTS,
+  RECOVERY_MAX_TOTAL,
   RECOVERY_MAX_WINDOW_MS,
 } from '../core/congestion';
 import { ScheduleStore } from '../host/schedule-store';
@@ -111,7 +112,7 @@ async function enable(chat: { handle(message: unknown): Promise<void> }) {
 let assistant = 0;
 function failExecution(
   hub: Awaited<ReturnType<typeof setup>>['hub'],
-  options: { sessionID?: string; model?: any; agent?: string; error?: any } = {},
+  options: { sessionID?: string; model?: any; agent?: string; error?: any; finish?: string } = {},
 ) {
   const sessionID = options.sessionID ?? 'ses_1';
   hub.onEvent({ type: 'session.execution.started', data: { sessionID } });
@@ -119,6 +120,9 @@ function failExecution(
     type: 'session.step.started',
     data: { sessionID, assistantMessageID: `a${++assistant}`, agent: options.agent ?? 'plan', model: options.model ?? GLM },
   });
+  if (options.finish) {
+    hub.onEvent({ type: 'session.step.ended', data: { sessionID, assistantMessageID: `a${assistant}`, finish: options.finish } });
+  }
   hub.onEvent({ type: 'session.execution.failed', data: { sessionID, error: options.error ?? congestionError() } });
 }
 
@@ -180,7 +184,7 @@ test('repeated eligible congestion failures schedule provider-timed synthetic co
     assert.equal(first.sessionID, 'ses_1');
     assert.equal(first.text, RECOVERY_CONTINUATION_TEXT);
     assert.match(first.id, /^msg_/);
-    assert.deepEqual(first.metadata, { ignition: { congestionRecovery: true, attempt: 1 } });
+    assert.deepEqual(first.metadata, { ignition: { congestionRecovery: true, attempt: 1, total: 1 } });
     assert.equal(named(calls, 'session.prompt').length, 0, 'the original prompt is never resent');
     assert.deepEqual(hub.recovery.view('ses_1'), { enabled: true, continuing: { attempt: 1 } });
 
@@ -212,8 +216,8 @@ test('provider timing is capped and jitter is bounded in the scheduled wait', as
 
     await enable(chat);
     failExecution(hub, { error: congestionError({ retryAfterMs: 1_200_000 }) });
-    assert.deepEqual(timers.delays(), [900000]);
-    assert.equal(hub.recovery.view('ses_1').waiting?.at, clock.now + 900000);
+    assert.deepEqual(timers.delays(), []);
+    assert.match(hub.recovery.view('ses_1').stopped ?? '', /exceeds 15 minutes/);
   } finally {
     hub.dispose();
   }
@@ -231,11 +235,17 @@ test('recovery stops after the bounded attempt count and after the bounded time 
     }
     failExecution(hub);
     const exhausted = hub.recovery.view('ses_1');
-    assert.equal(exhausted.enabled, false);
+    assert.equal(exhausted.enabled, true);
     assert.equal(exhausted.waiting, undefined);
     assert.match(exhausted.stopped ?? '', /attempt limit/);
     assert.equal(timers.count(), 0);
     assert.equal(named(calls, 'session.synthetic').length, RECOVERY_MAX_ATTEMPTS);
+    await chat.handle({ type: 'dismissCongestionRecovery' });
+    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: true });
+    assert.equal(timers.count(), 0);
+    await chat.send('new work');
+    failExecution(hub);
+    assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 1);
   } finally {
     hub.dispose();
   }
@@ -249,12 +259,59 @@ test('recovery stops after the bounded attempt count and after the bounded time 
     second.clock.now += RECOVERY_MAX_WINDOW_MS;
     failExecution(second.hub);
     const expired = second.hub.recovery.view('ses_1');
-    assert.equal(expired.enabled, false);
+    assert.equal(expired.enabled, true);
     assert.equal(expired.waiting, undefined);
     assert.match(expired.stopped ?? '', /time limit/);
     assert.equal(second.timers.count(), 0);
   } finally {
     second.hub.dispose();
+  }
+});
+
+test('completed model steps renew the inactivity and consecutive budgets but never the total ceiling', async () => {
+  const { chat, hub, calls, timers, clock } = await setup();
+  try {
+    await enable(chat);
+    failExecution(hub);
+    for (let total = 1; total <= RECOVERY_MAX_TOTAL; total++) {
+      assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 1);
+      timers.fire();
+      await until(() => named(calls, 'session.synthetic').length === total);
+      assert.equal(named(calls, 'session.synthetic')[total - 1].metadata.ignition.total, total);
+      clock.now += RECOVERY_MAX_WINDOW_MS - 1000;
+      failExecution(hub, { finish: total % 2 ? 'tool-calls' : 'stop' });
+    }
+    assert.match(hub.recovery.view('ses_1').stopped ?? '', /overall limit/);
+    assert.equal(timers.count(), 0);
+    failExecution(hub);
+    assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 1);
+  } finally {
+    hub.dispose();
+  }
+});
+
+test('only the current successful assistant step counts, and replayed terminal events cannot rearm recovery', async () => {
+  const { chat, hub, calls, timers } = await setup();
+  try {
+    await enable(chat);
+    failExecution(hub);
+    timers.fire();
+    await until(() => named(calls, 'session.synthetic').length === 1);
+    const data = { sessionID: 'ses_1', assistantMessageID: 'current', model: GLM, agent: 'plan' };
+    hub.onEvent({ type: 'session.execution.started', data, durable: { seq: 20 } });
+    hub.onEvent({ type: 'session.step.started', data, durable: { seq: 21 } });
+    for (const type of ['session.text.delta', 'session.step.streamed', 'session.tool.success', 'session.retry.scheduled']) {
+      hub.onEvent({ type, data: { ...data, finish: 'stop', error: congestionError() } });
+    }
+    hub.onEvent({ type: 'session.step.ended', data: { ...data, finish: 'error' } });
+    hub.onEvent({ type: 'session.step.ended', data: { ...data, assistantMessageID: 'old', finish: 'stop' } });
+    hub.onEvent({ type: 'session.step.ended', data: { ...data, sessionID: 'child', finish: 'tool-calls' } });
+    hub.onEvent({ type: 'session.execution.failed', data: { ...data, error: congestionError() }, durable: { seq: 19 } });
+    assert.equal(timers.count(), 0);
+    hub.onEvent({ type: 'session.execution.failed', data: { ...data, error: congestionError() }, durable: { seq: 22 } });
+    assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 2);
+  } finally {
+    hub.dispose();
   }
 });
 
@@ -268,7 +325,7 @@ test('the recovery window is enforced on the timer and when a second wait would 
     first.clock.now += RECOVERY_MAX_WINDOW_MS - 1000;
     failExecution(first.hub);
     const view = first.hub.recovery.view('ses_1');
-    assert.equal(view.enabled, false);
+    assert.equal(view.enabled, true);
     assert.equal(view.waiting, undefined);
     assert.match(view.stopped ?? '', /time limit/);
     assert.equal(first.timers.count(), 0);
@@ -736,6 +793,26 @@ test('a refused synthetic submission stops recovery with a clear refusal', async
   }
 });
 
+test('a disabled conversation can rearm after reconnecting to a replacement event stream', async () => {
+  const { chat, hub, client, timers } = await setup();
+  try {
+    await enable(chat);
+    const data = { sessionID: 'ses_1', model: GLM, agent: 'plan', assistantMessageID: 'step' };
+    hub.onEvent({ type: 'session.step.started', data, durable: { seq: 100 } });
+    await chat.handle({ type: 'setCongestionRecovery', enabled: false });
+    hub.onStatus('connecting');
+    hub.onStatus('ready');
+    await hub.onReady(client);
+    await enable(chat);
+    hub.onEvent({ type: 'session.execution.started', data, durable: { seq: 1 } });
+    hub.onEvent({ type: 'session.step.started', data, durable: { seq: 2 } });
+    hub.onEvent({ type: 'session.execution.failed', data: { ...data, error: congestionError() }, durable: { seq: 3 } });
+    assert.equal(timers.count(), 1);
+  } finally {
+    hub.dispose();
+  }
+});
+
 test('connection loss and host disposal disarm recovery, and multiple tabs share one controller', async () => {
   const { chat, hub, client, calls, timers, posted } = await setup();
   const second = hub.createChat((message) => posted.push(message));
@@ -773,7 +850,7 @@ after(async () => {
   for (const directory of directories) await rm(directory, { recursive: true, force: true });
 });
 
-test('scheduler waits while recovery is pending and delivers after recovery is canceled', async () => {
+test('scheduler waits for recovery and a scheduled execution gets a fresh budget after exhaustion', async () => {
   const clock = { now: 1_800_000_000_000 };
   const random = { value: 0 };
   const timers = fakeTimers(clock, random);
@@ -788,19 +865,22 @@ test('scheduler waits while recovery is pending and delivers after recovery is c
   try {
     await base.chat.open('ses_1');
     await enable(base.chat);
-    assert.equal(await scheduler.create('ses_1', 'scheduled prompt', clock.now + 60_000), undefined);
-    clock.now += 60_000;
     failExecution(base.hub);
+    assert.equal(await scheduler.create('ses_1', 'scheduled prompt', clock.now + RECOVERY_MAX_WINDOW_MS), undefined);
+    clock.now += RECOVERY_MAX_WINDOW_MS;
     assert.equal(base.hub.recovery.isBusy('ses_1'), true);
     await scheduler.tick();
     assert.equal(named(base.calls, 'session.prompt').length, 0);
     assert.equal(scheduler.list()[0].status, 'waiting');
 
-    await base.chat.handle({ type: 'cancelCongestionRecovery' });
+    timers.fire();
+    assert.match(base.hub.recovery.view('ses_1').stopped ?? '', /time limit/);
     assert.equal(base.hub.recovery.isBusy('ses_1'), false);
     await scheduler.tick();
     assert.equal(named(base.calls, 'session.prompt').length, 1);
     assert.equal(scheduler.list()[0].status, 'submitted');
+    failExecution(base.hub);
+    assert.equal(base.hub.recovery.view('ses_1').waiting?.attempt, 1);
   } finally {
     scheduler.dispose();
     base.hub.dispose();

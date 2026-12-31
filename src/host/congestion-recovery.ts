@@ -2,9 +2,11 @@
 // OpenRouter upstream shared-pool congestion. This starts a new synthetic execution, never a new native retry.
 import {
   CONGESTION_PROVIDER_ID,
+  MAX_CONGESTION_WAIT_MS,
   RECOVERY_CONTINUATION_DESCRIPTION,
   RECOVERY_CONTINUATION_TEXT,
   RECOVERY_MAX_ATTEMPTS,
+  RECOVERY_MAX_TOTAL,
   RECOVERY_MAX_WINDOW_MS,
   classifyProviderCongestion,
   recoveryDelayMs,
@@ -31,6 +33,7 @@ interface Snapshot {
 }
 
 interface Execution {
+  assistantMessageID?: string;
   model?: ModelRef;
   agent?: string;
 }
@@ -53,7 +56,9 @@ interface Continuing {
 interface SessionRecovery {
   enabled: boolean;
   attempts: number;
-  firstEligibleAt?: number;
+  total: number;
+  lastProgressAt?: number;
+  lastSeq?: number;
   snapshot?: Snapshot;
   waiting?: Waiting;
   continuing?: Continuing;
@@ -140,7 +145,8 @@ export class CongestionRecovery {
     state.continuing = undefined;
     state.snapshot = undefined;
     state.attempts = 0;
-    state.firstEligibleAt = undefined;
+    state.total = 0;
+    state.lastProgressAt = undefined;
     state.generation++;
   }
 
@@ -166,6 +172,10 @@ export class CongestionRecovery {
     this.refresh();
   }
 
+  private exhaust(sessionID: string, state: SessionRecovery, reason: string): void {
+    this.stopEpisode(sessionID, `Recovery stopped: ${reason} (${state.total} continuations total). A new execution gets a fresh budget.`, false);
+  }
+
   private stopActive(sessionID: string, reason: string): void {
     const state = this.sessions.get(sessionID);
     if (!state || (!state.waiting && !state.continuing)) return;
@@ -179,7 +189,7 @@ export class CongestionRecovery {
     if (enabled) {
       if (state?.enabled) return;
       if (!state) {
-        state = { enabled: true, attempts: 0, generation: 0 };
+        state = { enabled: true, attempts: 0, total: 0, generation: 0 };
         this.sessions.set(sessionID, state);
       } else {
         this.clearEpisode(state);
@@ -238,6 +248,7 @@ export class CongestionRecovery {
   /** Connection loss/restart disarms everything; recovery is never resumed automatically. */
   disconnect(): void {
     for (const state of this.sessions.values()) {
+      state.lastSeq = undefined;
       if (!state.enabled && !state.waiting && !state.continuing) continue;
       this.clearEpisode(state);
       state.enabled = false;
@@ -269,13 +280,17 @@ export class CongestionRecovery {
   }
 
   /** Observes session events once per Hub event, after the chat tabs have applied them. */
-  observe(type: string, raw: unknown): void {
+  observe(type: string, raw: unknown, seq?: number): void {
     if (this.disposed) return;
     const data = raw && typeof raw === 'object' ? (raw as Record<string, any>) : undefined;
     if (!data) return;
     const sessionID = typeof data.sessionID === 'string' ? data.sessionID : undefined;
     if (!sessionID) return;
     const state = this.sessions.get(sessionID);
+    if (state && seq !== undefined && Number.isSafeInteger(seq) && (type.startsWith('session.execution.') || type.startsWith('session.step.'))) {
+      if (state.lastSeq !== undefined && seq <= state.lastSeq) return;
+      state.lastSeq = seq;
+    }
     const activeEpisode = !!(state?.waiting || state?.continuing);
     switch (type) {
       case 'session.execution.started': {
@@ -293,6 +308,7 @@ export class CongestionRecovery {
           this.stopEpisode(sessionID, 'Recovery stopped: another execution started.', true);
         }
         const run = this.runs.get(sessionID) ?? {};
+        run.assistantMessageID = typeof data.assistantMessageID === 'string' ? data.assistantMessageID : undefined;
         run.model = this.copyModel(data.model);
         run.agent = typeof data.agent === 'string' ? data.agent : undefined;
         this.runs.set(sessionID, run);
@@ -304,6 +320,16 @@ export class CongestionRecovery {
           ) {
             this.stopEpisode(sessionID, 'Recovery stopped: model, effort or agent changed.', true);
           }
+        }
+        return;
+      }
+      case 'session.step.ended': {
+        const run = this.runs.get(sessionID);
+        if (state?.continuing && run?.assistantMessageID && run.assistantMessageID === data.assistantMessageID &&
+            (data.finish === 'stop' || data.finish === 'tool-calls' || data.finish === 'length')) {
+          run.assistantMessageID = undefined;
+          state.attempts = 0;
+          state.lastProgressAt = this.now();
         }
         return;
       }
@@ -381,8 +407,8 @@ export class CongestionRecovery {
     // failure without a started execution is ignored even while a synthetic continuation is being tracked.
     if (!run) return;
 
-    const model = this.copyModel(run.model) ?? state.snapshot?.model;
-    const agent = run.agent !== undefined ? run.agent : state.snapshot?.agent;
+    const model = run.model;
+    const agent = run.agent;
     const activeEpisode = !!(state.waiting || state.continuing);
     const classified = classifyProviderCongestion(error);
     const eligible = !!classified && !!model && model.providerID === CONGESTION_PROVIDER_ID;
@@ -395,6 +421,12 @@ export class CongestionRecovery {
     if (!eligible) {
       if (activeEpisode) {
         this.stopEpisode(sessionID, 'Recovery stopped: the provider error was not eligible for congestion recovery.', true);
+      } else if (model?.providerID === CONGESTION_PROVIDER_ID && (error as { status?: unknown })?.status === 429) {
+        const wait = (error as { retryAfterMs?: unknown }).retryAfterMs;
+        state.stopped = typeof wait === 'number' && wait > MAX_CONGESTION_WAIT_MS
+          ? 'Recovery skipped: the provider wait exceeds 15 minutes.'
+          : 'Recovery skipped: this rate limit lacks confirmed shared-pool congestion details or a usable provider wait.';
+        this.refresh();
       }
       return;
     }
@@ -406,7 +438,7 @@ export class CongestionRecovery {
     }
 
     const current = this.now();
-    if (state.firstEligibleAt === undefined) state.firstEligibleAt = current;
+    state.lastProgressAt ??= current;
     if (state.continuing) {
       state.continuing = undefined;
       state.generation++;
@@ -414,20 +446,24 @@ export class CongestionRecovery {
     if (!state.snapshot) {
       state.snapshot = { sessionID, directory: this.hub.directory, model: model!, agent };
     }
-    if (state.attempts >= RECOVERY_MAX_ATTEMPTS) {
-      this.stopEpisode(sessionID, `Recovery stopped: attempt limit reached (${RECOVERY_MAX_ATTEMPTS}).`, true);
+    if (state.total >= RECOVERY_MAX_TOTAL) {
+      this.exhaust(sessionID, state, 'overall limit reached');
       return;
     }
-    const remaining = RECOVERY_MAX_WINDOW_MS - (current - state.firstEligibleAt);
+    if (state.attempts >= RECOVERY_MAX_ATTEMPTS) {
+      this.exhaust(sessionID, state, `consecutive attempt limit reached (${RECOVERY_MAX_ATTEMPTS})`);
+      return;
+    }
+    const remaining = RECOVERY_MAX_WINDOW_MS - (current - state.lastProgressAt);
     if (remaining <= 0) {
-      this.stopEpisode(sessionID, 'Recovery stopped: time limit reached (30 minutes).', true);
+      this.exhaust(sessionID, state, 'inactivity time limit reached (30 minutes)');
       return;
     }
 
     const attempt = state.attempts + 1;
     const delay = recoveryDelayMs(classified!.waitMs, () => this.random());
     if (delay >= remaining) {
-      this.stopEpisode(sessionID, 'Recovery stopped: time limit reached (30 minutes).', true);
+      this.exhaust(sessionID, state, 'inactivity time limit reached (30 minutes)');
       return;
     }
     const generation = ++state.generation;
@@ -443,8 +479,8 @@ export class CongestionRecovery {
   private async continueSession(sessionID: string, generation: number): Promise<void> {
     const state = this.sessions.get(sessionID);
     if (this.disposed || !state || !state.enabled || !state.waiting || state.waiting.generation !== generation) return;
-    if (state.firstEligibleAt !== undefined && this.now() - state.firstEligibleAt >= RECOVERY_MAX_WINDOW_MS) {
-      this.stopEpisode(sessionID, 'Recovery stopped: time limit reached (30 minutes).', true);
+    if (state.lastProgressAt !== undefined && this.now() - state.lastProgressAt >= RECOVERY_MAX_WINDOW_MS) {
+      this.exhaust(sessionID, state, 'inactivity time limit reached (30 minutes)');
       return;
     }
     const snapshot = state.snapshot;
@@ -505,11 +541,12 @@ export class CongestionRecovery {
 
       const tracked = current();
       if (!tracked) return;
-      if (tracked.firstEligibleAt !== undefined && this.now() - tracked.firstEligibleAt >= RECOVERY_MAX_WINDOW_MS) {
-        this.stopEpisode(sessionID, 'Recovery stopped: time limit reached (30 minutes).', true);
+      if (tracked.lastProgressAt !== undefined && this.now() - tracked.lastProgressAt >= RECOVERY_MAX_WINDOW_MS) {
+        this.exhaust(sessionID, tracked, 'inactivity time limit reached (30 minutes)');
         return;
       }
       tracked.attempts = attempt;
+      tracked.total++;
       tracked.snapshot = snapshot;
       tracked.continuing = { attempt, messageID, generation: continueGeneration, submitting: true, accepted: false };
       tracked.stopped = undefined;
@@ -522,7 +559,7 @@ export class CongestionRecovery {
             id: messageID,
             text: RECOVERY_CONTINUATION_TEXT,
             description: RECOVERY_CONTINUATION_DESCRIPTION,
-            metadata: { ignition: { congestionRecovery: true, attempt } },
+            metadata: { ignition: { congestionRecovery: true, attempt, total: tracked.total } },
           },
           within(PROMPT_TIMEOUT_MS),
         );

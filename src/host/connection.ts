@@ -10,6 +10,7 @@ export type Client = ReturnType<typeof OpenCode.make>;
 
 export interface ServerEvent {
   type: string;
+  durable?: { seq: number };
   data?: any;
   location?: { directory?: string };
 }

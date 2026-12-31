@@ -1055,7 +1055,7 @@ export class Hub {
       this.sessionsChanged();
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
-    this.recovery.observe(type, data);
+    this.recovery.observe(type, data, event.durable?.seq);
     // A subagent starting or finishing changes what its chat shows.
     if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
       this.chats.forEach((chat) => {

@@ -39,7 +39,7 @@ const congestionError = (overrides: Record<string, any> = {}) => ({
 test('confirms only the exact structured upstream shared-pool congestion shape', () => {
   assert.deepEqual(classifyProviderCongestion(congestionError()), { waitMs: 5000 });
   assert.deepEqual(classifyProviderCongestion(congestionError({ retryAfterMs: 1 })), { waitMs: 1 });
-  assert.deepEqual(classifyProviderCongestion(congestionError({ retryAfterMs: 1_200_000 })), { waitMs: MAX_CONGESTION_WAIT_MS });
+  assert.equal(classifyProviderCongestion(congestionError({ retryAfterMs: 1_200_000 })), undefined);
   assert.deepEqual(
     classifyProviderCongestion(congestionError({ response: { body: JSON.stringify({ error: { message: 'usage limit reached', code: 429, metadata: { provider_name: 'Other', provider_error_code: 'overloaded', limit_source: 'upstream_provider_shared_pool' } } }) } })),
     { waitMs: 5000 },
@@ -93,7 +93,7 @@ test('recovery waits use provider timing plus bounded jitter and respect the 15-
   assert.equal(recoveryDelayMs(800000, () => 0.5), 880000);
   assert.equal(recoveryDelayMs(800000, () => 0.9999999999999999), MAX_CONGESTION_WAIT_MS);
   assert.equal(recoveryDelayMs(900000, () => 0.5), MAX_CONGESTION_WAIT_MS);
-  assert.equal(recoveryDelayMs(1_200_000, () => 0.5), MAX_CONGESTION_WAIT_MS);
+  assert.equal(recoveryDelayMs(1_200_000, () => 0.5), 1_200_000);
   assert.equal(recoveryDelayMs(0, () => 0.5), 0);
 });
 
