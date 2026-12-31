@@ -115,6 +115,7 @@ export interface ContextView {
 }
 
 export interface ScheduledView {
+  stop?: import('./schedule').StopCondition;
   repeat?: RepeatMinutes;
   id: string;
   revision: string;
@@ -254,7 +255,7 @@ export type WebviewMessage =
   | { type: 'cancelCongestionRecovery' }
   | { type: 'dismissCongestionRecovery' }
   /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
-  | ({ type: 'schedulePrompt'; text: string; at: number; repeat?: RepeatMinutes; start?: RepeatStart } & ({ sessionID: string; id: string; revision: string } | { sessionID?: string; id?: never; revision?: never }))
+  | ({ type: 'schedulePrompt'; text: string; at: number; repeat?: RepeatMinutes; start?: RepeatStart; stop?: import('./schedule').StopCondition } & ({ sessionID: string; id: string; revision: string } | { sessionID?: string; id?: never; revision?: never }))
   | { type: 'scheduledAction'; action: ScheduledAction; id: string; revision: string }
   /** The dialog is open on this scheduled prompt; without an `id`, it has closed. */
   | { type: 'editingScheduled'; id?: string }

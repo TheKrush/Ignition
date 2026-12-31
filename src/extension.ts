@@ -346,7 +346,7 @@ export function activate(context: vscode.ExtensionContext): void {
       entries.map((entry) => ({
         label: plain(entry.title),
         description: `${entry.status} · ${entry.repeat ? repeatLabel(entry.repeat) + ' · ' : ''}${entry.status === 'paused' ? 'No dispatch' : whenLabel(entry.at)}`,
-        detail: plain(entry.text.replace(/\s+/g, ' ').slice(0, 200)),
+        detail: plain(entry.note ?? entry.text.replace(/\s+/g, ' ').slice(0, 200)),
         entry,
       })),
       { title: 'Scheduled Prompts', placeHolder: 'Choose one to open, change or cancel' },

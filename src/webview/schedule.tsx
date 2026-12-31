@@ -5,6 +5,7 @@ import { MAX_SCHEDULED_TEXT, MAX_REPEAT, REPEAT_MINUTES, repeatLabel, validRepea
 import type { ScheduledAction } from '../core/protocol';
 import { post } from './vscode';
 import { until } from './schedule-clock';
+import { stopInstruction, validStop } from '../core/schedule';
 import { PendingPreview } from './pending-preview';
 
 export function PencilIcon() {
@@ -91,6 +92,10 @@ export function ScheduleDialog({
   const [editing] = useState(() => entry && state.sessionID && { id: entry.id, revision: entry.revision, sessionID: state.sessionID });
   const [text, setText] = useState(entry?.text ?? draft);
   const [recurring, setRecurring] = useState(!!entry?.repeat);
+  const [stopping, setStopping] = useState(!!entry?.stop);
+  const [marker, setMarker] = useState(entry?.stop?.marker ?? 'JOB_FINISHED');
+  const [append, setAppend] = useState(entry?.stop?.append ?? true);
+  const stop = recurring && stopping ? { marker, append } : undefined;
   const initial = entry?.repeat ?? 30;
   const [custom, setCustom] = useState(!REPEAT_MINUTES.some(minutes => minutes === initial));
   const [unit, setUnit] = useState(initial % 1440 === 0 ? 1440 : initial % 60 === 0 ? 60 : 1);
@@ -108,6 +113,7 @@ export function ScheduleDialog({
     ? 'Write the prompt to schedule.'
     : recurring && (!/^\d+$/.test(amount) || !validRepeat(repeat))
       ? 'Choose a whole interval from 5 minutes to 30 days.'
+    : stop && !validStop(stop) ? 'Use 1–64 letters, digits or _ . : - for the marker. Start with a letter, digit or _.'
     : timed && !(at > now)
       ? 'Choose a time in the future.'
       : '';
@@ -118,7 +124,7 @@ export function ScheduleDialog({
     setSaving(true);
     submitted.current = text;
     setError('');
-    const message = { type: 'schedulePrompt', sessionID, text, at, repeat, start: timed ? undefined : first as RepeatStart } as const;
+    const message = { type: 'schedulePrompt', sessionID, text, at, repeat, stop, start: timed ? undefined : first as RepeatStart } as const;
     post(editing ? { ...message, ...editing } : message);
   };
 
@@ -223,6 +229,15 @@ export function ScheduleDialog({
             <option value="date">At a specific date and time</option>
           </select></label>
         </>}
+        {recurring && <>
+          <label><input type="checkbox" checked={stopping} onChange={() => setStopping(!stopping)} /> Stop recurrence on a response marker</label>
+          {stopping && <>
+            <label>Stop marker <input type="text" value={marker} maxLength={64} onInput={event => setMarker(event.currentTarget.value)} /></label>
+            <label><input type="checkbox" checked={append} onChange={() => setAppend(!append)} /> Append stop instructions when sending</label>
+            <div class="muted">Define completion in your prompt. Ignition checks the final answer for the exact marker on its own line.</div>
+            {append && validStop(stop) && <div class="muted">{stopInstruction(marker)}</div>}
+          </>}
+        </>}
         {timed && <>
         <div class="row">
           {shortcuts.map(([label, value]) => (
@@ -244,7 +259,7 @@ export function ScheduleDialog({
           {entry.note ?? 'Delivery is blocked.'} {recurring && first === 'keep' && 'Choose a new start to reactivate this schedule.'}
         </div>}
         <div class="schedule-summary" role="status">
-          <b>{recurring && validRepeat(repeat) ? repeatLabel(repeat) + ' until cancelled' : recurring ? 'Recurring' : 'Once'}</b>
+          <b>{recurring && validRepeat(repeat) ? repeatLabel(repeat) + (stop ? ' until stopped or cancelled' : ' until cancelled') : recurring ? 'Recurring' : 'Once'}</b>
           <div>{entry ? 'Next' : 'First run'}: {entry?.status === 'paused' && recurring ? 'Paused until resumed'
             : timed ? (at > now ? whenLabel(at, now) : 'Choose a future time')
             : first === 'keep' && entry ? (entry.status === 'failed' ? 'Blocked' : whenLabel(entry.at, now))

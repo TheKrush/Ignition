@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { validStop, stopInstruction, type StopCondition } from '../core/schedule';
 import { findModel, formatRef, sameRef, selectableAgents } from '../core/models';
 import { GRACE_MS, MAX_ACTIVE, firstOccurrence, isActive, nextOccurrence, prune, scheduleError, validRepeat, type RepeatMinutes, type RepeatStart, type ScheduledPrompt, type ScheduledRoute, type ScheduleRevision } from '../core/schedule';
 import { parseSlash } from '../core/slash';
@@ -198,7 +199,8 @@ export class Scheduler {
     return this.textError(text, firstOccurrence(at, repeat, start, this.now()), start === 'available');
   }
 
-  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart, stillCurrent?: () => boolean): Promise<string | undefined> {
+  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart, stillCurrent?: () => boolean, stop?: StopCondition): Promise<string | undefined> {
+    if (stop !== undefined && (!repeat || !validStop(stop))) return 'Choose a valid stop marker.';
     const previous = this.unconfirmedCreates.get(sessionID);
     if (previous) {
       if (!this.refresh()) return 'The previous schedule could not be confirmed. Check Scheduled Prompts before retrying.';
@@ -235,6 +237,7 @@ export class Scheduler {
           text,
           at: due,
           repeat,
+          stop,
           status: 'pending',
           updatedAt: this.now(),
         };
@@ -275,7 +278,8 @@ export class Scheduler {
     return undefined;
   }
 
-  edit(ref: ScheduleRevision, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart): Promise<string | undefined> {
+  edit(ref: ScheduleRevision, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart, stop?: StopCondition): Promise<string | undefined> {
+    if (stop !== undefined && (!repeat || !validStop(stop))) return Promise.resolve('Choose a valid stop marker.');
     return this.action(ref, async (entry) => {
       if (repeat !== undefined && !validRepeat(repeat)) return 'Choose a supported interval.';
       if (start && (!repeat || (start === 'keep' && !entry.repeat))) return 'Choose a starting time.';
@@ -290,7 +294,7 @@ export class Scheduler {
       const status = entry.status === 'paused' && repeat ? 'paused'
         : start === 'keep' && (entry.status === 'waiting' || entry.status === 'failed') ? entry.status : 'pending';
       const due = firstOccurrence(at, repeat, start, this.now());
-      return this.change(stopped, { text, at: due, repeat, status, note: status === 'failed' ? entry.note : undefined, messageID: undefined, previousID: undefined }) ? undefined : CHANGED;
+      return this.change(stopped, { text, at: due, repeat, stop, status, note: status === 'failed' ? entry.note : undefined, messageID: undefined, previousID: undefined }) ? undefined : CHANGED;
     });
   }
 
@@ -394,6 +398,56 @@ export class Scheduler {
     });
   }
 
+  /** Check the latest completed answer against the exact preceding scheduled input. */
+  private async checkStop(client: Client, entry: StoredSchedule): Promise<boolean> {
+    const { stop, previousID, sessionID } = entry;
+    if (!stop || !previousID || entry.uncertain || !pending(entry)) return false;
+    const info = await client.session.get({ sessionID }, within());
+    if (this.disposed || this.hub.client !== client) return true;
+    if (info.id !== sessionID || !this.here(sessionID, info) || info.revert) {
+      if (entry.at <= this.now()) this.settle(entry, 'failed', info.id !== sessionID ? ROUTE_UNAVAILABLE : info.revert ? REVERTING : ELSEWHERE);
+      return true;
+    }
+    if (entry.at <= this.now() && this.busy(sessionID, {})) {
+      if (entry.status !== 'waiting') this.change(entry, { status: 'waiting' });
+      return true;
+    }
+    const page = await client.message.list({ sessionID, limit: 100, order: 'desc' }, within());
+    if (this.disposed || this.hub.client !== client) return true;
+    const [answer, ...prior] = page.data;
+    const input = prior.find(message => message.type !== 'assistant' || message.finish !== 'tool-calls');
+    if (answer?.type !== 'assistant' || answer.finish !== 'stop' || answer.error || input?.type !== 'user' || input.id !== previousID) {
+      // A later input or an incomplete page can hide a marked answer. Hold only when a send is due and the chat is idle.
+      if (entry.at > this.now()) return true;
+      const active = await client.session.active(within());
+      if (this.disposed || this.hub.client !== client) return true;
+      if (this.busy(sessionID, active)) {
+        if (entry.status !== 'waiting') this.change(entry, { status: 'waiting' });
+        return true;
+      }
+      const inbox = await client.session.inbox.list({ sessionID }, within());
+      if (this.disposed || this.hub.client !== client) return true;
+      if (inbox.some(item => item.id === previousID)) {
+        if (entry.status !== 'waiting') this.change(entry, { status: 'waiting', note: 'Previous occurrence is still queued in OpenCode.' });
+        return true;
+      }
+      this.change(entry, { status: 'paused', note: 'Could not associate a final answer with the last occurrence. Check the conversation before resuming.' });
+      return true;
+    }
+    const text = answer.content.filter(part => part.type === 'text').map(part => part.text).join('');
+    if (!text.split(/\r?\n/).includes(stop.marker)) return false;
+    this.change(entry, { status: 'paused', previousID: undefined, note: `Stopped on marker ${stop.marker}. Resume to restart.` });
+    return true;
+  }
+
+  private readonly completed = new Set<string>();
+
+  completedTurn(sessionID: string): void {
+    if (!this.entries.some(entry => entry.sessionID === sessionID && entry.stop && pending(entry))) return;
+    this.completed.add(sessionID);
+    void this.tick();
+  }
+
   /** Sends what is due. One pass runs at a time; a call during it asks for another. */
   tick(): Promise<void> {
     if (this.running) {
@@ -426,9 +480,21 @@ export class Scheduler {
       this.checked.clear();
     }
     const entries = this.entries.filter((entry) => this.hub.owns(entry.directory)).sort((a, b) => a.at - b.at);
+    const completed = new Set(this.completed);
+    this.completed.clear();
     for (const entry of entries) {
       if (this.disposed) break;
       const late = now - entry.at > GRACE_MS;
+      if (client && entry.stop && entry.previousID && pending(entry) && !this.hub.isEditing(entry.id) &&
+          (completed.has(entry.sessionID) || entry.at <= now) && !(late && (entry.status === 'pending' || away))) {
+        try {
+          if (await this.checkStop(client, entry)) continue;
+        } catch {
+          // Never send a new occurrence when the previous response could not be checked.
+          if (entry.at <= now) this.change(entry, { status: 'paused', note: 'Could not verify the stop marker. Check the conversation before resuming.' });
+          continue;
+        }
+      }
       const held = this.heldRetry(entry);
       if (held) {
         if (client) await this.checkReceipt(client, entry);
@@ -563,7 +629,7 @@ export class Scheduler {
           {
             id: messageID,
             sessionID,
-            text: sending.text.trim(),
+            text: sending.text.trim() + (sending.stop?.append ? '\n\n' + stopInstruction(sending.stop.marker) : ''),
             delivery: 'queue',
             metadata: { ignition: { requested: formatRef(route.model), scheduledAt: sending.at } },
           },

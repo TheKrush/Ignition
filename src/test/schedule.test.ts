@@ -57,6 +57,130 @@ async function setup(options: { info?: Record<string, unknown> } = {}, initial?:
   return { ...base, clock, directory, store, attention, open, scheduler, sent, entry, schedule, advance };
 }
 
+test('stop markers are validated and optional only for recurring prompts', () => {
+  const base = { type: 'schedulePrompt', text: 'task', at: START, repeat: 5 };
+  for (const marker of ['', 'x\nrun', 'x'.repeat(65), 'two words']) {
+    assert.ok('error' in parseMessage({ ...base, stop: { marker, append: true } }));
+  }
+  assert.ok('error' in parseMessage({ ...base, repeat: undefined, stop: { marker: 'DONE', append: true } }));
+  assert.ok('message' in parseMessage({ ...base, stop: { marker: 'DONE', append: false } }));
+});
+
+test('a completed answer stops only the matching recurring occurrence and survives restart', async () => {
+  const { scheduler, open, hub, client, sent, advance, entry } = await setup();
+  const stop = { marker: 'JOB_FINISHED', append: true };
+  await scheduler.create('ses_1', 'task', START, 5, 'available', undefined, stop);
+  await scheduler.tick();
+  assert.equal(sent().length, 1);
+  assert.equal(entry().text, 'task');
+  assert.equal(sent()[0].text.split('JOB_FINISHED').length, 2);
+  const input = { type: 'user', id: sent()[0].id };
+  const answer = { type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Done\r\nJOB_FINISHED' }] };
+  const report = async (data: unknown[]) => {
+    client.message.list = async () => ({ data, cursor: {} });
+    hub.onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } });
+    await scheduler.tick();
+  };
+  for (const other of [
+    [{ ...answer, finish: undefined }, input],
+    [{ ...answer, content: [{ type: 'reasoning', text: stop.marker }, { type: 'tool', id: stop.marker }] }, input],
+    [{ ...answer, content: [{ type: 'text', text: 'Mention JOB_FINISHED' }] }, input],
+    [answer, { type: 'user', id: 'other' }, input],
+  ]) {
+    await report(other);
+    assert.equal(entry().status, 'pending');
+  }
+  await report([answer, { type: 'assistant', finish: 'tool-calls' }, input]);
+  assert.equal(entry().status, 'paused');
+  assert.match(entry().note!, /JOB_FINISHED/);
+  scheduler.dispose();
+  const restored = open();
+  await advance(10, restored);
+  assert.equal(restored.list()[0].status, 'paused');
+  assert.equal(sent().length, 1);
+  await restored.resume(restored.list()[0]);
+  await advance(5, restored);
+  assert.equal(sent().length, 2);
+  assert.equal(sent()[0].text, sent()[1].text);
+  restored.dispose();
+  hub.dispose();
+});
+
+test('a busy stop check cannot race an idle delivery check and send before the answer is verified', async () => {
+  const { scheduler, client, hub, advance, sent, entry } = await setup();
+  await scheduler.create('ses_1', 'task', START, 5, 'available', undefined, { marker: 'DONE', append: true });
+  await scheduler.tick();
+  let first = true;
+  client.session.active = async () => {
+    if (!first) return {};
+    first = false;
+    return { ses_1: {} };
+  };
+  await advance(5);
+  assert.equal(sent().length, 1);
+  assert.equal(entry().status, 'waiting');
+  client.message.list = async () => ({ data: [
+    { type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'DONE' }] },
+    { type: 'user', id: sent()[0].id },
+  ], cursor: {} });
+  await scheduler.tick();
+  assert.equal(sent().length, 1);
+  assert.match(entry().note!, /Stopped on marker/);
+  scheduler.dispose();
+  hub.dispose();
+});
+
+test('unattributable answers cannot silently start another occurrence', async () => {
+  const { scheduler, client, hub, advance, sent, entry } = await setup();
+  await scheduler.create('ses_1', 'task', START, 5, 'available', undefined, { marker: 'DONE', append: false });
+  await scheduler.tick();
+  client.message.list = async () => ({ data: [
+    { type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Unrelated' }] },
+    { type: 'user', id: 'different' },
+  ], cursor: {} });
+  await advance(5);
+  assert.equal(entry().status, 'paused');
+  assert.equal(sent().length, 1);
+  assert.equal(sent()[0].text, 'task');
+  scheduler.dispose();
+  hub.dispose();
+});
+
+test('a transient session mismatch cannot bypass marker verification', async () => {
+  const { scheduler, client, hub, advance, sent, entry } = await setup();
+  await scheduler.create('ses_1', 'task', START, 5, 'available', undefined, { marker: 'DONE', append: true });
+  await scheduler.tick();
+  const get = client.session.get;
+  let first = true;
+  client.session.get = async (input: unknown) => {
+    const info = await get(input);
+    if (!first) return info;
+    first = false;
+    return { ...info, id: 'different' };
+  };
+  await advance(5);
+  assert.equal(entry().status, 'failed');
+  assert.equal(sent().length, 1);
+  scheduler.dispose();
+  hub.dispose();
+});
+
+test('an answer beyond the marker inspection window holds the schedule for review', async () => {
+  const { scheduler, client, hub, advance, sent, entry } = await setup();
+  await scheduler.create('ses_1', 'task', START, 5, 'available', undefined, { marker: 'DONE', append: true });
+  await scheduler.tick();
+  client.message.list = async () => ({ data: [
+    { type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'DONE' }] },
+    ...Array.from({ length: 99 }, () => ({ type: 'assistant', finish: 'tool-calls' })),
+  ], cursor: { next: 'older' } });
+  await advance(5);
+  assert.equal(entry().status, 'paused');
+  assert.match(entry().note!, /Could not associate/);
+  assert.equal(sent().length, 1);
+  scheduler.dispose();
+  hub.dispose();
+});
+
 test('recurrence keeps a single identity and follows the grid through busy work and downtime', async () => {
   const { scheduler, clock, advance, entry, sent, hub, open } = await setup();
   const at = START + 10 * MINUTE;

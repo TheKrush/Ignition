@@ -26,9 +26,10 @@ export class ScheduleStore {
     if (this.raw === raw) return this.entries;
     const data = JSON.parse(raw);
     const entries = readSchedules(data?.entries);
-    if (![1, 2].includes(data?.version) || !Array.isArray(data.entries) || entries.length !== data.entries.length ||
+    if (![1, 2, 3].includes(data?.version) || !Array.isArray(data.entries) || entries.length !== data.entries.length ||
         !entries.every((entry, index): entry is StoredSchedule => {
-          if (entry.repeat && (data.version !== 2 || !entry.route || entry.status === 'submitted' || entry.status === 'missed')) return false;
+          if (entry.stop && data.version !== 3) return false;
+          if (entry.repeat && (data.version === 1 || !entry.route || entry.status === 'submitted' || entry.status === 'missed')) return false;
           if (!entry.revision || (data.entries[index].route !== undefined && !entry.route)) return false;
           if (!entry.route) return true;
           if ((entry.uncertain || entry.status === 'sending') && !entry.messageID) return false;
@@ -69,7 +70,7 @@ export class ScheduleStore {
         const temp = join(this.directory, 'schedules.tmp');
         const entries = next.entries ?? current;
         // Older hosts must fail closed instead of silently dropping recurrence.
-        const version = entries.some(entry => entry.repeat) ? 2 : 1;
+        const version = entries.some(entry => entry.stop) ? 3 : entries.some(entry => entry.repeat) ? 2 : 1;
         writeFileSync(temp, JSON.stringify({ version, entries }), { mode: 0o600, flush: true });
         renameSync(temp, file);
       }

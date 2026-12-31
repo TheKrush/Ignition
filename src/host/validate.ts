@@ -6,7 +6,7 @@ import {
   MAX_TEXT,
   type WebviewMessage,
 } from '../core/protocol';
-import { MAX_SCHEDULED_TEXT, validRepeat } from '../core/schedule';
+import { MAX_SCHEDULED_TEXT, validRepeat, validStop } from '../core/schedule';
 
 export type Parsed = { message: WebviewMessage } | { error: string };
 
@@ -94,7 +94,8 @@ export function parseMessage(raw: unknown): Parsed {
       if (raw.repeat !== undefined && !validRepeat(raw.repeat)) return bad('interval');
       const start = raw.start;
       if (start !== undefined && (!raw.repeat || (start !== 'interval' && start !== 'available' && !(found && start === 'keep')))) return bad('start');
-      const message = { type, sessionID, text: value, at, repeat: raw.repeat, start } as const;
+      if (raw.stop !== undefined && (!raw.repeat || !validStop(raw.stop))) return bad('stop marker');
+      const message = { type, sessionID, text: value, at, repeat: raw.repeat, start, stop: raw.stop } as const;
       return { message: found && revision && sessionID ? { ...message, sessionID, id: found, revision } : message };
     }
     case 'editingScheduled': {

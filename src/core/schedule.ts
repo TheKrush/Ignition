@@ -15,6 +15,20 @@ export const REPEAT_MINUTES = [5, 10, 15, 30, 60, 180] as const;
 export const MAX_REPEAT = 30 * 1440;
 export type RepeatMinutes = number;
 export type RepeatStart = 'interval' | 'available' | 'keep';
+export interface StopCondition {
+  marker: string;
+  append: boolean;
+}
+
+export function validStop(value: unknown): value is StopCondition {
+  const stop = value as Partial<StopCondition> | null;
+  return typeof stop?.append === 'boolean' && typeof stop.marker === 'string' &&
+    stop.marker.length <= 64 && /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(stop.marker);
+}
+
+export function stopInstruction(marker: string): string {
+  return `When the stopping conditions defined in this prompt are met, include ${marker} on its own line in your final response.`;
+}
 export function validRepeat(value: unknown): value is RepeatMinutes {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 5 && value <= MAX_REPEAT;
 }
@@ -70,6 +84,7 @@ export interface ScheduledPrompt {
   note?: string;
   submittedAt?: number;
   repeat?: RepeatMinutes;
+  stop?: StopCondition;
   /** Last accepted occurrence may still be in OpenCode's inbox. */
   previousID?: string;
 }
@@ -109,6 +124,7 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
     if (!time(entry.at) || !time(entry.updatedAt) || !STATUSES.includes(entry.status!) || seen.has(entry.id)) return [];
     if (entry.repeat !== undefined && (!validRepeat(entry.repeat) || !Number.isSafeInteger(entry.at) || entry.at < 0 || entry.at > 8640000000000000)) return [];
     if (entry.status === 'paused' && !entry.repeat) return [];
+    if (entry.stop !== undefined && (!entry.repeat || !validStop(entry.stop))) return [];
     if (entry.previousID !== undefined && (!entry.repeat || !text(entry.previousID))) return [];
     seen.add(entry.id);
     const route = entry.route;
@@ -123,6 +139,7 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
         at: entry.at,
         status: entry.status!,
         ...(entry.repeat ? { repeat: entry.repeat } : {}),
+        ...(entry.stop ? { stop: { marker: entry.stop.marker, append: entry.stop.append } } : {}),
         ...(entry.previousID ? { previousID: entry.previousID } : {}),
         updatedAt: entry.updatedAt,
         ...(text(entry.revision) ? { revision: entry.revision } : {}),

@@ -455,7 +455,8 @@ export class Chat {
     const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
     if (!entries?.length) return {};
     return {
-      scheduled: entries.map(({ id, revision, text, at, status, messageID, note, uncertain, submittedAt, repeat }) => ({
+      scheduled: entries.map(({ id, revision, text, at, status, messageID, note, uncertain, submittedAt, repeat, stop }) => ({
+        stop,
         repeat,
         id,
         revision,
@@ -557,7 +558,7 @@ export class Chat {
           const currentSelection = this.selection();
           return !this.disposed && !this.revert && this.epoch === epoch && this.generation === boundGeneration && this.session?.id === created.id &&
             currentSelection?.agent?.id === selection.agent?.id && sameRef(currentSelection?.model, selection.model);
-        });
+        }, message.stop);
         this.post({ type: 'scheduled', createdSessionID: created.id, ...(error ? { error: `The chat was created, but ${error}` } : {}) });
       } catch (error) {
         this.post({ type: 'scheduled', error: `Could not create the chat or schedule the prompt: ${errorText(error)}` });
@@ -575,9 +576,9 @@ export class Chat {
           : 'The chat changed, so nothing was scheduled.'
         : message.id !== undefined
           ? scheduler.forSession(message.sessionID).some((entry) => entry.id === message.id)
-            ? await scheduler.edit(message, message.text, message.at, message.repeat, message.start)
+            ? await scheduler.edit(message, message.text, message.at, message.repeat, message.start, message.stop)
             : 'That scheduled prompt is no longer shown in this chat.'
-          : await scheduler.create(message.sessionID, message.text, message.at, message.repeat, message.start);
+          : await scheduler.create(message.sessionID, message.text, message.at, message.repeat, message.start, undefined, message.stop);
     this.post({ type: 'scheduled', ...(error ? { error } : {}) });
   }
 
