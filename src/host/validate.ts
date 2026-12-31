@@ -13,6 +13,8 @@ export type Parsed = { message: WebviewMessage } | { error: string };
 const NO_FIELDS = new Set([
   'ready',
   'stop',
+  'cancelCongestionRecovery',
+  'dismissCongestionRecovery',
   'retry',
   'pickAgent',
   'pickModel',
@@ -75,6 +77,9 @@ export function parseMessage(raw: unknown): Parsed {
       if (value === undefined) return bad('text is too long');
       const delivery = raw.delivery === 'steer' || raw.delivery === 'queue' ? raw.delivery : undefined;
       return { message: { type, text: value, ...(delivery ? { delivery } : {}) } };
+    }
+    case 'setCongestionRecovery': {
+      return typeof raw.enabled === 'boolean' ? { message: { type, enabled: raw.enabled } } : bad('enabled');
     }
     case 'schedulePrompt': {
       const sessionID = id(raw.sessionID);

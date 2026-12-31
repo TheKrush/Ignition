@@ -489,6 +489,7 @@ export class Scheduler {
       sessionID in active ||
       hub.active.has(sessionID) ||
       !!hub.chatFor(sessionID)?.retrying ||
+      hub.recovery.isBusy(sessionID) ||
       hub.runningAgents(sessionID) > 0 ||
       [...hub.permissions, ...hub.forms].some((request) => hub.belongsTo(request.sessionID, sessionID))
     );

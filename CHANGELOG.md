@@ -8,11 +8,16 @@
 * OpenCode 2.7.0 is the latest tested server version, based on ordinary operation and focused checks.
 * Scheduled prompts can repeat every 5 minutes to 30 days. Start after one interval, as soon as available or at a specific time. Editing keeps the current timetable by default. Pause, resume, edit or cancel from the chat or **Scheduled Prompts**. Busy chats keep one pending continuation and missed intervals do not accumulate.
 * Optional local approval diagnostics show recurring resource and proposed permission patterns, with separate counts for requests, automatic decisions and operator choices. Inspect individual observations or sort frequency pages. Sensitive values are withheld or replaced with placeholders.
+* Opt-in per-conversation **Recover from provider congestion**. After OpenCode exhausts its native retries on confirmed OpenRouter upstream shared-pool congestion, Ignition waits by the provider hint and submits a synthetic continuation in the same conversation without resending the original prompt. Recovery is off by default, never switches the model, effort, agent or provider, preserves the existing native retry count within each new execution, and stops an episode after 10 continuations or 30 minutes or on cancellation, disabling, successful completion, a non-eligible failure, user activity, route changes, queued work, reversion, deletion, replacement, folder move, connection loss, or uncertain or refused delivery. A successful continuation resets that episode's budget while the conversation opt-in stays on; a success observed while only waiting turns the opt-in off. Scheduled prompts are held while recovery is pending as they are behind any busy turn, then sent when recovery ends or is cancelled; the existing missed/recurring rules still apply when the window was asleep or disconnected.
 
 ### Fixed
 
 * Pending messages show **More** only when the preview clips content.
 * Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
+
+### Known limits
+
+* Provider congestion recovery is in memory for one Ignition window and conversation, so it does not survive a reload or restart and does not coordinate with other VS Code windows or OpenCode clients. If execution events for an accepted continuation are never observed, its **Continuing** status and scheduler hold remain until the user stops it or the connection changes. A late duplicate failure event after a new execution starts can look like that execution's failure because OpenCode provides no execution identity; pre-continuation checks prevent a duplicate continuation.
 
 ## 1.1.1
 

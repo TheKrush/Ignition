@@ -1560,6 +1560,54 @@ input[type='radio']:disabled {
   color: var(--vscode-editorWarning-foreground);
 }
 
+/* Opt-in recovery after confirmed OpenRouter upstream congestion. */
+.chip.recovery[aria-pressed='true'] {
+  border-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.recovery-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  margin: 2px 0 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--vscode-editorWarning-foreground, #cca700);
+  border-radius: 6px;
+  background: var(--surface-card, var(--vscode-editorWidget-background));
+  color: var(--vscode-foreground);
+  overflow-wrap: anywhere;
+}
+
+.recovery-status.stopped {
+  border-left-color: var(--muted);
+  color: var(--muted);
+}
+
+.recovery-status .recovery-countdown {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.recovery-status button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.pending > .recovery-status {
+  flex: none;
+}
+
+@container (max-width: 440px) {
+  .chip.recovery {
+    white-space: normal;
+    text-align: left;
+  }
+}
+
 .composer {
   position: relative;
   width: 100%;

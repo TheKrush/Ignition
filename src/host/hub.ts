@@ -9,6 +9,7 @@ import { modelLabel, type Catalog, type ModelRef } from '../core/models';
 import { isActive } from '../core/schedule';
 import type { FormView, PermissionView, SubagentStatus, SubagentView, ViewState } from '../core/protocol';
 import { Chat, type Post } from './chat';
+import { CongestionRecovery, type RecoveryOptions } from './congestion-recovery';
 import type { Client, ServerEvent } from './connection';
 import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
@@ -104,6 +105,8 @@ export class Hub {
   catalog?: Catalog;
   /** Set by the scheduler when it is created. */
   scheduler?: Scheduler;
+  /** Opt-in single-conversation recovery after confirmed congestion exhausts native retries. */
+  readonly recovery: CongestionRecovery;
   connection: ViewState['connection'];
   permissions: PermissionView[] = [];
   forms: FormView[] = [];
@@ -166,8 +169,10 @@ export class Hub {
     readonly directory: string | undefined,
     /** Called when a request is waiting in a chat that has no open tab. */
     private readonly onUnattended: (sessionID: string) => void = () => {},
+    recoveryOptions: RecoveryOptions = {},
   ) {
     this.connection = { status: directory ? 'connecting' : 'noWorkspace' };
+    this.recovery = new CongestionRecovery(this, recoveryOptions);
   }
 
   createChat(post: Post): Chat {
@@ -182,8 +187,10 @@ export class Hub {
   }
 
   removeChat(chat: Chat): void {
+    const sessionID = chat.sessionID;
     chat.dispose();
     this.chats.delete(chat);
+    this.recovery.releaseIfUnwatched(sessionID);
   }
 
   /** Fires when the session list needs to be read again. */
@@ -221,6 +228,7 @@ export class Hub {
     else if (message) this.ui.log(`connection ${status}: ${message}`);
     if (status !== 'ready') {
       this.diagnostic(() => this.approvalDiagnostics?.disconnect());
+      this.recovery.disconnect();
       this.client = undefined;
       this.catalogFresh = false;
     }
@@ -1047,6 +1055,7 @@ export class Hub {
       this.sessionsChanged();
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
+    this.recovery.observe(type, data);
     // A subagent starting or finishing changes what its chat shows.
     if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
       this.chats.forEach((chat) => {
@@ -1182,6 +1191,7 @@ export class Hub {
 
   dispose(): void {
     this.disposed = true;
+    this.recovery.dispose();
     clearTimeout(this.unsettledTimer);
     clearTimeout(this.requestTimer);
     clearTimeout(this.catalogTimer);

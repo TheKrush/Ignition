@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { formatRecoveryStatus, recoveryStatusParts } from '../core/congestion';
 import { orderPendingItems } from '../core/pending';
 import { presentTurns } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
@@ -219,6 +220,90 @@ function InactivityControl({ state }: { state: ViewState }) {
       )}
     </span>
   );
+}
+
+function RecoveryToggle({ state }: { state: ViewState }) {
+  const ready = state.connection.status === 'ready';
+  const enabled = state.recovery?.enabled ?? false;
+  if (!state.sessionID || !state.recovery || isAway(state)) return null;
+  return (
+    <button
+      type="button"
+      class="chip recovery"
+      aria-pressed={enabled}
+      aria-label="Recover from provider congestion"
+      title={
+        enabled
+          ? 'Recovery from confirmed upstream provider congestion is on for this conversation. Turn off to stop waiting.'
+          : 'Automatically continue this conversation after confirmed OpenRouter upstream provider congestion. Off by default; never changes the model, effort, agent or provider, and never recovers personal allowance or ordinary errors.'
+      }
+      disabled={!ready || !!state.blocked}
+      onClick={() => post({ type: 'setCongestionRecovery', enabled: !enabled })}
+    >
+      Recover from provider congestion
+    </button>
+  );
+}
+
+function RecoveryStatus({ state, now }: { state: ViewState; now: number }) {
+  const recovery = state.recovery;
+  if (!recovery || isAway(state)) return null;
+  if (recovery.waiting) {
+    const waiting = recovery.waiting;
+    const text = formatRecoveryStatus(waiting, now);
+    const parts = recoveryStatusParts(waiting, now);
+    return (
+      <div class="recovery-status" title={`${text} — confirmed upstream provider congestion, not personal allowance exhaustion.`}>
+        <span role="status">{parts.phase}</span>
+        <span class="muted recovery-countdown" aria-hidden="true">
+          {` · ${parts.countdown}`}
+        </span>
+        <button
+          type="button"
+          class="recovery-action"
+          aria-label="Cancel congestion recovery"
+          title="Cancel automatic recovery while waiting"
+          onClick={() => post({ type: 'cancelCongestionRecovery' })}
+        >
+          Cancel recovery
+        </button>
+      </div>
+    );
+  }
+  if (recovery.continuing) {
+    const attempt = recovery.continuing.attempt;
+    return (
+      <div class="recovery-status">
+        <span role="status">Provider congested · Recovery {attempt} · Continuing</span>
+        <button
+          type="button"
+          class="recovery-action"
+          aria-label="Stop recovery continuation"
+          title="Stop the active continuation"
+          onClick={() => post({ type: 'stop' })}
+        >
+          Stop
+        </button>
+      </div>
+    );
+  }
+  if (recovery.stopped) {
+    return (
+      <div class="recovery-status stopped">
+        <span role="status">{recovery.stopped}</span>
+        <button
+          type="button"
+          class="recovery-dismiss"
+          aria-label="Dismiss recovery notice"
+          title="Dismiss recovery notice"
+          onClick={() => post({ type: 'dismissCongestionRecovery' })}
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+  return null;
 }
 
 function Context({ state }: { state: ViewState }) {
@@ -1590,6 +1675,7 @@ function Composer({
           dockedOpen={detailTab === 'agents'}
           onToggleDocked={() => onToggleDetail('agents')}
         />
+        <RecoveryToggle state={state} />
         <InactivityControl state={state} />
         <Context state={state} />
         <span class="send-group">
@@ -1756,10 +1842,17 @@ function Pending({
   const [now, setNow] = useState(() => Date.now());
   const ordered = orderPendingItems(state.queued, state.scheduled, now);
   const hasScheduled = ordered.some((entry) => entry.kind === 'scheduled');
+  const recoveryWaitingAt = state.recovery?.waiting?.at;
   useEffect(() => {
     if (!hasScheduled) return;
     return startScheduleClock(() => setNow(Date.now()), document, window);
   }, [hasScheduled]);
+  useEffect(() => {
+    if (recoveryWaitingAt === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [recoveryWaitingAt]);
 
   const inboxCount = ordered.filter((item) => item.kind === 'inbox').length;
 
@@ -1772,6 +1865,7 @@ function Pending({
       ) : (
         state.busy && <Activity state={state} items={items} />
       )}
+      <RecoveryStatus state={state} now={now} />
       <Requests state={state} />
       {ordered.length > 0 && (
         <div class="pending-list" aria-label="Pending messages">

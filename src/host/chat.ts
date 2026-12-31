@@ -410,6 +410,7 @@ export class Chat {
       ...(typeof this.lastActivityAt === 'number' ? { lastActivityAt: this.lastActivityAt } : {}),
       busy: this.busy,
       ...(this.retry ? { retry: this.retry } : {}),
+      ...(this.session?.id ? { recovery: this.hub.recovery.view(this.session.id) } : {}),
       ...(this.continuingAfterRestart ? { continuingAfterRestart: true } : {}),
       selection: {
         agent: this.shownAgent(selection),
@@ -472,6 +473,11 @@ export class Chat {
   /** A message of this tab is on its way or unaccounted for, so nothing else is sent to the chat. */
   get holdsSends(): boolean {
     return this.sending || !!this.unconfirmed || !!this.pendingID;
+  }
+
+  /** True while OpenCode's inbox already has a user message queued for this conversation. */
+  get hasQueuedInput(): boolean {
+    return this.queued.size > 0;
   }
 
   get retrying(): boolean {
@@ -640,11 +646,13 @@ export class Chat {
   /** Empties the tab back to a new chat. */
   reset(): void {
     // A new chat was not started from the folder the last one was.
+    const previous = this.session?.id ?? this.pendingID;
     this.onCreated = undefined;
     this.generation++;
     this.epoch++;
     this.session = undefined;
     this.pendingID = undefined;
+    this.hub.recovery.releaseIfUnwatched(previous);
     this.pickedAgent = undefined;
     this.pickedModel = undefined;
     // A new chat must not swallow a message that may not have arrived.
@@ -690,6 +698,7 @@ export class Chat {
     this.pendingID = undefined;
     this.elsewhere = undefined;
     this.failedID = id;
+    this.hub.recovery.releaseIfUnwatched(id);
     this.problem = {
       kind,
       message,
@@ -735,6 +744,7 @@ export class Chat {
     this.pendingID = undefined;
     this.failedID = undefined;
     this.problem = undefined;
+    this.hub.recovery.forget(id);
     this.clearTransient();
     this.retry = undefined;
     this.continuingAfterRestart = false;
@@ -813,6 +823,7 @@ export class Chat {
 
   /** `known` is a `session.active` answer read for every tab at once; a retry reads it again. */
   async open(id: string, known?: Record<string, unknown>): Promise<void> {
+    const previous = this.session?.id;
     const client = this.hub.client;
     if (!client) {
       this.pendingID = id;
@@ -861,6 +872,7 @@ export class Chat {
       this.pendingID = undefined;
       this.failedID = undefined;
       this.problem = undefined;
+      if (previous && previous !== id) this.hub.recovery.releaseIfUnwatched(previous);
       if (this.elsewhere?.session.id === id) this.hub.ui.log(`chat ${id} is in this folder again`);
       this.elsewhere = undefined;
       this.lastActivityAt = activityAt(info);
@@ -913,6 +925,7 @@ export class Chat {
             ? 'OpenCode no longer has this chat. It was deleted, not moved.'
             : `This chat could not be opened: ${errorText(error)}`,
         );
+        if (previous && previous !== id) this.hub.recovery.releaseIfUnwatched(previous);
       }
     }
   }
@@ -1037,6 +1050,7 @@ export class Chat {
     this.pickedAgent = id;
     this.changedElsewhere = undefined;
     this.hub.ui.set(KEY.lastAgent, id);
+    this.hub.recovery.onRouteChange(this.session?.id, 'Recovery stopped: agent changed.');
     this.postState();
   }
 
@@ -1162,6 +1176,7 @@ export class Chat {
       ui.set(KEY.lastModel, this.pickedModel);
       ui.set(KEY.recent, [chosen, ...(ui.get<string[]>(KEY.recent) ?? []).filter((key) => key !== chosen)].slice(0, 5));
     }
+    this.hub.recovery.onRouteChange(this.session?.id, 'Recovery stopped: model or reasoning effort changed.');
     this.postState();
   }
 
@@ -1186,6 +1201,7 @@ export class Chat {
       [modelKey(ref)]: chosen,
     });
     this.hub.ui.set(KEY.lastModel, this.pickedModel);
+    this.hub.recovery.onRouteChange(this.session?.id, 'Recovery stopped: reasoning effort changed.');
     this.postState();
   }
 
@@ -1215,6 +1231,8 @@ export class Chat {
     const trimmed = text.trim();
     const restore = () => this.post({ type: 'draft', text });
     if (!trimmed && !this.attachments.length) return;
+    const activeSession = this.session?.id ?? this.pendingID;
+    if (activeSession) this.hub.recovery.onUserActivity(activeSession, 'Recovery stopped: new user input.');
     const slash = parseSlash(trimmed, this.hub.slash);
     // Ignition's own actions are not messages, so nothing about sending applies to them.
     if (slash?.entry.kind === 'action') {
@@ -1510,10 +1528,11 @@ export class Chat {
     return this.busy || this.runUnknown || (!!this.elsewhere?.shown && !!this.elsewhere.activity?.running);
   }
 
-  async stop(): Promise<void> {
+  async stop(reason = 'Recovery stopped: stopped by you.'): Promise<void> {
     if (this.elsewhere) return this.stopElsewhere();
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
+    this.hub.recovery.onUserActivity(id, reason);
     this.continueQueueOf = id;
     try {
       // With `resume`, OpenCode goes on to a steer that was already waiting. It leaves queued messages.
@@ -2042,6 +2061,32 @@ export class Chat {
         return this.send(String(message.text), message.delivery);
       case 'stop':
         return this.stop();
+      case 'setCongestionRecovery': {
+        const session = this.session;
+        if (!session) {
+          this.error('Open a conversation before changing congestion recovery.');
+          return;
+        }
+        if (message.enabled && (!client || this.hub.connection.status !== 'ready' || this.blocked() || this.elsewhere)) {
+          this.error('Congestion recovery can only be enabled for an available conversation while OpenCode is connected.');
+          return;
+        }
+        if (!message.enabled && this.hub.recovery.view(session.id).continuing) {
+          await this.stop('Recovery stopped: turned off.');
+          return;
+        }
+        this.hub.recovery.setEnabled(session.id, message.enabled);
+        return;
+      }
+      case 'cancelCongestionRecovery':
+        if (this.session) {
+          if (this.hub.recovery.view(this.session.id).continuing) return this.stop('Recovery stopped: cancelled.');
+          this.hub.recovery.cancel(this.session.id, 'Recovery stopped: cancelled.');
+        }
+        return;
+      case 'dismissCongestionRecovery':
+        if (this.session) this.hub.recovery.dismissNotice(this.session.id);
+        return;
       case 'pickAgent':
         return this.pickAgent();
       case 'pickModel':
@@ -2122,6 +2167,7 @@ export class Chat {
       case 'compact': {
         const session = this.session;
         if (!client || !session || this.busy || this.blocked()) return;
+        this.hub.recovery.onUserActivity(session.id, 'Recovery stopped: manual activity.');
         try {
           if (!(await this.stillHere(client, session.id))) return;
           await client.session.compact({ sessionID: session.id }, within());

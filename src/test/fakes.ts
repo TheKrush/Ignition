@@ -10,7 +10,7 @@ export interface Call {
 }
 
 export function fakeClient(
-  options: { permissions?: any[]; forms?: any[]; promptError?: boolean; info?: Record<string, unknown> } = {},
+  options: { permissions?: any[]; forms?: any[]; promptError?: boolean; info?: Record<string, unknown>; models?: any[] } = {},
 ) {
   const calls: Call[] = [];
   const record = <T>(method: string, result: T) => {
@@ -25,7 +25,7 @@ export function fakeClient(
     model: {
       list: record(
         'model.list',
-        data([
+        data(options.models ?? [
           { providerID: 'opencode', id: 'mimo', modelID: 'mimo', name: 'MiMo', enabled: true, variants: [{ id: 'high' }] },
           { ...qwen, modelID: 'qwen', name: 'Qwen', enabled: true, variants: [] },
         ]),
@@ -53,6 +53,17 @@ export function fakeClient(
         if (options.promptError) throw Object.assign(new Error('rejected'), { _tag: 'InvalidRequestError' });
         return { id: 'msg_1' };
       },
+      synthetic: async (input: any) => {
+        calls.push({ method: 'session.synthetic', input });
+        return {
+          id: input.id ?? 'msg_synthetic',
+          sessionID: input.sessionID,
+          type: 'synthetic',
+          payload: { text: input.text, description: input.description, metadata: input.metadata },
+          delivery: input.delivery ?? 'steer',
+          time: { created: Date.now() },
+        };
+      },
       switchModel: record('session.switchModel', undefined),
       switchAgent: record('session.switchAgent', undefined),
       active: record('session.active', {}),
@@ -68,7 +79,11 @@ export function fakeClient(
           throw Object.assign(new Error('no such message'), { _tag: 'MessageNotFoundError' });
         },
       },
-      inbox: { list: record('session.inbox.list', []) },
+      inbox: {
+        list: record('session.inbox.list', []),
+        cancel: record('session.inbox.cancel', undefined),
+        update: record('session.inbox.update', undefined),
+      },
       form: { list: record('session.form.list', [] as any[]), reply: record('session.form.reply', undefined), cancel: record('session.form.cancel', undefined) },
     },
     message: { list: record('message.list', { data: [], cursor: {} }) },
@@ -116,11 +131,15 @@ export function fakeUi(picks: Array<string | undefined> = []) {
   return { ui, posted, copied, store };
 }
 
-export async function readyHub(clientOptions?: Parameters<typeof fakeClient>[0], picks?: Array<string | undefined>) {
+export async function readyHub(
+  clientOptions?: Parameters<typeof fakeClient>[0],
+  picks?: Array<string | undefined>,
+  recoveryOptions?: import('../host/congestion-recovery').RecoveryOptions,
+) {
   const fake = fakeClient(clientOptions);
   const surface = fakeUi(picks);
   const unattended: string[] = [];
-  const hub = new Hub(surface.ui, '/work', (id) => unattended.push(id));
+  const hub = new Hub(surface.ui, '/work', (id) => unattended.push(id), recoveryOptions);
   hub.onStatus('ready', TESTED_OPENCODE);
   await hub.onReady(fake.client);
   const chat = hub.createChat((message) => surface.posted.push(message));

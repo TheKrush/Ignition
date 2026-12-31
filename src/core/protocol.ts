@@ -1,6 +1,7 @@
 // Messages between the extension host and the chat webview. The webview only renders:
 // it never talks to OpenCode and never sees the server address or password.
 import type { BookmarkEntry } from './bookmarks';
+import type { CongestionRecoveryView } from './congestion';
 import type { RepeatMinutes, RepeatStart, ScheduledStatus } from './schedule';
 import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
@@ -187,6 +188,8 @@ export interface ViewState {
   busy: boolean;
   /** Present while OpenCode is actively waiting to retry a failed step. */
   retry?: RetryView;
+  /** Opt-in recovery state for this conversation after confirmed upstream provider congestion. */
+  recovery?: CongestionRecoveryView;
   /** True when reconnected/restarted into an active execution before new step output arrives. */
   continuingAfterRestart?: boolean;
   selection: {
@@ -245,6 +248,11 @@ export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
+  /** Explicit per-conversation opt-in for recovery after confirmed upstream provider congestion. */
+  | { type: 'setCongestionRecovery'; enabled: boolean }
+  /** Immediate cancel during a recovery wait. */
+  | { type: 'cancelCongestionRecovery' }
+  | { type: 'dismissCongestionRecovery' }
   /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
   | ({ type: 'schedulePrompt'; text: string; at: number; repeat?: RepeatMinutes; start?: RepeatStart } & ({ sessionID: string; id: string; revision: string } | { sessionID?: string; id?: never; revision?: never }))
   | { type: 'scheduledAction'; action: ScheduledAction; id: string; revision: string }
