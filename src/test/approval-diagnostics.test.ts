@@ -5,6 +5,44 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApprovalDiagnostics, encodeApprovalSnapshot, type ApprovalRecord } from '../host/approval-diagnostics';
 import { ApprovalStore } from '../host/approval-store';
+import { scope, readScope } from '../host/approval-scope';
+
+test('synthetic audit matrix preserves operation and scope without private arguments', () => {
+  const matrix = [
+    ['shell', 'git rev-parse HEAD', 'git rev-parse <arg>'],
+    ['shell', 'git ls-files', 'git ls-files'],
+    ['shell', 'git -C repo status', 'git -C <arg> status'],
+    ['shell', 'git -C D:\\work\\repo status', 'git -C <drive>:\\<name>\\<name> status'],
+    ['shell', "Get-Content -LiteralPath 'src/file.ts' *", "Get-Content -LiteralPath 'src/<name>.ts' *"],
+    ['shell', 'git -C "D:\\private folder" status *', 'git -C "<drive>:\\<name>" status *'],
+    ['shell', 'git log "unfinished', '[withheld]'],
+    ['shell', 'git log "a"b *', '[withheld]'],
+    ['shell', 'git log "password=synthetic" *', '[withheld]'],
+    ['shell', 'git rev-parse *', 'git rev-parse *'],
+    ['shell', 'git log main *', 'git log <arg> *'],
+    ['shell', 'git log status *', 'git log <arg> *'],
+    ['shell', 'npm --prefix status install', 'npm <option> <arg> <arg>'],
+    ['shell', 'git --unknown status log *', 'git <option> <arg> <arg> *'],
+    ['shell', 'git -C status log -- diff', 'git -C <arg> log -- <arg>'],
+    ['shell', 'Get-Content -Path status', 'Get-Content -Path <arg>'],
+    ['shell', 'git --no-pager diff --stat', 'git --no-pager diff --stat'],
+    ['shell', 'Select-Object -First 80', 'Select-Object -First <number>'],
+    ['read', 'src/private.ts', 'src/<name>.ts'],
+    ['edit', 'src/**/*.ts', 'src/**/*.ts'],
+    ['external_directory', '/private/work/*', '/<name>/<name>/*'],
+    ['shell', 'git log --token=synthetic', '[withheld]'],
+    ['shell', 'git log ' + 'a '.repeat(200), '[truncated]'],
+    ['shell', 'git log ' + 'a '.repeat(124) + 'password=synthetic', '[withheld]'],
+  ];
+  for (const [action, input, expected] of matrix) {
+    const actual = scope(input, action);
+    assert.equal(actual, expected);
+    assert.equal(readScope(actual, action), actual);
+  }
+  for (const hostile of ['git log\nFake row', 'git log\r', 'git log\u202e', 'git log private', 'git log | git status', 'git log status', 'npm <option> status install']) {
+    assert.equal(readScope(hostile), undefined);
+  }
+});
 import { showApprovalDiagnostics } from '../host/approval-display';
 
 test('pending diagnostic prompt and document display do not await or own serialized actions', async () => {
@@ -49,23 +87,23 @@ test('mixed actions cannot classify file resources as shell commands or merge gr
     d.observe({ id: 'file', sessionID: 's', action: 'read', resources: ['git status'], save: ['git status'] }, 'event');
     const summary = await d.summary();
     assert.match(summary, /shell: git status: occurrences=1, requests=1/);
-    assert.match(summary, /read: unknown \[details omitted\]: occurrences=1, requests=1/);
+    assert.match(summary, /read: <name>: occurrences=1, requests=1/);
     assert.doesNotMatch(summary, /read: git status/);
     await d.disable();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('long resources preserve a complete known prefix but never infer a split token', async () => {
+test('long resources are withheld or explicitly truncated without retaining a prefix', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
   try {
     const d = new ApprovalDiagnostics(new ApprovalStore(root)); await d.enable();
-    d.observe({ id: 'r', sessionID: 's', action: 'shell', resources: ['git status --short ' + 'SECRET'.repeat(100), 'git status --' + 's'.repeat(300)] }, 'event');
+    d.observe({ id: 'r', sessionID: 's', action: 'shell', resources: ['git status --short ' + 'SECRET'.repeat(100), 'git status --' + 's '.repeat(150)] }, 'event');
     const detail = await d.details(1);
-    assert.match(detail, /git status --short \[details omitted\]/);
-    assert.match(detail, /git status \[details omitted\]/);
+    await d.disable();
+    assert.match(detail, /\[withheld\]/);
+    assert.match(detail, /\[truncated\]/);
     assert.match(detail, /truncated=true/);
     assert.doesNotMatch(detail, /SECRET/);
-    await d.disable();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -119,8 +157,8 @@ test('pattern frequency separates occurrences, requests, decisions and proposed 
     const summary = await d.summary();
     assert.match(summary, /shell: git status --short: occurrences=3, requests=2, acknowledged automatic=1, acknowledged operator=1, acknowledged session choice=1, acknowledged project choice=0/);
     assert.match(summary, /shell: git status \*: occurrences=3, requests=2, acknowledged automatic=1, acknowledged operator=1, acknowledged session choice=1, acknowledged project choice=0/);
-    assert.match(summary, /remove-item -force \[details omitted\]: occurrences=1, requests=1/);
-    assert.match(summary, /select-object -first \[details omitted\]: occurrences=1, requests=1/);
+    assert.match(summary, /Remove-Item -Force <arg>: occurrences=1, requests=1/);
+    assert.match(summary, /Select-Object -First <number>: occurrences=1, requests=1/);
     assert.match(summary, /multi-resource=2/);
     const detail = await d.details(1);
     assert.match(detail, /Observation 1:/);
@@ -129,6 +167,36 @@ test('pattern frequency separates occurrences, requests, decisions and proposed 
     assert.doesNotMatch(detail, /private-path/);
     await d.disable();
     assert.doesNotMatch(await readFile(join(root, 'records.json'), 'utf8'), /private-path/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('scope groups preserve wildcard placement, decision counts and legacy boundaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  try {
+    const d = new ApprovalDiagnostics(new ApprovalStore(root));
+    await d.enable();
+    const exact = 'git log main';
+    const broad = 'git log main *';
+    d.observe({ id: 'one', sessionID: 's', action: 'shell', resources: [exact, exact], save: [broad] }, 'event');
+    d.attempt('s', 'one', 'automatic')?.('acknowledged');
+    d.observe({ id: 'two', sessionID: 's', action: 'shell', resources: [broad], save: [exact, 'git log * main'] }, 'event');
+    d.attempt('s', 'two', 'session')?.('acknowledged');
+    await d.disable();
+    const report = await d.summary();
+    assert.match(report, /git log <arg>: occurrences=2, requests=1, acknowledged automatic=1, acknowledged operator=0/);
+    assert.match(report, /git log <arg> \*: occurrences=1, requests=1, acknowledged automatic=0, acknowledged operator=1/);
+    assert.match(report, /git log \* <arg>: occurrences=1, requests=1/);
+    const file = join(root, 'records.json');
+    const snapshot = JSON.parse(await readFile(file, 'utf8'));
+    snapshot.version = 2;
+    snapshot.records[0].resourcePatterns = [{ name: 'git other', flags: [], wildcard: false, omitted: true }];
+    snapshot.records[0].savePatterns = [];
+    snapshot.records[1].resourcePatterns = ['git log\nforged row'];
+    await writeFile(file, JSON.stringify(snapshot));
+    const detail = await d.details(1);
+    assert.match(detail, /\[legacy, scope incomplete\] git other/);
+    assert.match(detail, /not captured/);
+    assert.doesNotMatch(detail, /forged row/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -142,11 +210,10 @@ test('only fixed operation and unambiguous flag labels survive hostile inputs', 
       'npm run private-script', 'node private-file', 'ssh private-host', 'unknown-program TOPSECRET',
     ], save: ['git status --token=TOPSECRET *', 'private-save-pattern'] }, 'event');
     const detail = await d.details(1);
-    assert.match(detail, /git status \[details omitted\]/);
-    assert.match(detail, /select-object -first \[details omitted\]/);
-    assert.match(detail, /invoke-webrequest \[details omitted\]/);
-    assert.match(detail, /npm run \[details omitted\]/);
-    assert.doesNotMatch(detail, /TOPSECRET|private-|--force|https:/);
+    assert.match(detail, /\[withheld\]/);
+    assert.match(detail, /Select-Object -First <arg>/);
+    assert.match(detail, /npm run <arg>/);
+    assert.doesNotMatch(detail, /TOPSECRET|private-|https:/);
     await d.disable();
     const stored = await readFile(join(root, 'records.json'), 'utf8');
     assert.doesNotMatch(stored, /TOPSECRET|private-|https:/);
@@ -164,14 +231,14 @@ test('historical version-one records retain their observations without invented 
     d.observe({ id: 'r', sessionID: 's', action: 'shell', resources: ['git diff'] }, 'event');
     await d.disable();
     const saved = JSON.parse(await readFile(join(root, 'records.json'), 'utf8'));
-    assert.equal(saved.version, 2);
+    assert.equal(saved.version, 3);
     assert.equal(saved.evictionHistoryComplete, false);
     assert.equal(saved.records.length, 2);
     assert.equal(saved.records[0].resourcePatterns, undefined);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('mixed-version capture imports v1, writes v2, and a v1-only reader rejects without writing', async () => {
+test('mixed-version capture imports v1, writes v3, and a v1-only reader rejects without writing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
   try {
     const record: ApprovalRecord = { id: '11111111-1111-4111-8111-111111111111', session: '22222222-2222-4222-8222-222222222222', seen: 1, discovery: 'event', gap: false, missing: false, action: 'shell', operations: ['other'], resources: 1, duplicates: 0, truncated: false, save: false, required: false, source: 'unknown', worker: 'unknown', attempt: 'none' };
@@ -184,7 +251,7 @@ test('mixed-version capture imports v1, writes v2, and a v1-only reader rejects 
     await updated.disable();
     const before = await readFile(file, 'utf8');
     const saved = JSON.parse(before);
-    assert.equal(saved.version, 2);
+    assert.equal(saved.version, 3);
     assert.equal(saved.records.length, 2);
     assert.equal(saved.evictionHistoryComplete, false);
     // The version gate and finally-release match the older v1-only enable path.
@@ -282,7 +349,8 @@ test('only structural allowlisted fields persist; event and local reply stay dis
     finish?.('acknowledged');
     await diagnostics.disable();
     const raw = await readFile(join(root, 'records.json'), 'utf8');
-    for (const forbidden of ['private-', 'Select-Object', 'First 12']) assert.equal(raw.includes(forbidden), false);
+    for (const forbidden of ['private-', 'First 12']) assert.equal(raw.includes(forbidden), false);
+    assert.match(raw, /Select-Object -First <number>/);
     const data = JSON.parse(raw) as { records: { operations: string[]; resources: number; duplicates: number; attempt: string; reply: string }[] };
     assert.equal(data.records.length, 1);
     assert.deepEqual(data.records[0].operations, ['select-first', 'other']);

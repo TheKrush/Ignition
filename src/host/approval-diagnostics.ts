@@ -1,5 +1,6 @@
 // Approval observations are structural only. Runtime identifiers and resource text never enter records.
 import { randomUUID } from 'node:crypto';
+import { readScope, scope } from './approval-scope';
 import { ApprovalStore, APPROVAL_MAX_BYTES } from './approval-store';
 
 type Action = 'shell' | 'read' | 'edit' | 'external_directory' | 'other';
@@ -9,12 +10,12 @@ type Decision = Reply | 'session' | 'automatic';
 type Attempt = 'none' | 'pending' | 'acknowledged' | 'failed' | 'ambiguous';
 type Discovery = 'event' | 'list' | 'reply-only';
 
-// Only these literal labels may be persisted. No user-supplied token becomes a label.
+// Version 2 vocabulary for validating old snapshots only.
 const patternNames = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'git add', 'git commit', 'git restore', 'git checkout', 'git switch', 'git pull', 'git push', 'git fetch', 'git config', 'git other', 'select-object', 'get-content', 'get-childitem', 'test-path', 'get-item', 'set-content', 'add-content', 'remove-item', 'copy-item', 'move-item', 'new-item', 'where-object', 'sort-object', 'format-table', 'format-list', 'out-file', 'invoke-expression', 'invoke-command', 'invoke-webrequest', 'invoke-restmethod', 'start-process', 'rg', 'grep', 'curl', 'ssh', 'npm run', 'npm test', 'npm install', 'npm exec', 'npm', 'node', 'wildcard', 'unknown'] as const;
 const patternFlags = ['--short', '--porcelain', '--oneline', '--stat', '--name-only', '--name-status', '--cached', '--staged', '--no-pager', '--all', '--files', '--hidden', '--no-ignore', '--force', '--recursive', '--global', '--local', '--system', '--list', '--version', '--help', '-first', '-last', '-skip', '-property', '-literalpath', '-path', '-filter', '-recurse', '-force', '-depth', '-raw', '-totalcount', '-tail', '-erroraction', '-whatif', '-confirm', '-encoding'] as const;
 type PatternName = typeof patternNames[number];
 type PatternFlag = typeof patternFlags[number];
-interface Pattern { name: PatternName; flags: PatternFlag[]; wildcard: boolean; omitted: boolean }
+type Pattern = string | { name: PatternName; flags: PatternFlag[]; wildcard: boolean; omitted: boolean };
 
 export interface ApprovalRecord {
   id: string;
@@ -67,61 +68,24 @@ const uuid = (value: unknown): value is string => typeof value === 'string' && /
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 10000;
 const time = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 8640000000000000;
 
-function readPattern(value: unknown): Pattern | undefined {
+function readPattern(value: unknown, action: Action): Pattern | undefined {
+  if (typeof value === 'string') return readScope(value, action);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const p = value as Record<string, unknown>;
   if (!member(p.name, patternNames) || !Array.isArray(p.flags) || p.flags.length > 8 || !p.flags.every((flag) => member(flag, patternFlags)) || typeof p.wildcard !== 'boolean' || typeof p.omitted !== 'boolean') return;
   return { name: p.name, flags: [...new Set(p.flags as PatternFlag[])], wildcard: p.wildcard, omitted: p.omitted };
 }
 
-function readPatterns(value: unknown): Pattern[] | undefined {
+function readPatterns(value: unknown, action: Action): Pattern[] | undefined {
   if (!Array.isArray(value) || value.length > 16) return;
-  const result = value.map(readPattern);
+  const result = value.map(item => readPattern(item, action));
   return result.every((p): p is Pattern => !!p) ? result : undefined;
 }
 
-/** Classify only literal operation names and fixed flags; never retain arbitrary arguments. */
-function pattern(value: unknown, action: Action): Pattern {
-  if (typeof value !== 'string' || action !== 'shell') return { name: 'unknown', flags: [], wildcard: false, omitted: true };
-  const truncated = value.length > 256;
-  let prefix = value.slice(0, 256);
-  if (truncated && !/\s/.test(prefix.at(-1) ?? '') && !/\s/.test(value[256])) {
-    const boundary = prefix.search(/\s+\S*$/);
-    prefix = boundary < 0 ? '' : prefix.slice(0, boundary);
-  }
-  const tokens = prefix.trim().split(/\s+/);
-  const first = tokens[0]?.toLowerCase();
-  let name: PatternName = 'unknown';
-  let start = 1;
-  const flags: PatternFlag[] = [];
-  if (first === '*') return { name: 'wildcard', flags: [], wildcard: true, omitted: truncated || tokens.length > 1 };
-  else if (first === 'git') {
-    let commandIndex = 1;
-    if (tokens[1]?.toLowerCase() === '--no-pager') { flags.push('--no-pager'); commandIndex++; }
-    const command = `git ${tokens[commandIndex]?.toLowerCase() ?? ''}`;
-    name = member(command, patternNames) ? command : 'git other';
-    start = name === 'git other' ? 1 : commandIndex + 1;
-  } else if (first === 'npm' && member(`npm ${tokens[1]?.toLowerCase() ?? ''}`, patternNames)) {
-    name = `npm ${tokens[1].toLowerCase()}` as PatternName;
-    start = 2;
-  } else if (member(first, patternNames) && first !== 'unknown' && first !== 'wildcard') name = first;
-  let omitted = name === 'unknown' || name === 'git other';
-  let wildcard = name === 'wildcard';
-  const rest = tokens.slice(start);
-  for (let i = 0; i < rest.length; i++) {
-    const token = rest[i];
-    const flag = token.toLowerCase();
-    if (token === '*' && !omitted) { wildcard = true; if (i < rest.length - 1) omitted = true; break; }
-    else if (!omitted && member(flag, patternFlags)) {
-      if (!flags.includes(flag) && flags.length < 8) flags.push(flag); else if (!flags.includes(flag)) omitted = true;
-      if (['-first', '-last', '-skip', '-property', '-literalpath', '-path', '-filter', '-depth', '-totalcount', '-tail', '-erroraction', '-encoding'].includes(flag)) omitted = true;
-    } else omitted = true;
-  }
-  return { name, flags, wildcard, omitted: omitted || truncated };
-}
-
 function patternLabel(p: Pattern): string {
-  return [p.name, ...p.flags, ...(p.wildcard && p.name !== 'wildcard' ? ['*'] : []), ...(p.omitted ? ['[details omitted]'] : [])].join(' ');
+  if (typeof p === 'string') return p;
+  const legacy = [p.name, ...p.flags, ...(p.wildcard && p.name !== 'wildcard' ? ['*'] : [])].join(' ');
+  return `[legacy, scope incomplete] ${legacy}`;
 }
 
 function partial(r: ApprovalRecord): boolean {
@@ -184,10 +148,10 @@ function readRecord(input: unknown): ApprovalRecord | undefined {
       typeof r.required !== 'boolean' || !member(r.source, ['tool', 'unknown'] as const) ||
       !member(r.worker, ['subagent', 'unknown'] as const) || (r.reply !== undefined && !member(r.reply, replies)) ||
       (r.decision !== undefined && !member(r.decision, decisions)) || !member(r.attempt, attempts)) return;
-  const resourcePatterns = readPatterns(r.resourcePatterns);
-  const savePatterns = readPatterns(r.savePatterns);
+  const resourcePatterns = readPatterns(r.resourcePatterns, r.action);
+  const savePatterns = readPatterns(r.savePatterns, r.action);
   const details = resourcePatterns && savePatterns && typeof r.saveTruncated === 'boolean'
-    ? { resourcePatterns: r.action === 'shell' ? resourcePatterns : resourcePatterns.map(() => pattern(undefined, 'other')), savePatterns: r.action === 'shell' ? savePatterns : savePatterns.map(() => pattern(undefined, 'other')), saveTruncated: r.saveTruncated } : {};
+    ? { resourcePatterns, savePatterns, saveTruncated: r.saveTruncated } : {};
   return { id: r.id, session: r.session, seen: r.seen, ...(r.resolved !== undefined ? { resolved: r.resolved as number } : {}),
     discovery: r.discovery, ...(r.skeletal === true ? { skeletal: true } : {}), gap: r.gap, missing: r.missing, action: r.action, operations: [...new Set(r.operations as Operation[])],
     resources: r.resources, duplicates: r.duplicates, truncated: r.truncated, save: r.save, required: r.required,
@@ -219,7 +183,7 @@ function project(input: any, subagent: boolean): ProjectedRequest | undefined {
     duplicates: inspected.length - new Set(inspected).size, truncated: all.length !== inspected.length,
     save: Array.isArray(input.save) && input.save.length > 0, required: input.metadata?.required === true || input.required === true,
     source: input.source?.type === 'tool' || input.toolSource === true ? 'tool' : 'unknown', worker: subagent ? 'subagent' : 'unknown',
-    resourcePatterns: all.slice(0, 16).map((value: unknown) => pattern(value, action)), savePatterns: saves.slice(0, 16).map((value: unknown) => pattern(value, action)),
+    resourcePatterns: all.slice(0, 16).map((value: unknown) => scope(value, action)), savePatterns: saves.slice(0, 16).map((value: unknown) => scope(value, action)),
     saveTruncated: saves.length > 16 || saves.slice(0, 16).some((entry: unknown) => typeof entry !== 'string' || entry.length > 256),
   };
 }
@@ -227,12 +191,12 @@ function project(input: any, subagent: boolean): ProjectedRequest | undefined {
 /** Encode each record once, retaining the newest suffix within the byte ceiling. */
 const MAX_EVICTIONS = 1_000_000_000;
 const evictionCount = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_EVICTIONS ? value as number : undefined;
-const supportedSnapshot = (version: unknown): boolean => version === 1 || version === 2;
+const supportedSnapshot = (version: unknown): boolean => version === 1 || version === 2 || version === 3;
 
 export function encodeApprovalSnapshot(records: readonly ApprovalRecord[], limit = APPROVAL_MAX_BYTES, previousEvictions = 0, historyComplete = true): { data: string; evicted: number } {
   const encoded = records.map((record) => JSON.stringify(record));
   // Reserve the largest counter before selecting a suffix, so the final encoding stays bounded.
-  const reservedHeader = `{"version":2,"evicted":${MAX_EVICTIONS},"evictionHistoryComplete":false,"records":[`;
+  const reservedHeader = `{"version":3,"evicted":${MAX_EVICTIONS},"evictionHistoryComplete":false,"records":[`;
   const footer = ']}';
   let bytes = Buffer.byteLength(reservedHeader + footer, 'utf8');
   let start = encoded.length;
@@ -243,7 +207,7 @@ export function encodeApprovalSnapshot(records: readonly ApprovalRecord[], limit
     start--;
   }
   const total = Math.min(MAX_EVICTIONS, previousEvictions + start);
-  return { data: `{"version":2,"evicted":${total},"evictionHistoryComplete":${historyComplete},"records":[` + encoded.slice(start).join(',') + footer, evicted: start };
+  return { data: `{"version":3,"evicted":${total},"evictionHistoryComplete":${historyComplete},"records":[` + encoded.slice(start).join(',') + footer, evicted: start };
 }
 
 export class ApprovalDiagnostics {
@@ -489,7 +453,7 @@ export class ApprovalDiagnostics {
   /** Materialize only bounded sanitized data while serialized with capture controls. */
   async snapshot(): Promise<DisplaySnapshot> {
     const data = await this.displayRecords();
-    const clone = (values: Pattern[] | undefined) => values?.map((p) => ({ ...p, flags: [...p.flags] }));
+    const clone = (values: Pattern[] | undefined) => values?.map((p) => typeof p === 'string' ? p : { ...p, flags: [...p.flags] });
     return { ...data, records: data.records.map((record) => ({ ...record, operations: [...record.operations], resourcePatterns: clone(record.resourcePatterns), savePatterns: clone(record.savePatterns) })),
       active: this.active, dropped: this.dropped, malformedOnLoad: this.malformed, storageFailures: this.store.failures };
   }
@@ -520,7 +484,7 @@ export class ApprovalDiagnostics {
       `Recorded evictions: ${evicted}${evicted === MAX_EVICTIONS ? ' (counter capped)' : ''}; ${evictionHistoryComplete ? 'since the last clear' : 'earlier eviction history unavailable'}. Write failures can leave persisted counts stale. This window only — dropped: ${dropped}; malformed on load: ${malformedOnLoad}; storage failures: ${storageFailures}`,
       'Model attribution: unknown. Worker attribution is limited to known subagents; missing parent evidence is unknown.',
       'Operation categories describe associated resources, not which resource triggered approval. Local correlation does not prove reply origin.',
-      'Representations omit arbitrary values and may group different underlying inputs; frequency is not a safety judgment. Operator counts are acknowledged local choices, not every observed reply.',
+      'Placeholders hide values. Withheld, truncated and legacy labels do not describe complete scopes. Different inputs can share a representation. Frequency is not a safety judgment. Operator counts are acknowledged local choices, not every observed reply.',
       'An observed reply event does not confirm completion of a local reply. Separate capture episodes can count the same request again.',
     ].join('\n');
   }
@@ -540,7 +504,7 @@ export class ApprovalDiagnostics {
     const newest = records.slice().reverse();
     const first = (page - 1) * size;
     const slice = newest.slice(first, first + size);
-    const lines = [`Approval observations: page ${page}; showing ${slice.length} of ${records.length} retained observations; ${malformed} invalid omitted.`, 'Newest first. Resources and proposed patterns are sanitized representations, not proof of what caused an ask.'];
+    const lines = [`Approval observations: page ${page}; showing ${slice.length} of ${records.length} retained observations; ${malformed} invalid omitted.`, 'Newest first. Resources and proposed patterns are sanitized representations, not proof of what caused an ask. Placeholders hide values.'];
     for (let index = 0; index < slice.length; index++) {
       const r = slice[index];
       const list = (values: Pattern[] | undefined) => values === undefined ? 'not captured (older or incomplete observation)' : values.length ? values.map(patternLabel).join(' | ') : 'none captured';
