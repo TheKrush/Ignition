@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+* Optional local approval diagnostics show recurring resource and proposed permission patterns, with separate counts for requests, automatic decisions and operator choices. Inspect individual observations or sort frequency pages. Sensitive values are withheld or replaced with placeholders.
+
+### Fixed
+
+* Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
+
 ## 1.1.1
 
 ### Fixed
