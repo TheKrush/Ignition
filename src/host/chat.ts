@@ -453,7 +453,8 @@ export class Chat {
     const entries = id ? this.hub.scheduler?.forSession(id) : undefined;
     if (!entries?.length) return {};
     return {
-      scheduled: entries.map(({ id, revision, text, at, status, messageID, note, uncertain, submittedAt }) => ({
+      scheduled: entries.map(({ id, revision, text, at, status, messageID, note, uncertain, submittedAt, repeat }) => ({
+        repeat,
         id,
         revision,
         text,
@@ -470,6 +471,10 @@ export class Chat {
   /** A message of this tab is on its way or unaccounted for, so nothing else is sent to the chat. */
   get holdsSends(): boolean {
     return this.sending || !!this.unconfirmed || !!this.pendingID;
+  }
+
+  get retrying(): boolean {
+    return !!this.retry;
   }
 
   /** What this tab would send with, once it has that chat loaded. */
@@ -507,9 +512,9 @@ export class Chat {
           : 'The chat changed, so nothing was scheduled.'
         : message.id !== undefined
           ? scheduler.forSession(message.sessionID).some((entry) => entry.id === message.id)
-            ? await scheduler.edit(message, message.text, message.at)
+            ? await scheduler.edit(message, message.text, message.at, message.repeat)
             : 'That scheduled prompt is no longer shown in this chat.'
-          : await scheduler.create(message.sessionID, message.text, message.at);
+          : await scheduler.create(message.sessionID, message.text, message.at, message.repeat);
     this.post({ type: 'scheduled', ...(error ? { error } : {}) });
   }
 

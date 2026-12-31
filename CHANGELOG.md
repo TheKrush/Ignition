@@ -4,6 +4,7 @@
 
 ### Added
 
+* Scheduled prompts can repeat every 30 minutes, one hour or three hours. Pause, resume, edit or cancel a recurrence from the chat or **Scheduled Prompts**. Busy chats keep one pending continuation and missed intervals do not accumulate.
 * Optional local approval diagnostics show recurring resource and proposed permission patterns, with separate counts for requests, automatic decisions and operator choices. Inspect individual observations or sort frequency pages. Sensitive values are withheld or replaced with placeholders.
 
 ### Fixed

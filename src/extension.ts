@@ -345,7 +345,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const picked = await vscode.window.showQuickPick(
       entries.map((entry) => ({
         label: plain(entry.title),
-        description: `${entry.status} · ${whenLabel(entry.at)}`,
+        description: `${entry.status} · ${entry.repeat ? `Every ${entry.repeat}m · ` : ''}${entry.status === 'paused' ? 'No dispatch' : whenLabel(entry.at)}`,
         detail: plain(entry.text.replace(/\s+/g, ' ').slice(0, 200)),
         entry,
       })),
@@ -361,10 +361,14 @@ export function activate(context: vscode.ExtensionContext): void {
     const actions = [
       { label: 'Open chat', id: 'open' as const },
       ...(entry.uncertain || entry.status === 'sending' || entry.status === 'cancelled' ? [] : [{ label: 'Edit or reschedule', id: 'edit' as const }]),
-      ...(entry.status === 'pending' || stopped ? [{ label: stopped ? 'Retry now' : 'Send now', id: 'sendNow' as const }] : []),
-      ...(unresolved ? [{ label: 'Check delivery', id: 'sendNow' as const }] : []),
-      ...(waiting ? [{ label: 'Cancel', id: 'cancel' as const }] : []),
-      ...(stopped ? [{ label: 'Dismiss', id: 'dismiss' as const }] : []),
+      ...(!entry.repeat && (entry.status === 'pending' || stopped) ? [{ label: stopped ? 'Retry now' : 'Send now', id: 'sendNow' as const }] : []),
+      ...(unresolved || (entry.repeat && stopped && entry.uncertain) ? [{ label: 'Check delivery', id: 'sendNow' as const }] : []),
+      ...(entry.repeat && !entry.uncertain && entry.status !== 'sending' ? [
+        entry.status === 'paused' ? { label: 'Resume', id: 'resume' as const } : { label: 'Pause', id: 'pause' as const },
+        { label: 'Cancel recurrence', id: 'cancel' as const },
+      ] : []),
+      ...(!entry.repeat && waiting ? [{ label: 'Cancel', id: 'cancel' as const }] : []),
+      ...(stopped && (!entry.repeat || entry.uncertain) ? [{ label: 'Dismiss', id: 'dismiss' as const }] : []),
     ];
     const action = await vscode.window.showQuickPick(actions, { title: plain(entry.title) });
     if (!action) return;

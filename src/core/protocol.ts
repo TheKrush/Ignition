@@ -1,7 +1,7 @@
 // Messages between the extension host and the chat webview. The webview only renders:
 // it never talks to OpenCode and never sees the server address or password.
 import type { BookmarkEntry } from './bookmarks';
-import type { ScheduledStatus } from './schedule';
+import type { RepeatMinutes, ScheduledStatus } from './schedule';
 import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
 
@@ -114,6 +114,7 @@ export interface ContextView {
 }
 
 export interface ScheduledView {
+  repeat?: RepeatMinutes;
   id: string;
   revision: string;
   text: string;
@@ -126,7 +127,7 @@ export interface ScheduledView {
   submittedAt?: number;
 }
 
-export type ScheduledAction = 'sendNow' | 'cancel' | 'restore' | 'dismiss';
+export type ScheduledAction = 'sendNow' | 'cancel' | 'restore' | 'dismiss' | 'pause' | 'resume';
 
 export type DiffScope = 'session' | 'loaded' | 'turn';
 
@@ -245,7 +246,7 @@ export type WebviewMessage =
   | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
   /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
-  | ({ type: 'schedulePrompt'; sessionID: string; text: string; at: number } & ({ id: string; revision: string } | { id?: never; revision?: never }))
+  | ({ type: 'schedulePrompt'; sessionID: string; text: string; at: number; repeat?: RepeatMinutes } & ({ id: string; revision: string } | { id?: never; revision?: never }))
   | { type: 'scheduledAction'; action: ScheduledAction; id: string; revision: string }
   /** The dialog is open on this scheduled prompt; without an `id`, it has closed. */
   | { type: 'editingScheduled'; id?: string }

@@ -1,4 +1,4 @@
-// One-time scheduled prompts: what is stored and the rules for reading and trimming it.
+// Scheduled prompts: what is stored and the rules for reading and trimming it.
 import type { ModelRef } from './models';
 
 /** A prompt later than this is not sent without the user saying so. */
@@ -10,7 +10,18 @@ export const MAX_ACTIVE = 50;
 const MAX_FINISHED = 50;
 const KEEP_FINISHED_MS = 7 * 86_400_000;
 
-const STATUSES = ['pending', 'waiting', 'sending', 'submitted', 'missed', 'cancelled', 'failed'] as const;
+const STATUSES = ['pending', 'waiting', 'sending', 'submitted', 'missed', 'cancelled', 'failed', 'paused'] as const;
+export const REPEAT_MINUTES = [30, 60, 180] as const;
+export type RepeatMinutes = (typeof REPEAT_MINUTES)[number];
+export function validRepeat(value: unknown): value is RepeatMinutes {
+  return REPEAT_MINUTES.some(minutes => minutes === value);
+}
+
+/** First grid point strictly after now. Never iterate through a backlog. */
+export function nextOccurrence(at: number, minutes: RepeatMinutes, now: number): number {
+  const interval = minutes * 60_000;
+  return at + Math.max(0, Math.floor((now - at) / interval) + 1) * interval;
+}
 export type ScheduledStatus = (typeof STATUSES)[number];
 
 export interface ScheduledRoute {
@@ -45,6 +56,9 @@ export interface ScheduledPrompt {
   /** Why it was missed or failed. */
   note?: string;
   submittedAt?: number;
+  repeat?: RepeatMinutes;
+  /** Last accepted occurrence may still be in OpenCode's inbox. */
+  previousID?: string;
 }
 
 const finished = (entry: ScheduledPrompt) => entry.status === 'submitted' || entry.status === 'cancelled';
@@ -80,6 +94,9 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
     const entry = value as Partial<ScheduledPrompt> | null;
     if (!entry || !text(entry.id) || !text(entry.sessionID) || !text(entry.directory) || !text(entry.text)) return [];
     if (!time(entry.at) || !time(entry.updatedAt) || !STATUSES.includes(entry.status!) || seen.has(entry.id)) return [];
+    if (entry.repeat !== undefined && (!validRepeat(entry.repeat) || !Number.isSafeInteger(entry.at) || entry.at < 0 || entry.at > 8640000000000000)) return [];
+    if (entry.status === 'paused' && !entry.repeat) return [];
+    if (entry.previousID !== undefined && (!entry.repeat || !text(entry.previousID))) return [];
     seen.add(entry.id);
     const route = entry.route;
     const model = route?.model;
@@ -92,6 +109,8 @@ export function readSchedules(raw: unknown): ScheduledPrompt[] {
         text: entry.text,
         at: entry.at,
         status: entry.status!,
+        ...(entry.repeat ? { repeat: entry.repeat } : {}),
+        ...(entry.previousID ? { previousID: entry.previousID } : {}),
         updatedAt: entry.updatedAt,
         ...(text(entry.revision) ? { revision: entry.revision } : {}),
         ...(text(route?.agent) && text(model?.providerID) && text(model?.id) && (model.variant === undefined || text(model.variant))

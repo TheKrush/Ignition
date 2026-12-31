@@ -57,6 +57,147 @@ async function setup(options: { info?: Record<string, unknown> } = {}, initial?:
   return { ...base, clock, directory, store, attention, open, scheduler, sent, entry, schedule, advance };
 }
 
+test('recurrence keeps a single identity and follows the grid through busy work and downtime', async () => {
+  const { scheduler, clock, advance, entry, sent, hub, open } = await setup();
+  const at = START + 10 * MINUTE;
+  assert.equal(await scheduler.create('ses_1', 'continue', at, 30), undefined);
+  const id = entry().id;
+  await advance(10);
+  assert.equal(entry().at, at + 30 * MINUTE);
+  hub.active.add('ses_1');
+  await advance(72);
+  assert.equal(entry().status, 'waiting');
+  assert.equal(sent().length, 1);
+  hub.active.clear();
+  await scheduler.tick();
+  assert.equal(sent().length, 2);
+  assert.equal(entry().at, at + 90 * MINUTE);
+  assert.equal(entry().id, id);
+  assert.notEqual(sent()[0].id, sent()[1].id);
+  clock.now += 200 * MINUTE;
+  const reopened = open();
+  await reopened.tick();
+  assert.equal(sent().length, 2);
+  assert.equal(entry().id, id);
+  assert.equal(reopened.list()[0].at, at + 300 * MINUTE);
+  await Promise.all([scheduler.tick(), reopened.tick()]);
+  assert.equal(sent().length, 2);
+  hub.dispose();
+});
+
+test('pause removes the previous native inbox occurrence only, and resume skips missed times', async () => {
+  const { scheduler, clock, entry, advance, sent, hub, client, calls } = await setup();
+  await scheduler.create('ses_1', 'continue', START + MINUTE, 60);
+  await advance(1);
+  const id = sent()[0].id;
+  client.session.inbox.list = async () => [{ id }, { id: 'unrelated' }];
+  const removed: string[] = [];
+  client.session.inbox.cancel = async ({ inboxID }: { inboxID: string }) => removed.push(inboxID);
+  await advance(60);
+  assert.equal(entry().status, 'waiting');
+  assert.equal(sent().length, 1);
+  assert.equal(await scheduler.pause(entry()), undefined);
+  assert.deepEqual(removed, [id]);
+  assert.equal(entry().status, 'paused');
+  clock.now += 150 * MINUTE;
+  await scheduler.tick();
+  assert.equal(await scheduler.resume(entry()), undefined);
+  assert.equal(entry().at, START + 241 * MINUTE);
+  assert.equal(await scheduler.cancel(entry()), undefined);
+  assert.equal(scheduler.list().length, 0);
+  assert.equal(calls.some(call => call.method === 'session.interrupt'), false);
+  hub.dispose();
+});
+
+test('recurring edits replace the pending slot and stale controls cannot claim it', async () => {
+  const { scheduler, entry, advance, sent, hub, chat } = await setup();
+  await chat.open('ses_1');
+  await scheduler.create('ses_1', 'old', START + MINUTE, 30);
+  const original = entry();
+  chat.onEvent('session.retry.scheduled', { sessionID: 'ses_1', attempt: 1, error: 'rate limit', next: START + 20 * MINUTE });
+  await advance(1);
+  assert.equal(entry().status, 'waiting');
+  assert.equal(sent().length, 0);
+  assert.equal(await scheduler.edit(entry(), 'new', START + 5 * MINUTE, 180), undefined);
+  assert.equal(entry().id, original.id);
+  assert.ok(await scheduler.cancel(original));
+  await advance(4);
+  assert.equal(sent().length, 0);
+  chat.onEvent('session.execution.succeeded', { sessionID: 'ses_1' });
+  await scheduler.tick();
+  assert.equal(sent().length, 1);
+  assert.equal(sent()[0].text, 'new');
+  assert.equal(sent()[0].sessionID, 'ses_1');
+  assert.equal(entry().at, START + 185 * MINUTE);
+  hub.dispose();
+});
+
+test('uncertain second occurrence stays readable after restart and late receipt checks never resend', async () => {
+  const { scheduler, entry, advance, sent, client, hub, clock, open, store } = await setup();
+  await scheduler.create('ses_1', 'continue', START + MINUTE, 30);
+  await advance(1);
+  let attempts = 0;
+  client.session.prompt = async () => { attempts++; throw new Error('No response'); };
+  await advance(30);
+  assert.equal(entry().uncertain, true);
+  assert.equal(entry().previousID, undefined);
+  clock.now += 120 * MINUTE;
+  const reopened = open();
+  assert.ok(await reopened.sendNow(reopened.list()[0]));
+  assert.equal(attempts, 1);
+  assert.equal(store.read()[0].status, 'failed');
+  assert.equal(await reopened.dismiss(reopened.list()[0]), undefined);
+  assert.equal(store.read().length, 0);
+  assert.equal(sent().length, 1);
+  hub.dispose();
+});
+
+test('interrupted pause holds the schedule until the inbox can be checked again', async () => {
+  const { scheduler, entry, advance, client, hub, open } = await setup();
+  await scheduler.create('ses_1', 'continue', START + MINUTE, 60);
+  await advance(1);
+  client.session.inbox.list = async () => { throw new Error('unavailable'); };
+  assert.ok(await scheduler.pause(entry()));
+  const reopened = open();
+  assert.equal(reopened.list()[0].status, 'paused');
+  assert.ok(await reopened.resume(reopened.list()[0]));
+  client.session.inbox.list = async () => [];
+  assert.equal(await reopened.resume(reopened.list()[0]), undefined);
+  assert.equal(reopened.list()[0].status, 'pending');
+  hub.dispose();
+});
+
+test('two recurring schedules retain distinct targets across chat switches and concurrent passes', async () => {
+  const { scheduler, clock, sent, client, hub, chat, open } = await setup();
+  const get = client.session.get;
+  client.session.get = async (request: { sessionID: string }) => ({ ...await get(request), id: request.sessionID });
+  await chat.open('ses_1');
+  await scheduler.create('ses_1', 'first', START + MINUTE, 30);
+  await scheduler.create('ses_2', 'second', START + MINUTE, 60);
+  await chat.open('ses_2');
+  const other = open();
+  clock.now += MINUTE;
+  await Promise.all([scheduler.tick(), other.tick()]);
+  assert.deepEqual(sent().map(item => [item.sessionID, item.text]).sort(), [['ses_1', 'first'], ['ses_2', 'second']]);
+  scheduler.reload();
+  assert.equal(new Set(scheduler.list().map(item => item.id)).size, 2);
+  assert.deepEqual(scheduler.list().map(item => item.at), [START + 31 * MINUTE, START + 61 * MINUTE]);
+  hub.permissions = [{ id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: [] }];
+  clock.now += 30 * MINUTE;
+  await scheduler.tick();
+  assert.equal(scheduler.forSession('ses_1')[0].status, 'waiting');
+  assert.equal(sent().length, 2);
+  hub.dispose();
+});
+
+test('invalid recurrence cannot become a one-time prompt', async () => {
+  const { scheduler, hub } = await setup();
+  assert.ok('error' in parseMessage({ type: 'schedulePrompt', sessionID: 'ses_1', text: 'hi', at: START + MINUTE, repeat: 0 }));
+  assert.deepEqual(readSchedules([{ id: 'x', sessionID: 's', directory: '/work', text: 'hi', at: START, updatedAt: START, status: 'pending', repeat: -1 }]), []);
+  assert.equal(scheduler.list().length, 0);
+  hub.dispose();
+});
+
 test('stored schedules that are malformed or repeated are dropped, and old finished ones pruned', () => {
   const good = { id: 'a', sessionID: 's', directory: '/work', text: 't', at: 1, updatedAt: 1, status: 'pending' };
   assert.equal(readSchedules([good, good, null, 7, { ...good, id: 'b', status: 'soon' }, { ...good, id: 'c', at: 'x' }]).length, 1);

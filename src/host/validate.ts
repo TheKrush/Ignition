@@ -6,7 +6,7 @@ import {
   MAX_TEXT,
   type WebviewMessage,
 } from '../core/protocol';
-import { MAX_SCHEDULED_TEXT } from '../core/schedule';
+import { MAX_SCHEDULED_TEXT, validRepeat } from '../core/schedule';
 
 export type Parsed = { message: WebviewMessage } | { error: string };
 
@@ -86,7 +86,8 @@ export function parseMessage(raw: unknown): Parsed {
       if (value === undefined) return bad('text is too long');
       if (typeof at !== 'number' || !Number.isSafeInteger(at)) return bad('time');
       if (found ? !revision : raw.revision !== undefined) return bad('revision');
-      const message = { type, sessionID, text: value, at };
+      if (raw.repeat !== undefined && !validRepeat(raw.repeat)) return bad('interval');
+      const message = { type, sessionID, text: value, at, repeat: raw.repeat };
       return { message: found && revision ? { ...message, id: found, revision } : message };
     }
     case 'editingScheduled': {
@@ -98,7 +99,7 @@ export function parseMessage(raw: unknown): Parsed {
       const found = id(raw.id);
       const revision = id(raw.revision);
       const action = raw.action;
-      if (!found || !revision || (action !== 'sendNow' && action !== 'cancel' && action !== 'restore' && action !== 'dismiss')) return bad('action');
+      if (!found || !revision || (action !== 'sendNow' && action !== 'cancel' && action !== 'restore' && action !== 'dismiss' && action !== 'pause' && action !== 'resume')) return bad('action');
       return { message: { type, id: found, revision, action } };
     }
     case 'attachData': {
