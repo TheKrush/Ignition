@@ -41,6 +41,7 @@ export class Scheduler {
   private readonly retries = new Map<string, string>();
   private looked?: Client;
   private readonly checked = new Set<string>();
+  private readonly unconfirmedCreates = new Map<string, string>();
   storageProblem?: string;
 
   constructor(
@@ -191,15 +192,28 @@ export class Scheduler {
     return !selection || (!selection.unavailableAgent && selection.agent?.id === route.agent && sameRef(selection.model, route.model));
   }
 
-  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart): Promise<string | undefined> {
+  validate(text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart): string | undefined {
     if (start && (!repeat || start === 'keep')) return 'Choose a starting time.';
     if (repeat !== undefined && !validRepeat(repeat)) return 'Choose a supported interval.';
+    return this.textError(text, firstOccurrence(at, repeat, start, this.now()), start === 'available');
+  }
+
+  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart, stillCurrent?: () => boolean): Promise<string | undefined> {
+    const previous = this.unconfirmedCreates.get(sessionID);
+    if (previous) {
+      if (!this.refresh()) return 'The previous schedule could not be confirmed. Check Scheduled Prompts before retrying.';
+      this.unconfirmedCreates.delete(sessionID);
+      if (this.entries.some(entry => entry.id === previous)) return 'The previous schedule was saved. Check Scheduled Prompts before adding another.';
+    }
     const client = this.hub.client;
-    const problem = this.textError(text, firstOccurrence(at, repeat, start, this.now()), start === 'available');
+    const problem = this.validate(text, at, repeat, start);
     if (problem) return problem;
     if (!client) return 'OpenCode is not connected.';
+    let attemptedID: string | undefined;
     try {
       const info = await client.session.get({ sessionID }, within());
+      if (stillCurrent && !stillCurrent()) return 'The chat changed, so nothing was scheduled.';
+      if (stillCurrent && info.revert) return REVERTING;
       if (!this.here(sessionID, info)) return 'This chat belongs to a different workspace folder.';
       const route = this.route(info);
       if (this.disposed || this.hub.client !== client || info.id !== sessionID || !route) return ROUTE_UNAVAILABLE;
@@ -224,11 +238,21 @@ export class Scheduler {
           status: 'pending',
           updatedAt: this.now(),
         };
+        attemptedID = entry.id;
         return { entries: prune([...entries, entry], this.now()), result: undefined };
       });
       this.refresh();
       return result;
     } catch (error) {
+      // A cleanup failure can follow a successful atomic replacement. Confirm
+      // this exact write before offering a retry that could create a duplicate.
+      if (attemptedID) {
+        if (!this.refresh()) {
+          this.unconfirmedCreates.set(sessionID, attemptedID);
+          return 'The schedule may have been saved. Check Scheduled Prompts before retrying.';
+        }
+        if (this.entries.some(entry => entry.id === attemptedID)) return undefined;
+      }
       return `Could not schedule the prompt: ${errorText(error)}`;
     }
   }

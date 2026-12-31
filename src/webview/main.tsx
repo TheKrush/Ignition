@@ -10,6 +10,7 @@ import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
 import { ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
 import { startScheduleClock } from './schedule-clock';
+import { PendingPreview } from './pending-preview';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -1595,8 +1596,8 @@ function Composer({
           <button
             class="chip schedule"
             aria-label="Schedule prompt"
-            title={state.sessionID ? 'Schedule prompt...' : 'Send a first message to schedule in this chat'}
-            disabled={!ready || !!state.blocked || !state.sessionID}
+            title={state.sessionID ? 'Schedule prompt...' : 'Schedule the first prompt in a new chat'}
+            disabled={!ready || !!state.blocked || !selection.model || selection.model === 'loading...' || selection.model === 'models unavailable'}
             onClick={() => setScheduling(true)}
           >
             <ClockIcon />
@@ -1760,7 +1761,6 @@ function Pending({
     return startScheduleClock(() => setNow(Date.now()), document, window);
   }, [hasScheduled]);
 
-  const [expandedPending, setExpandedPending] = useState<Record<string, boolean>>({});
   const inboxCount = ordered.filter((item) => item.kind === 'inbox').length;
 
   return (
@@ -1782,19 +1782,13 @@ function Pending({
                   key={`sched:${pending.id}`}
                   entry={pending.item}
                   now={now}
-                  expanded={!!expandedPending[`sched:${pending.id}`]}
-                  onToggleExpand={() =>
-                    setExpandedPending((cur) => ({ ...cur, [`sched:${pending.id}`]: !cur[`sched:${pending.id}`] }))
-                  }
                   onEdit={onEdit}
                 />
               );
             }
             const entry = pending.item;
-            const expanded = !!expandedPending[entry.id];
-            const longText = entry.text.length > 90 || entry.text.includes('\n');
             return (
-              <div class={`queued ${entry.delivery === 'steer' ? 'is-steer' : 'is-queue'} ${expanded ? 'expanded' : ''}`} key={entry.id}>
+              <div class={`queued ${entry.delivery === 'steer' ? 'is-steer' : 'is-queue'}`} key={entry.id}>
                 <span
                   class={`tag ${entry.delivery === 'steer' ? 'steer' : 'queue'}`}
                   title={entry.delivery === 'steer' ? 'Read at the next execution boundary.' : 'Queued to send after the current turn finishes.'}
@@ -1802,22 +1796,11 @@ function Pending({
                   {entry.delivery === 'steer' ? 'Steer · next boundary' : 'Queued · after turn'}
                   {inboxCount > 1 && ` · #${pending.inboxIndex + 1}`}
                 </span>
-                <span class="text" title={entry.text}>
-                  {entry.text}
-                </span>
+                <PendingPreview text={entry.text} />
                 {entry.files > 0 && (
                   <span>
                     +{entry.files} file{entry.files > 1 ? 's' : ''}
                   </span>
-                )}
-                {longText && (
-                  <button
-                    class="link"
-                    aria-expanded={expanded}
-                    onClick={() => setExpandedPending((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))}
-                  >
-                    {expanded ? 'Less' : 'More'}
-                  </button>
                 )}
                 {entry.delivery === 'queue' && !isAway(state) && (
                   <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>

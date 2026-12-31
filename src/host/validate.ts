@@ -82,7 +82,7 @@ export function parseMessage(raw: unknown): Parsed {
       const at = raw.at;
       const found = raw.id === undefined ? undefined : id(raw.id);
       const revision = id(raw.revision);
-      if (!sessionID || (raw.id !== undefined && !found)) return bad('id');
+      if ((raw.sessionID !== undefined && !sessionID) || (raw.id !== undefined && (!found || !sessionID))) return bad('id');
       if (value === undefined) return bad('text is too long');
       if (typeof at !== 'number' || !Number.isSafeInteger(at)) return bad('time');
       if (found ? !revision : raw.revision !== undefined) return bad('revision');
@@ -90,7 +90,7 @@ export function parseMessage(raw: unknown): Parsed {
       const start = raw.start;
       if (start !== undefined && (!raw.repeat || (start !== 'interval' && start !== 'available' && !(found && start === 'keep')))) return bad('start');
       const message = { type, sessionID, text: value, at, repeat: raw.repeat, start } as const;
-      return { message: found && revision ? { ...message, id: found, revision } : message };
+      return { message: found && revision && sessionID ? { ...message, sessionID, id: found, revision } : message };
     }
     case 'editingScheduled': {
       const found = raw.id === undefined ? undefined : id(raw.id);

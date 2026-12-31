@@ -39,7 +39,7 @@ async function setup(options: { info?: Record<string, unknown> } = {}, initial?:
   const open = (hub = base.hub) => new Scheduler(hub, new ScheduleStore(directory, () => initial), {
     now: () => clock.now, attention: (entry) => attention.push(entry),
   });
-  const scheduler = open();
+  const scheduler = new Scheduler(base.hub, store, { now: () => clock.now, attention: entry => attention.push(entry) });
   const sent = () => base.calls.filter((call) => call.method === 'session.prompt').map((call) => call.input);
   const entry = () => scheduler.list()[0];
   /** Schedules one prompt for ten minutes from now. */
@@ -712,6 +712,145 @@ test('a tab schedules only for the chat it shows, and commands are refused', asy
   assert.ok('error' in parseMessage({ type: 'schedulePrompt', sessionID: 'ses_1', text: 'hi', at: 'soon' }));
   assert.ok('error' in parseMessage({ type: 'scheduledAction', action: 'constructor', id: 'x' }));
   hub.dispose();
+});
+
+test('a first prompt creates and binds a chat without inference for one-time and recurring schedules', async () => {
+  for (const repeat of [undefined, 30]) {
+    const { chat, client, calls, clock, scheduler, sent, hub } = await setup();
+    let created: any;
+    client.session.create = async (input: any) => {
+      calls.push({ method: 'session.create', input });
+      created = { id: input.id, agent: input.agent, model: input.model, location: { directory: '/work' } };
+      return created;
+    };
+    client.session.get = async () => created;
+    await chat.handle({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE, repeat });
+    assert.equal(chat.sessionID, created.id);
+    assert.equal(scheduler.list()[0].text, 'first');
+    assert.equal(scheduler.list()[0].repeat, repeat);
+    assert.equal(sent().length, 0);
+    assert.equal(calls.filter((call) => call.method === 'session.create').length, 1);
+    hub.dispose();
+  }
+});
+
+test('first prompt creation is idempotent on retry and ignores concurrent scheduling', async () => {
+  const { chat, client, calls, clock, scheduler, hub } = await setup();
+  const gate = barrier();
+  const ids: string[] = [];
+  let attempt = 0;
+  let created: any;
+  client.session.create = async (input: any) => {
+    ids.push(input.id);
+    if (++attempt === 1) throw new Error('lost response');
+    await gate.reached;
+    return (created = { id: input.id, agent: input.agent, model: input.model, location: { directory: '/work' } });
+  };
+  client.session.get = async () => created;
+  const request = { type: 'schedulePrompt' as const, text: 'first', at: clock.now + MINUTE };
+  await chat.handle(request);
+  const pending = chat.handle(request);
+  await chat.handle(request);
+  gate.release();
+  await pending;
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(scheduler.list().length, 1);
+  assert.equal(calls.filter((call) => call.method === 'session.prompt').length, 0);
+  hub.dispose();
+});
+
+test('switching chats during first scheduling does not leave a schedule behind', async () => {
+  const { chat, client, clock, scheduler, posted, hub } = await setup();
+  const gate = barrier();
+  let created: any;
+  client.session.create = async (input: any) => (created = { id: input.id, agent: input.agent, model: input.model, location: { directory: '/work' } });
+  client.session.get = async () => { await gate.reached; return created; };
+  const pending = chat.handle({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE });
+  await new Promise((resolve) => setImmediate(resolve));
+  chat.reset();
+  gate.release();
+  await pending;
+  assert.equal(scheduler.list().length, 0);
+  assert.ok(posted.some((message) => message.type === 'scheduled' && message.error));
+  hub.dispose();
+});
+
+test('closing a tab before either first-schedule read returns prevents persistence', async () => {
+  for (const stage of ['create', 'get']) {
+    const { chat, client, clock, scheduler, hub, sent } = await setup();
+    const gate = barrier();
+    let created: any;
+    client.session.create = async (input: any) => {
+      if (stage === 'create') await gate.reached;
+      return (created = { id: input.id, agent: input.agent, model: input.model, location: { directory: '/work' } });
+    };
+    client.session.get = async () => { if (stage === 'get') await gate.reached; return created; };
+    const pending = chat.handle({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE });
+    await new Promise(resolve => setImmediate(resolve));
+    hub.removeChat(chat);
+    gate.release();
+    await pending;
+    assert.equal(scheduler.list().length, 0, stage);
+    assert.equal(sent().length, 0);
+    hub.dispose();
+  }
+});
+
+test('a committed schedule survives a cleanup error without inviting a duplicate retry', async () => {
+  const { scheduler, clock, store, hub } = await setup();
+  const update = store.update.bind(store);
+  store.update = (change) => {
+    update(change);
+    throw new Error('cleanup failed');
+  };
+  assert.equal(await scheduler.create('ses_1', 'first', clock.now + MINUTE), undefined);
+  assert.equal(scheduler.list().length, 1);
+  hub.dispose();
+});
+
+test('a retry checks the attempted schedule after a failed write confirmation', async () => {
+  const { scheduler, clock, store, hub } = await setup();
+  const update = store.update.bind(store);
+  const read = store.read.bind(store);
+  store.update = change => {
+    update(change);
+    throw new Error('cleanup failed');
+  };
+  store.read = () => { throw new Error('storage unavailable'); };
+  const create = () => scheduler.create('ses_1', 'first', clock.now + MINUTE);
+  assert.match((await create())!, /may have been saved/);
+  assert.match((await create())!, /could not be confirmed/);
+  store.read = read;
+  assert.match((await create())!, /previous schedule was saved/);
+  assert.equal(scheduler.list().length, 1);
+  hub.dispose();
+});
+
+test('a scheduling failure after chat creation leaves the chat bound for retry', async () => {
+  const { chat, client, clock, scheduler, posted, hub } = await setup();
+  client.session.create = async (input: any) => ({ id: input.id, agent: input.agent, model: input.model, location: { directory: '/work' } });
+  client.session.get = async () => { throw new Error('unavailable'); };
+  await chat.handle({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE });
+  assert.ok(chat.sessionID);
+  assert.equal(scheduler.list().length, 0);
+  assert.ok(posted.some((message) => message.type === 'scheduled' && message.createdSessionID === chat.sessionID && /chat was created/.test(message.error ?? '')));
+  assert.ok('message' in parseMessage({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE }));
+  assert.ok('error' in parseMessage({ type: 'schedulePrompt', id: 'x', revision: 'r', text: 'first', at: clock.now + MINUTE }));
+  hub.dispose();
+});
+
+test('first scheduling refuses a different returned chat or verified route', async () => {
+  for (const mismatch of ['id', 'route']) {
+    const { chat, client, clock, scheduler, posted, hub } = await setup();
+    let created: any;
+    client.session.create = async (input: any) => (created = { id: mismatch === 'id' ? 'ses_other' : input.id, agent: input.agent, model: input.model, location: { directory: '/work' } });
+    client.session.get = async () => ({ ...created, model: { providerID: 'opencode', id: 'mimo' } });
+    await chat.handle({ type: 'schedulePrompt', text: 'first', at: clock.now + MINUTE });
+    assert.equal(scheduler.list().length, 0, mismatch);
+    assert.ok(posted.some((message) => message.type === 'scheduled' && message.error), mismatch);
+    hub.dispose();
+  }
 });
 
 test('the extension loads at startup, and only a prompt still to be sent asks for a connection', async () => {

@@ -26,7 +26,7 @@ They are separate extensions. Ignition does not need PromptFuel.
 
 ## Scheduled Prompts
 
-Use the **calendar-clock** icon beside **Send** to schedule a continuation in the current chat. Choose **Once** for a shortcut or local date and time. Choose **Recurring** for a whole interval from 5 minutes to 30 days. The first occurrence defaults to one interval after saving. You can also start as soon as available or choose a specific date and time. Editing keeps the next occurrence by default. Submit with `Ctrl+Enter`/`Cmd+Enter`. Scheduled, queued, and steering messages appear in one unified pending-message stack above the composer ordered with next expected delivery at the top.
+Use the **calendar-clock** icon beside **Send** to schedule a prompt, including the first prompt in a new chat. Saving creates the conversation without sending a model request. Choose **Once** for a shortcut or local date and time. Choose **Recurring** for a preset or **Custom** interval from 5 minutes to 30 days. The first run defaults to one interval after saving. You can also start as soon as available or choose a specific date and time. Editing keeps the next run by default. **Keep blocked** leaves a failed schedule on hold. Expand **Delivery rules** for the timing and approval details. Submit with `Ctrl+Enter`/`Cmd+Enter`. Scheduled, queued, and steering messages appear in one unified pending-message stack above the composer ordered with next expected delivery at the top.
 
 - A recurrence continues until cancelled. It keeps one pending occurrence, waits behind active work and provider retries, and advances on the original interval. Missed times are skipped after downtime. Pause or cancel removes the pending continuation without stopping an active turn. Resume selects the next future time. Editing replaces the schedule in place. A blocked or uncertain delivery needs attention before recurrence continues.
 - If the last occurrence is still in OpenCode's inbox, Ignition checks its message ID before sending another. Pausing, editing or cancelling checks that same item and removes it if still queued. A send already in progress must settle first. If the inbox cannot be checked, the schedule remains paused. Use updated Ignition windows together. Older versions cannot read the recurring schedule format.
@@ -37,7 +37,6 @@ Use the **calendar-clock** icon beside **Send** to schedule a continuation in th
 - Windows sharing the same VS Code workspace storage use one record for edits, cancellations, Send Now, and delivery ownership. A stale button click or edit is refused. An interrupted or unconfirmed send is never replayed automatically after reopening VS Code. **Check delivery** looks for a receipt for an interrupted send and keeps its record if the result remains unknown.
 - Ignition submits scheduled prompts with OpenCode's queue delivery. The OpenCode prompt API has no expected-route check at acceptance or execution. Another client can change the chat after Ignition's final check, including while a prompt is queued. Keep the conversation on its authorized route until pending work is resolved.
 
-![The Schedule prompt dialog with the target chat, the prompt, time shortcuts, date and time fields and the confirmation](docs/images/ignition-scheduled.png)
 
 If scheduled prompt storage stays locked after a crash, close all VS Code windows using that workspace before recovering it. Remove only the `scheduled-prompts/schedules.lock` file from Ignition's VS Code workspace storage directory, then reopen the workspace. Keep `schedules.json`, which contains the delivery records used to avoid repeating uncertain sends.
 
@@ -165,7 +164,7 @@ In the chat list, `F2` renames a chat and `Delete` deletes it. No other keyboard
 
 ## Current Limitations
 
-- OpenCode's v2 API is still marked experimental. Ignition is tested with OpenCode 2.6.7; a later release may need an Ignition update. Changing an agent's model and reading context usage use experimental parts of that API.
+- OpenCode's v2 API is still marked experimental. Ignition has been used with OpenCode 2.7.0 for ordinary execution, approvals, subagents, scheduling and retry handling. This compatibility marker reflects those workflows and focused checks. A later release may need an Ignition update. Changing an agent's model and reading context usage use experimental parts of that API.
 - One workspace folder at a time, chosen from those open in a multi-root workspace.
 - The chat list shows the 100 most recent chats for the folder first; older ones load on request.
 - Session changes come from OpenCode, which records them only in a Git repository. In a folder that merely contains repositories, Ignition says that the changes are unknown; open the repository itself as the workspace to see them. Changes in a repository nested inside another one, or in ignored files, are not recorded either, and are not listed. Changes cannot be compared across a move to another folder: the turn in which the chat moved shows none, and later turns show their own.

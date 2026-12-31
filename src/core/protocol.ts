@@ -229,7 +229,7 @@ export type HostMessage =
   | { type: 'unanswered'; requestID: string }
   | { type: 'focus' }
   /** The answer to `schedulePrompt`: an `error` keeps the dialog open. */
-  | { type: 'scheduled'; error?: string }
+  | { type: 'scheduled'; error?: string; createdSessionID?: string }
   /** Opens the dialog on an existing scheduled prompt. */
   | { type: 'editScheduled'; id: string }
   /** Replaces the composer's text, when a chat moves to another view. */
@@ -246,7 +246,7 @@ export type WebviewMessage =
   | { type: 'send'; text: string; delivery?: Delivery }
   | { type: 'stop' }
   /** `sessionID` is the chat the dialog named; `id` changes one already scheduled. */
-  | ({ type: 'schedulePrompt'; sessionID: string; text: string; at: number; repeat?: RepeatMinutes; start?: RepeatStart } & ({ id: string; revision: string } | { id?: never; revision?: never }))
+  | ({ type: 'schedulePrompt'; text: string; at: number; repeat?: RepeatMinutes; start?: RepeatStart } & ({ sessionID: string; id: string; revision: string } | { sessionID?: string; id?: never; revision?: never }))
   | { type: 'scheduledAction'; action: ScheduledAction; id: string; revision: string }
   /** The dialog is open on this scheduled prompt; without an `id`, it has closed. */
   | { type: 'editingScheduled'; id?: string }

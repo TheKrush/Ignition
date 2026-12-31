@@ -174,6 +174,7 @@ export class Chat {
   private generation = 0;
   /** Bumped when this tab stops being bound to its chat (new chat, blocked chat), so a send in flight stops. */
   private epoch = 0;
+  private disposed = false;
   /** Bumped by every send and live event, so a slow reload cannot undo something newer. */
   private revision = 0;
   onTitle: (title: string | undefined) => void = () => {};
@@ -504,9 +505,65 @@ export class Chat {
 
   private async schedule(message: Extract<WebviewMessage, { type: 'schedulePrompt' }>): Promise<void> {
     const scheduler = this.hub.scheduler;
+    if (this.sending) {
+      this.post({ type: 'scheduled', error: 'Another operation is in progress. Try scheduling again when it finishes.' });
+      return;
+    }
+    if (scheduler && message.sessionID === undefined && message.id === undefined) {
+      const client = this.hub.client;
+      const selection = this.selection();
+      const problem = scheduler.validate(message.text, message.at, message.repeat, message.start);
+      if (problem || this.disposed || this.sessionID || !client || !this.hub.catalogFresh || !selection?.model || selection.unavailable || selection.unavailableAgent) {
+        this.post({ type: 'scheduled', error: problem ?? 'The new chat is not ready to schedule. Check the chat and model, then try again.' });
+        return;
+      }
+      const epoch = this.epoch;
+      const generation = this.generation;
+      const current = () => !this.disposed && this.epoch === epoch && this.generation === generation && !this.sessionID;
+      this.sending = true;
+      try {
+        this.nextSessionID ??= newSessionID();
+        const created = await client.session.create({ id: this.nextSessionID, ...(selection.agent?.id ? { agent: selection.agent.id } : {}), model: selection.model, ...this.hub.location() }, within());
+        if (!current()) {
+          this.post({ type: 'scheduled', error: 'The chat changed while the new chat was being created, so nothing was scheduled.' });
+          return;
+        }
+        if (created.id !== this.nextSessionID) {
+          this.post({ type: 'scheduled', error: 'OpenCode returned a different chat than requested, so nothing was scheduled. Check the chat list before retrying.' });
+          return;
+        }
+        this.nextSessionID = undefined;
+        if (created.location && !this.hub.owns(created.location.directory)) {
+          this.goElsewhere(created.id, created, 'send');
+          this.post({ type: 'scheduled', error: 'The new chat is in another folder, so nothing was scheduled.' });
+          return;
+        }
+        if (created.revert) this.revert = created.revert;
+        this.session = { id: created.id, title: created.title, agent: created.agent ?? selection.agent?.id, model: created.model ?? selection.model };
+        this.generation++;
+        const boundGeneration = this.generation;
+        this.hub.parents.set(created.id, undefined);
+        this.onTitle(created.title);
+        this.onCreated?.(created.id);
+        this.onCreated = undefined;
+        this.postState();
+        const error = await scheduler.create(created.id, message.text, message.at, message.repeat, message.start, () => {
+          const currentSelection = this.selection();
+          return !this.disposed && !this.revert && this.epoch === epoch && this.generation === boundGeneration && this.session?.id === created.id &&
+            currentSelection?.agent?.id === selection.agent?.id && sameRef(currentSelection?.model, selection.model);
+        });
+        this.post({ type: 'scheduled', createdSessionID: created.id, ...(error ? { error: `The chat was created, but ${error}` } : {}) });
+      } catch (error) {
+        this.post({ type: 'scheduled', error: `Could not create the chat or schedule the prompt: ${errorText(error)}` });
+      } finally {
+        this.sending = false;
+        this.postState();
+      }
+      return;
+    }
     const error = !scheduler
       ? 'Scheduling is not available.'
-      : this.session?.id !== message.sessionID
+      : !message.sessionID || this.session?.id !== message.sessionID
         ? this.elsewhere?.session.id === message.sessionID
           ? 'The chat is in another folder now, so nothing was scheduled or changed.'
           : 'The chat changed, so nothing was scheduled.'
@@ -2429,6 +2486,7 @@ export class Chat {
   }
 
   dispose(): void {
+    this.disposed = true;
     clearTimeout(this.flushTimer);
     clearTimeout(this.insightTimer);
     clearTimeout(this.elsewhereTimer);

@@ -4,11 +4,14 @@
 
 ### Added
 
+* Schedule a first prompt in a new chat without starting a model turn. The scheduling dialog now groups timing controls, shows the current model and offers presets or a custom interval.
+* OpenCode 2.7.0 is the latest tested server version, based on ordinary operation and focused checks.
 * Scheduled prompts can repeat every 5 minutes to 30 days. Start after one interval, as soon as available or at a specific time. Editing keeps the current timetable by default. Pause, resume, edit or cancel from the chat or **Scheduled Prompts**. Busy chats keep one pending continuation and missed intervals do not accumulate.
 * Optional local approval diagnostics show recurring resource and proposed permission patterns, with separate counts for requests, automatic decisions and operator choices. Inspect individual observations or sort frequency pages. Sensitive values are withheld or replaced with placeholders.
 
 ### Fixed
 
+* Pending messages show **More** only when the preview clips content.
 * Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
 
 ## 1.1.1

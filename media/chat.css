@@ -1504,11 +1504,6 @@ input[type='radio']:disabled {
   color: var(--muted);
 }
 
-.queued.expanded {
-  flex-wrap: wrap;
-  align-items: flex-start;
-}
-
 .queued span {
   white-space: nowrap;
 }
@@ -1518,6 +1513,14 @@ input[type='radio']:disabled {
   color: var(--vscode-foreground);
 }
 
+.queued .pending-preview {
+  display: flex;
+  flex: 1 1 7em;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
 .queued .text {
   flex: 1;
   min-width: 0;
@@ -1525,8 +1528,12 @@ input[type='radio']:disabled {
   text-overflow: ellipsis;
 }
 
-.queued.expanded .text {
+.queued .pending-preview.expanded {
   flex-basis: 100%;
+  align-items: flex-start;
+}
+
+.queued .pending-preview.expanded .text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: visible;
@@ -1773,10 +1780,10 @@ textarea::placeholder {
 }
 
 .schedule-dialog {
-  width: min(440px, calc(100vw - 16px));
+  width: min(520px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
-  padding: 12px 14px;
-  overflow-y: auto;
+  padding: 0;
+  overflow: hidden;
   color: var(--vscode-foreground);
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   border: 1px solid var(--border);
@@ -1788,10 +1795,54 @@ textarea::placeholder {
 }
 
 .schedule-dialog form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100vh - 18px);
+  min-width: 0;
+}
+
+.schedule-dialog header,
+.schedule-dialog footer {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
   gap: 8px;
 }
+
+.schedule-dialog header { border-bottom: 1px solid var(--border); }
+.schedule-dialog footer { border-top: 1px solid var(--border); }
+.schedule-dialog header > div { min-width: 0; }
+.schedule-dialog header button { flex: none; }
+.schedule-dialog .schedule-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  overflow-y: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.schedule-dialog .schedule-body > * { flex-shrink: 0; }
+.schedule-dialog .schedule-type { display: flex; gap: 2px; }
+.schedule-dialog .schedule-type button { flex: 1; }
+.schedule-dialog .schedule-type button[aria-pressed="true"],
+.schedule-dialog .chip[aria-pressed="true"] {
+  border-color: var(--vscode-focusBorder);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.schedule-dialog .timing-label { display: grid; gap: 4px; }
+.schedule-dialog .schedule-summary {
+  padding: 8px 10px;
+  background: var(--vscode-textBlockQuote-background, var(--vscode-editor-background));
+  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--border));
+}
+.schedule-dialog summary { cursor: pointer; }
+.schedule-dialog summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.schedule-dialog ul { margin: 6px 0 0; padding-left: 20px; }
 
 .schedule-dialog .target {
   color: var(--vscode-foreground);
@@ -1811,6 +1862,7 @@ textarea::placeholder {
 
 .schedule-dialog textarea {
   width: 100%;
+  min-height: 7em;
   resize: vertical;
 }
 
@@ -1836,8 +1888,8 @@ textarea::placeholder {
 }
 
 .schedule-dialog input[type="number"] { width: 6em; }
-.schedule-dialog .chip[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
-.schedule-dialog select { max-width: 100%; }
+.schedule-dialog select, .schedule-dialog input { max-width: 100%; }
+.schedule-dialog label { min-width: 0; max-width: 100%; }
 
 /* Native pickers and opened menus follow the theme's lightness. */
 .vscode-dark .schedule-dialog input,
