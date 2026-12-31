@@ -124,6 +124,10 @@ function setup(options: { confirm?: boolean; active?: Record<string, unknown>; d
 test('versions are assessed against the bundled baseline without blocking', () => {
   const state = (version?: string) => assessCompatibility(version, '0.1.0').state;
   assert.equal(state(TESTED_OPENCODE), 'verified');
+  assert.equal(state('2.7.0'), 'verified');
+  assert.equal(state('2.6.7'), 'older');
+  assert.equal(versionNote('2.7.0'), undefined);
+  assert.match(assessCompatibility('2.7.0', '1.1.1').body, /ordinary use/);
   assert.equal(state(near(0, 1)), 'sameLine');
   assert.equal(state(near(1, 0)), 'newer');
   assert.equal(state(near(-1, 0)), 'older');

@@ -1,6 +1,6 @@
 // Which OpenCode versions Ignition has been tested with. The baseline ships with the extension:
 // nothing is fetched, and no version is ever blocked here.
-export const TESTED_OPENCODE = '2.6.7';
+export const TESTED_OPENCODE = '2.7.0';
 
 export type Tone = 'ok' | 'info' | 'warning' | 'error' | 'neutral';
 
@@ -40,8 +40,8 @@ export function assessCompatibility(version: string | undefined, ignition: strin
     return {
       state: 'verified',
       tone: 'ok',
-      title: `OpenCode ${version} · Verified compatible with Ignition ${ignition}`,
-      body: `Latest Ignition-tested release is ${TESTED_OPENCODE}.`,
+      title: `OpenCode ${version} · Tested with Ignition ${ignition}`,
+      body: 'Compatibility is based on ordinary use and focused checks. Coverage varies by feature.',
     };
   }
   if (minor === testedMinor) {
