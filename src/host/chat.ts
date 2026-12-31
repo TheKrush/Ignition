@@ -512,9 +512,9 @@ export class Chat {
           : 'The chat changed, so nothing was scheduled.'
         : message.id !== undefined
           ? scheduler.forSession(message.sessionID).some((entry) => entry.id === message.id)
-            ? await scheduler.edit(message, message.text, message.at, message.repeat)
+            ? await scheduler.edit(message, message.text, message.at, message.repeat, message.start)
             : 'That scheduled prompt is no longer shown in this chat.'
-          : await scheduler.create(message.sessionID, message.text, message.at, message.repeat);
+          : await scheduler.create(message.sessionID, message.text, message.at, message.repeat, message.start);
     this.post({ type: 'scheduled', ...(error ? { error } : {}) });
   }
 

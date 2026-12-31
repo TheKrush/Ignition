@@ -1,7 +1,7 @@
 // The scheduling dialog and the cards for prompts scheduled in this chat.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
-import { MAX_SCHEDULED_TEXT, REPEAT_MINUTES, validRepeat, type RepeatMinutes } from '../core/schedule';
+import { MAX_SCHEDULED_TEXT, MAX_REPEAT, REPEAT_MINUTES, repeatLabel, validRepeat, type RepeatStart } from '../core/schedule';
 import type { ScheduledAction } from '../core/protocol';
 import { post } from './vscode';
 import { until } from './schedule-clock';
@@ -89,23 +89,31 @@ export function ScheduleDialog({
   const [sessionID] = useState(state.sessionID!);
   const [editing] = useState(() => entry && { id: entry.id, revision: entry.revision });
   const [text, setText] = useState(entry?.text ?? draft);
-  const [repeat, setRepeat] = useState<RepeatMinutes | undefined>(entry?.repeat);
+  const [recurring, setRecurring] = useState(!!entry?.repeat);
+  const initial = entry?.repeat ?? 30;
+  const [unit, setUnit] = useState(initial % 1440 === 0 ? 1440 : initial % 60 === 0 ? 60 : 1);
+  const [amount, setAmount] = useState(String(initial / unit));
+  const [first, setFirst] = useState<RepeatStart | 'date'>(entry?.repeat ? 'keep' : 'interval');
+  const repeat = recurring ? Number(amount) * unit : undefined;
+  const timed = !recurring || first === 'date';
   const [start] = useState(() => new Date(entry && entry.at > Date.now() ? entry.at : minuteAfter(Date.now() + 3_600_000)));
   const [date, setDate] = useState(dateValue(start));
   const [time, setTime] = useState(timeValue(start));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const at = new Date(`${date}T${time}`).getTime();
+  const at = timed ? new Date(`${date}T${time}`).getTime() : 0;
   const problem = !text.trim()
     ? 'Write the prompt to schedule.'
-    : !(at > now)
+    : recurring && (!/^\d+$/.test(amount) || !validRepeat(repeat))
+      ? 'Choose a whole interval from 5 minutes to 30 days.'
+    : timed && !(at > now)
       ? 'Choose a time in the future.'
       : '';
 
   const submit = () => {
     setSaving(true);
     setError('');
-    const message = { type: 'schedulePrompt', sessionID, text, at, repeat } as const;
+    const message = { type: 'schedulePrompt', sessionID, text, at, repeat, start: timed ? undefined : first as RepeatStart } as const;
     post(editing ? { ...message, ...editing } : message);
   };
 
@@ -173,6 +181,31 @@ export function ScheduleDialog({
           }}
         />
         {state.attachments.length > 0 && <div class="muted">Attachments are not included. They stay in the message box.</div>}
+        <div class="row" role="group" aria-label="Schedule type">
+          <label><input type="radio" name="schedule-type" checked={!recurring} onChange={() => setRecurring(false)} /> Once</label>
+          <label><input type="radio" name="schedule-type" checked={recurring} onChange={() => setRecurring(true)} /> Recurring</label>
+        </div>
+        {recurring && <>
+          <div class="row">
+            <label>Every <input type="number" aria-label="Interval" min={Math.ceil(5 / unit)} max={MAX_REPEAT / unit} step="1" value={amount} onInput={event => setAmount(event.currentTarget.value)} /></label>
+            <select aria-label="Interval unit" value={unit} onChange={event => setUnit(Number(event.currentTarget.value))}>
+              <option value="1">Minutes</option><option value="60">Hours</option><option value="1440">Days</option>
+            </select>
+          </div>
+          <div class="row">
+            {REPEAT_MINUTES.map(minutes => <button type="button" class="chip" key={minutes} aria-pressed={repeat === minutes} onClick={() => {
+              setUnit(minutes >= 60 ? 60 : 1);
+              setAmount(String(minutes >= 60 ? minutes / 60 : minutes));
+            }}>{repeatLabel(minutes, true).slice(6)}</button>)}
+          </div>
+          <label>First occurrence <select value={first} onChange={event => setFirst(event.currentTarget.value as RepeatStart | 'date')}>
+            {entry?.repeat && <option value="keep">{entry.status === 'failed' ? 'Keep blocked' : 'Keep current timetable'}</option>}
+            <option value="interval">After the first interval</option>
+            <option value="available">As soon as available</option>
+            <option value="date">At a specific date and time</option>
+          </select></label>
+        </>}
+        {timed && <>
         <div class="row">
           {shortcuts.map(([label, value]) => (
             <button type="button" class="chip" key={label} onClick={() => set(value())}>
@@ -188,17 +221,11 @@ export function ScheduleDialog({
             Time <input type="time" value={time} onInput={(event) => setTime((event.target as HTMLInputElement).value)} />
           </label>
         </div>
-        <label>
-          Repeat <select value={repeat ?? 0} onChange={event => {
-            const minutes = Number(event.currentTarget.value);
-            setRepeat(validRepeat(minutes) ? minutes : undefined);
-          }}>
-            <option value="0">Once</option>
-            {REPEAT_MINUTES.map(minutes => <option value={minutes} key={minutes}>Every {minutes} minutes</option>)}
-          </select>
-        </label>
+        </>}
         <div role="status">
-          {at > now ? `Will send ${whenLabel(at, now)} (${until(at, now)}, ${clockTimeWithZone(at)}).` : ''}
+          {recurring && validRepeat(repeat) && repeatLabel(repeat) + ' · '}
+          {first === 'keep' && recurring && entry?.status === 'failed' ? 'Choose a new start to reactivate this schedule.' : timed ? (at > now ? `Due ${whenLabel(at, now)} (${until(at, now)}, ${clockTimeWithZone(at)}).` : '')
+            : first === 'keep' && entry ? `Keep ${whenLabel(entry.at, now)}` : first === 'available' ? 'As soon as available' : 'First due one interval after saving'}
         </div>
         <div class="muted">
           Uses this conversation's selected model at the time it is sent
@@ -206,7 +233,7 @@ export function ScheduleDialog({
         </div>
         <div class="muted">
           VS Code must stay open and the computer awake. A busy chat is waited for, never steered. Permission requests still apply.
-          {repeat ? ' Repeats until cancelled. Missed times are skipped. A blocked send requires your attention.' : ' More than 5 minutes late, it is not sent until you say so.'}
+          {recurring ? ' Repeats until cancelled. After more than 5 minutes away past a due time, missed times are skipped. A blocked send requires your attention.' : ' If away for more than 5 minutes past the due time, the prompt is marked Missed.'}
         </div>
         {(error || (problem && text.trim())) && (
           <div class="notice error" role="alert">
@@ -276,7 +303,7 @@ export function ScheduledPendingCard({
       <span class="tag schedule" title={`Scheduled for ${whenLabel(entry.at, now)} (${clockTimeWithZone(entry.at)})`}>
         <ClockIcon />
         <span>
-          {title} · {entry.repeat && `Every ${entry.repeat}m · `}{status !== 'paused' && when}
+          {entry.repeat ? `${repeatLabel(entry.repeat, true)} · ${status === 'pending' && entry.at > now ? 'Next ' + until(entry.at, now) : title}` : `${title} · ${when}`}
         </span>
       </span>
       <span class="text" title={entry.text}>

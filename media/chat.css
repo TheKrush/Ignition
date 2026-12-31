@@ -1799,7 +1799,8 @@ textarea::placeholder {
 }
 
 .schedule-dialog textarea,
-.schedule-dialog input {
+.schedule-dialog input,
+.schedule-dialog select {
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--border));
@@ -1824,8 +1825,25 @@ textarea::placeholder {
   justify-content: flex-end;
 }
 
-/* The native pickers follow the theme's lightness. */
-.vscode-dark .schedule-dialog input {
+.schedule-dialog select,
+.schedule-dialog option {
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+}
+
+.schedule-dialog option {
+  background: var(--vscode-dropdown-listBackground, var(--vscode-dropdown-background, var(--vscode-input-background)));
+}
+
+.schedule-dialog input[type="number"] { width: 6em; }
+.schedule-dialog .chip[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
+.schedule-dialog select { max-width: 100%; }
+
+/* Native pickers and opened menus follow the theme's lightness. */
+.vscode-dark .schedule-dialog input,
+.vscode-dark .schedule-dialog select,
+.vscode-high-contrast .schedule-dialog input,
+.vscode-high-contrast .schedule-dialog select {
   color-scheme: dark;
 }
 

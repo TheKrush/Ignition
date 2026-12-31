@@ -87,7 +87,9 @@ export function parseMessage(raw: unknown): Parsed {
       if (typeof at !== 'number' || !Number.isSafeInteger(at)) return bad('time');
       if (found ? !revision : raw.revision !== undefined) return bad('revision');
       if (raw.repeat !== undefined && !validRepeat(raw.repeat)) return bad('interval');
-      const message = { type, sessionID, text: value, at, repeat: raw.repeat };
+      const start = raw.start;
+      if (start !== undefined && (!raw.repeat || (start !== 'interval' && start !== 'available' && !(found && start === 'keep')))) return bad('start');
+      const message = { type, sessionID, text: value, at, repeat: raw.repeat, start } as const;
       return { message: found && revision ? { ...message, id: found, revision } : message };
     }
     case 'editingScheduled': {

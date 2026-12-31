@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { findModel, formatRef, sameRef, selectableAgents } from '../core/models';
-import { GRACE_MS, MAX_ACTIVE, isActive, nextOccurrence, prune, scheduleError, validRepeat, type RepeatMinutes, type ScheduledPrompt, type ScheduledRoute, type ScheduleRevision } from '../core/schedule';
+import { GRACE_MS, MAX_ACTIVE, firstOccurrence, isActive, nextOccurrence, prune, scheduleError, validRepeat, type RepeatMinutes, type RepeatStart, type ScheduledPrompt, type ScheduledRoute, type ScheduleRevision } from '../core/schedule';
 import { parseSlash } from '../core/slash';
 import { isMessageNotFound, isRejection, newMessageID } from '../core/submission';
 import type { Client } from './connection';
@@ -167,9 +167,9 @@ export class Scheduler {
     this.change(entry, { status: 'submitted', submittedAt: this.now(), uncertain: undefined });
   }
 
-  private textError(text: string, at: number): string | undefined {
+  private textError(text: string, at: number, allowDue = false): string | undefined {
     const slash = parseSlash(text.trim(), this.hub.slash);
-    return slash ? `Commands cannot be scheduled: /${slash.entry.name}` : scheduleError(text, at, this.now());
+    return slash ? `Commands cannot be scheduled: /${slash.entry.name}` : scheduleError(text, at, this.now(), allowDue);
   }
 
   private here(sessionID: string, info: SessionInfo): boolean {
@@ -191,10 +191,11 @@ export class Scheduler {
     return !selection || (!selection.unavailableAgent && selection.agent?.id === route.agent && sameRef(selection.model, route.model));
   }
 
-  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes): Promise<string | undefined> {
+  async create(sessionID: string, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart): Promise<string | undefined> {
+    if (start && (!repeat || start === 'keep')) return 'Choose a starting time.';
     if (repeat !== undefined && !validRepeat(repeat)) return 'Choose a supported interval.';
     const client = this.hub.client;
-    const problem = this.textError(text, at);
+    const problem = this.textError(text, firstOccurrence(at, repeat, start, this.now()), start === 'available');
     if (problem) return problem;
     if (!client) return 'OpenCode is not connected.';
     try {
@@ -207,7 +208,8 @@ export class Scheduler {
         if (entries.filter((entry) => this.hub.owns(entry.directory) && isActive(entry)).length >= MAX_ACTIVE) {
           return { result: `At most ${MAX_ACTIVE} prompts can be scheduled at once.` };
         }
-        const problem = this.textError(text, at);
+        const due = firstOccurrence(at, repeat, start, this.now());
+        const problem = this.textError(text, due, start === 'available');
         if (problem) return { result: problem };
         const entry: StoredSchedule = {
           id: randomUUID(),
@@ -217,7 +219,7 @@ export class Scheduler {
           directory: info.location!.directory,
           route,
           text,
-          at,
+          at: due,
           repeat,
           status: 'pending',
           updatedAt: this.now(),
@@ -249,17 +251,22 @@ export class Scheduler {
     return undefined;
   }
 
-  edit(ref: ScheduleRevision, text: string, at: number, repeat?: RepeatMinutes): Promise<string | undefined> {
+  edit(ref: ScheduleRevision, text: string, at: number, repeat?: RepeatMinutes, start?: RepeatStart): Promise<string | undefined> {
     return this.action(ref, async (entry) => {
       if (repeat !== undefined && !validRepeat(repeat)) return 'Choose a supported interval.';
-      const problem = this.changeProblem(entry) ?? this.textError(text, at);
+      if (start && (!repeat || (start === 'keep' && !entry.repeat))) return 'Choose a starting time.';
+      if (start === 'keep') at = entry.at;
+      const problem = this.changeProblem(entry) ?? this.textError(text, firstOccurrence(at, repeat, start, this.now()), start === 'available' || start === 'keep');
       if (problem) return problem;
       if (entry.status === 'cancelled') return 'Restore this prompt before editing it.';
       if (entry.uncertain) return 'This prompt may already have arrived. Check the conversation, then dismiss it or retry.';
       if (!entry.route) return LEGACY;
       const stopped = await this.stopPrevious(entry);
       if (typeof stopped === 'string') return stopped;
-      return this.change(stopped, { text, at, repeat, status: entry.status === 'paused' && repeat ? 'paused' : 'pending', messageID: undefined, previousID: undefined }) ? undefined : CHANGED;
+      const status = entry.status === 'paused' && repeat ? 'paused'
+        : start === 'keep' && (entry.status === 'waiting' || entry.status === 'failed') ? entry.status : 'pending';
+      const due = firstOccurrence(at, repeat, start, this.now());
+      return this.change(stopped, { text, at: due, repeat, status, note: status === 'failed' ? entry.note : undefined, messageID: undefined, previousID: undefined }) ? undefined : CHANGED;
     });
   }
 

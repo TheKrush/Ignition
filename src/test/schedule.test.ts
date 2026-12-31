@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { TESTED_OPENCODE } from '../core/compatibility';
-import { GRACE_MS, prune, readSchedules, scheduleError, type ScheduledPrompt } from '../core/schedule';
+import { GRACE_MS, prune, readSchedules, repeatLabel, scheduleError, validRepeat, type ScheduledPrompt } from '../core/schedule';
 import { ScheduleStore } from '../host/schedule-store';
 import { Scheduler } from '../host/scheduler';
 import { parseMessage } from '../host/validate';
@@ -187,6 +187,60 @@ test('two recurring schedules retain distinct targets across chat switches and c
   await scheduler.tick();
   assert.equal(scheduler.forSession('ses_1')[0].status, 'waiting');
   assert.equal(sent().length, 2);
+  hub.dispose();
+});
+
+test('interval bounds and labels cover existing and custom schedules', () => {
+  for (const minutes of [5, 10, 30, 60, 180, 1440, 43200]) assert.ok(validRepeat(minutes));
+  for (const invalid of [0, 4, 5.5, 43201, Infinity, '10']) assert.equal(validRepeat(invalid), false);
+  assert.equal(repeatLabel(180), 'Every 3 hours');
+  assert.equal(repeatLabel(1440), 'Every 1 day');
+  assert.equal(repeatLabel(10, true), 'Every 10m');
+  const message = { type: 'schedulePrompt', sessionID: 'ses_1', text: 'hi', at: 0 };
+  assert.ok('error' in parseMessage({ ...message, start: 'available' }));
+  assert.ok('error' in parseMessage({ ...message, start: 'keep', repeat: 10 }));
+  assert.ok('error' in parseMessage({ ...message, start: 'invalid', repeat: 10 }));
+});
+
+test('relative starts use save time and editing preserves the exact stored occurrence', async () => {
+  const { scheduler, hub, clock, client, entry, open, sent } = await setup();
+  const get = client.session.get;
+  client.session.get = async (request: unknown) => { clock.now += 1234; return get(request); };
+  assert.equal(await scheduler.create('ses_1', 'first', 0, 10, 'interval'), undefined);
+  const due = clock.now + 10 * MINUTE;
+  assert.equal(entry().at, due);
+  assert.equal(await scheduler.edit(entry(), 'edited', 0, 10, 'keep'), undefined);
+  assert.equal(open().list()[0].at, due);
+  assert.equal(await scheduler.edit(entry(), 'edited', 0, 10, 'available'), undefined);
+  hub.active.add('ses_1');
+  await scheduler.tick();
+  assert.equal(entry().status, 'waiting');
+  assert.equal(sent().length, 0);
+  hub.active.clear();
+  await scheduler.tick();
+  assert.equal(sent().length, 1);
+  assert.equal(entry().at, due);
+  hub.dispose();
+});
+
+test('editing a blocked recurrence without a new start does not retry it', async () => {
+  const { scheduler, hub, entry } = await setup();
+  await scheduler.create('ses_1', 'old', 0, 10, 'available');
+  let attempts = 0;
+  hub.client!.session.prompt = async () => {
+    attempts++;
+    throw tagged('InvalidRequestError');
+  };
+  await scheduler.tick();
+  assert.equal(attempts, 1);
+  assert.equal(entry().status, 'failed');
+  const note = entry().note;
+  assert.equal(await scheduler.edit(entry(), 'new', 0, 10, 'keep'), undefined);
+  assert.equal(entry().note, note);
+  assert.equal(entry().status, 'failed');
+  await scheduler.tick();
+  assert.equal(attempts, 1);
+  assert.equal(entry().status, 'failed');
   hub.dispose();
 });
 

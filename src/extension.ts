@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
-import { isActive } from './core/schedule';
+import { isActive, repeatLabel } from './core/schedule';
 import { visible } from './core/plain';
 import { ScheduleStore, type StoredSchedule } from './host/schedule-store';
 import { Scheduler } from './host/scheduler';
@@ -345,7 +345,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const picked = await vscode.window.showQuickPick(
       entries.map((entry) => ({
         label: plain(entry.title),
-        description: `${entry.status} · ${entry.repeat ? `Every ${entry.repeat}m · ` : ''}${entry.status === 'paused' ? 'No dispatch' : whenLabel(entry.at)}`,
+        description: `${entry.status} · ${entry.repeat ? repeatLabel(entry.repeat) + ' · ' : ''}${entry.status === 'paused' ? 'No dispatch' : whenLabel(entry.at)}`,
         detail: plain(entry.text.replace(/\s+/g, ' ').slice(0, 200)),
         entry,
       })),

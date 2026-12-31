@@ -11,10 +11,23 @@ const MAX_FINISHED = 50;
 const KEEP_FINISHED_MS = 7 * 86_400_000;
 
 const STATUSES = ['pending', 'waiting', 'sending', 'submitted', 'missed', 'cancelled', 'failed', 'paused'] as const;
-export const REPEAT_MINUTES = [30, 60, 180] as const;
-export type RepeatMinutes = (typeof REPEAT_MINUTES)[number];
+export const REPEAT_MINUTES = [5, 10, 15, 30, 60, 180] as const;
+export const MAX_REPEAT = 30 * 1440;
+export type RepeatMinutes = number;
+export type RepeatStart = 'interval' | 'available' | 'keep';
 export function validRepeat(value: unknown): value is RepeatMinutes {
-  return REPEAT_MINUTES.some(minutes => minutes === value);
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 5 && value <= MAX_REPEAT;
+}
+
+export function repeatLabel(minutes: number, compact = false): string {
+  const unit = minutes % 1440 === 0 ? 'day' : minutes % 60 === 0 ? 'hour' : 'minute';
+  const count = minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1);
+  return `Every ${count}${compact ? unit[0] : ' ' + unit + (count === 1 ? '' : 's')}`;
+}
+
+export function firstOccurrence(at: number, repeat: number | undefined, start: RepeatStart | undefined, now: number): number {
+  if (start === 'available') return now;
+  return start === 'interval' && repeat ? now + repeat * 60_000 : at;
 }
 
 /** First grid point strictly after now. Never iterate through a backlog. */
@@ -66,10 +79,10 @@ const finished = (entry: ScheduledPrompt) => entry.status === 'submitted' || ent
 export const isActive = (entry: ScheduledPrompt) => !finished(entry);
 
 /** Why a prompt cannot be scheduled, or undefined when it can. */
-export function scheduleError(text: string, at: number, now: number): string | undefined {
+export function scheduleError(text: string, at: number, now: number, allowDue = false): string | undefined {
   if (!text.trim()) return 'Write the prompt to schedule.';
   if (text.length > MAX_SCHEDULED_TEXT) return 'That prompt is too long to schedule.';
-  if (!Number.isFinite(at) || at <= now) return 'Choose a time in the future.';
+  if (!Number.isFinite(at) || (!allowDue && at <= now)) return 'Choose a time in the future.';
   if (at > now + MAX_HORIZON_MS) return 'Choose a time within the next year.';
   return undefined;
 }
