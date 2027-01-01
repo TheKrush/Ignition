@@ -525,6 +525,7 @@ export class Chat {
         return;
       }
       const epoch = this.epoch;
+      const connection = this.hub.connectionGeneration;
       const generation = this.generation;
       const current = () => !this.disposed && this.epoch === epoch && this.generation === generation && !this.sessionID;
       this.sending = true;
@@ -549,7 +550,7 @@ export class Chat {
         this.session = { id: created.id, title: created.title, agent: created.agent ?? selection.agent?.id, model: created.model ?? selection.model };
         this.generation++;
         const boundGeneration = this.generation;
-        this.hub.parents.set(created.id, undefined);
+        this.hub.cacheParent(client, connection, created.id, created.parentID);
         this.onTitle(created.title);
         this.onCreated?.(created.id);
         this.onCreated = undefined;
@@ -830,6 +831,7 @@ export class Chat {
       this.pendingID = id;
       return;
     }
+    const connection = this.hub.connectionGeneration;
     const generation = ++this.generation;
     const reloading = this.session?.id === id;
     if (!reloading) this.continueQueueOf = undefined;
@@ -844,6 +846,7 @@ export class Chat {
         // Ownership is checked before any message is read, so another folder's chat is never loaded.
         const info = await client.session.get({ sessionID: id }, within());
         if (generation !== this.generation) return;
+        if (info.id !== id) throw new Error('OpenCode returned a different chat.');
         if (!this.hub.owns(info.location?.directory)) return this.goElsewhere(id, info, 'read');
         const [page, inbox, active] = await Promise.all([
           client.message.list({ sessionID: id, limit: PAGE, order: 'desc' }, within()),
@@ -878,7 +881,7 @@ export class Chat {
       this.elsewhere = undefined;
       this.lastActivityAt = activityAt(info);
       this.revert = info.revert;
-      this.hub.parents.set(id, info.parentID);
+      this.hub.cacheParent(client, connection, id, info.parentID);
       this.busy = active ? id in active : this.hub.active.has(id);
       this.runUnknown = !active && !this.busy;
       if (this.runUnknown) this.hub.ui.log(`could not tell whether ${id} is running`);
@@ -1295,6 +1298,7 @@ export class Chat {
       return;
     }
     const attachments = [...this.attachments];
+    const connection = this.hub.connectionGeneration;
     const epoch = this.epoch;
     // Nothing more is sent once this tab no longer belongs to the chat the message was written for.
     const moved = () => {
@@ -1387,7 +1391,7 @@ export class Chat {
         session = { id: created.id, title: created.title, agent: created.agent ?? agent, model: created.model ?? model };
         this.session = session;
         this.generation++;
-        this.hub.parents.set(session.id, undefined);
+        this.hub.cacheParent(client, connection, session.id, created.parentID);
         this.onTitle(session.title);
         this.onCreated?.(session.id);
         this.onCreated = undefined;
@@ -2227,7 +2231,7 @@ export class Chat {
         const request = shown();
         if (!request || !['once', 'session', 'always', 'reject'].includes(message.decision)) return;
         if (message.decision === 'session') {
-          if (!request.save?.length || request.message) {
+          if (request.required || !request.save?.length || request.message) {
             return this.error('This request cannot be allowed for the session, so it was not sent.', request.id);
           }
         }
@@ -2247,7 +2251,25 @@ export class Chat {
         }
         return this.answer(request.id, async (live) => {
           const forSession = message.decision === 'session';
-          if (forSession) this.hub.replying(request.id);
+          const connection = this.hub.connectionGeneration;
+          let root: string | undefined;
+          if (forSession) {
+            root = await this.hub.verifiedRoot(live, request.sessionID);
+            const current = shown();
+            const sameRequest = current && current.sessionID === request.sessionID && current.action === request.action &&
+              JSON.stringify(current.resources) === JSON.stringify(request.resources) && JSON.stringify(current.save) === JSON.stringify(request.save);
+            const eligible = sameRequest && !current.required && current.save?.length && !current.message;
+            if (this.disposed || !eligible) {
+              if (!this.disposed && current) this.error('The request changed or the connection was lost, so the session allowance was not sent.', request.id);
+              return;
+            }
+            if (!root || !this.hub.canSaveRoot(live, connection, request.sessionID, root)) return this.error('Could not establish this chat’s session root, so the session allowance was not sent. You can still allow once or deny.', request.id);
+          }
+          // A concurrent ancestry refresh must not auto-answer an operator's in-flight decision.
+          if (!this.hub.canReply(live, connection, request.id, request.sessionID)) {
+            return this.post({ type: 'unanswered', requestID: request.id });
+          }
+          this.hub.replying(request.id);
           const observed = this.hub.diagnostic(() => this.hub.approvalDiagnostics?.attempt(request.sessionID, request.id, message.decision));
           try {
             await live.permission.reply(
@@ -2261,10 +2283,13 @@ export class Chat {
             );
             this.hub.diagnostic(() => observed?.('acknowledged'));
             // Stored only once OpenCode has the answer, so a failed reply grants nothing.
-            if (forSession) this.hub.allowForSession(request.sessionID, request.action, request.save!);
+            if (forSession && root) {
+              if (!this.disposed && this.hub.canSaveRoot(live, connection, request.sessionID, root)) this.hub.allowForSession(root, request.action, request.save!);
+              else this.hub.ui.notify('The request was allowed once, but its session allowance could not be saved.');
+            }
           } catch (error) {
             this.hub.diagnostic(() => observed?.('failed'));
-            if (forSession) this.hub.replyFailed(request.id);
+            this.hub.replyFailed(request);
             throw error;
           }
         });

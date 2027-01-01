@@ -817,7 +817,7 @@ test('a chat whose background subagent is running is not offered as idle', async
   const { hub, client } = await readyHub();
   client.session.list = async () => ({ data: [listedSession('ses_1')], cursor: {} });
   client.session.active = async () => ({ ses_child: {} });
-  client.session.get = async ({ sessionID }: any) => ({ parentID: sessionID === 'ses_child' ? 'ses_1' : undefined });
+  client.session.get = async ({ sessionID }: any) => ({ id: sessionID, parentID: sessionID === 'ses_child' ? 'ses_1' : undefined });
   assert.equal((await hub.allSessions())[0].busy, true);
   hub.dispose();
 });

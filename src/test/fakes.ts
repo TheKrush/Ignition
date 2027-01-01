@@ -69,7 +69,7 @@ export function fakeClient(
       active: record('session.active', {}),
       get: async (input: any) => {
         calls.push({ method: 'session.get', input });
-        return { id: 'ses_1', title: 'Chat', agent: 'plan', model: qwen, location: { directory: '/work' }, ...options.info };
+        return { id: input?.sessionID ?? 'ses_1', title: 'Chat', agent: 'plan', model: qwen, location: { directory: '/work' }, ...options.info };
       },
       list: record('session.list', data([])),
       interrupt: record('session.interrupt', { interrupted: true }),

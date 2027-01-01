@@ -40,6 +40,10 @@ export interface FormView {
 export interface PermissionView {
   id: string;
   sessionID: string;
+  /** First observation in this window's pending list, not the server creation time. */
+  firstSeen?: number;
+  /** A managed policy requires an operator decision. */
+  required?: boolean;
   action: string;
   resources: string[];
   message?: string;

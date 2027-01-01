@@ -611,3 +611,143 @@ test('active clear retains an immediate reply attempt during the storage barrier
     assert.match(saved, /"attempt":"acknowledged"/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('decision reasons are bounded, retained through deferred capture and shown in reports', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  try {
+    const d = new ApprovalDiagnostics(new ApprovalStore(root));
+    await d.enable();
+    const reason = ['operator-required', 'no-saveable-pattern', 'message-present', 'auto-reply-failed', 'ancestry-unresolved', 'no-matching-allowance', 'resource-uncovered', 'automatic-attempted'] as const;
+    const entries = reason.map((_, index) => ({ id: `r${index}`, sessionID: 's', action: 'shell', resources: ['git status'], save: ['git *'] }));
+    d.queueList(entries, Date.now(), () => false, (item) => reason[Number(item.id.slice(1))]);
+    await new Promise((resolve) => setImmediate(resolve));
+    const summary = await d.summary();
+    for (const value of reason) assert.match(summary, new RegExp(`${value}=1`));
+    assert.match(await d.details(1), /Ignition allowance decision=ancestry-unresolved/);
+    assert.match(summary, /not OpenCode unmatched rules/);
+    await d.disable();
+    const saved = await readFile(join(root, 'records.json'), 'utf8');
+    assert.doesNotMatch(saved, /"r0"|"sessionID"/);
+    assert.match(saved, /"reason":"ancestry-unresolved"/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('late automatic failure survives deferred list and later manual attempt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  try {
+    const d = new ApprovalDiagnostics(new ApprovalStore(root));
+    await d.enable();
+    d.queueList([{ id: 'r', sessionID: 's', action: 'shell', resources: ['git status'], save: ['git *'] }], Date.now(), () => false, () => 'automatic-attempted');
+    const automatic = d.attempt('s', 'r', 'automatic');
+    d.attempt('s', 'r', 'once');
+    automatic?.('failed');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(await d.summary(), /auto-reply-failed=1/);
+    assert.match(await d.details(1), /Ignition allowance decision=auto-reply-failed/);
+    await d.disable();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('invalid reason cannot be encoded or loaded, and older records remain compatible', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  try {
+    const base: ApprovalRecord = { id: '11111111-1111-4111-8111-111111111111', session: '22222222-2222-4222-8222-222222222222', seen: 1, discovery: 'event', gap: false, missing: false, action: 'shell', operations: ['other'], resources: 1, duplicates: 0, truncated: false, save: false, required: false, source: 'unknown', worker: 'unknown', attempt: 'none' };
+    const invalid = { ...base, reason: 'private-injected\nrow' } as unknown as ApprovalRecord;
+    assert.throws(() => encodeApprovalSnapshot([invalid]), /Invalid approval reason/);
+    await writeFile(join(root, 'records.json'), JSON.stringify({ version: 3, records: [base, invalid] }));
+    const d = new ApprovalDiagnostics(new ApprovalStore(root));
+    await d.enable();
+    const summary = await d.summary();
+    assert.match(summary, /unknown\/incomplete=1/);
+    assert.match(summary, /malformed on load: 1/);
+    assert.doesNotMatch(summary, /private-injected/);
+    await d.disable();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Hub records decision-time reasons through the real diagnostics store', async () => {
+  const { readyHub, until } = await import('./fakes');
+  const variants = [
+    ['operator-required', { metadata: { required: true }, save: [], message: 'review' }, 'root'],
+    ['no-saveable-pattern', { save: [], message: 'review' }, 'root'],
+    ['message-present', { message: 'review' }, 'root'],
+    ['ancestry-unresolved', {}, 'missing'],
+    ['no-matching-allowance', {}, 'root'],
+    ['resource-uncovered', { resources: ['echo one', 'remove'] }, 'rule'],
+    ['automatic-attempted', {}, 'rule'],
+    ['auto-reply-failed', {}, 'failure'],
+  ] as const;
+  for (const [expected, extra, mode] of variants) {
+    const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+    const { hub, client } = await readyHub();
+    const diagnostics = new ApprovalDiagnostics(new ApprovalStore(root));
+    try {
+      await diagnostics.enable();
+      hub.approvalDiagnostics = diagnostics;
+      if (mode === 'missing') { hub.parents.clear(); client.session.get = async () => { throw new Error('offline'); }; }
+      else hub.parents.set('ses_1', undefined);
+      if (mode === 'rule' || mode === 'failure') hub.allowForSession('ses_1', 'shell', ['echo *']);
+      if (mode === 'failure') client.permission.reply = async () => { throw new Error('failed'); };
+      client.permission.request.list = async () => ({ data: [{ id: 'p1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'], ...extra }] });
+      await hub.refreshRequests();
+      if (mode === 'failure') await until(() => hub.permissions.some((entry) => entry.id === 'p1'));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.match(await diagnostics.summary(), new RegExp(`${expected}=1`), expected);
+    } finally {
+      hub.dispose();
+      await diagnostics.disable();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a queued manual reason cannot overwrite a later automatic acknowledgement', async () => {
+  const { readyHub } = await import('./fakes');
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  const { hub, client } = await readyHub();
+  const diagnostics = new ApprovalDiagnostics(new ApprovalStore(root));
+  try {
+    await diagnostics.enable();
+    hub.approvalDiagnostics = diagnostics;
+    hub.parents.set('ses_1', undefined);
+    client.permission.request.list = async () => ({ data: [
+      { id: 'p1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] },
+    ] });
+    await hub.refreshRequests();
+    hub.allowForSession('ses_1', 'shell', ['echo *']);
+    await hub.refreshRequests();
+    await new Promise((resolve) => setImmediate(resolve));
+    const summary = await diagnostics.summary();
+    assert.match(summary, /automatic-attempted=1/);
+    assert.doesNotMatch(summary, /no-matching-allowance=1/);
+    assert.match(summary, /acknowledged=1/);
+  } finally {
+    hub.dispose();
+    await diagnostics.disable();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('enabling real diagnostics does not change approval replies', async () => {
+  const { readyHub } = await import('./fakes');
+  const root = await mkdtemp(join(tmpdir(), 'ignition-approvals-'));
+  try {
+    const outcomes = [];
+    for (const enabled of [false, true]) {
+      const { hub, client, calls } = await readyHub();
+      const diagnostics = new ApprovalDiagnostics(new ApprovalStore(root));
+      if (enabled) { await diagnostics.enable(); hub.approvalDiagnostics = diagnostics; }
+      hub.parents.set('ses_1', undefined);
+      hub.allowForSession('ses_1', 'shell', ['echo *']);
+      client.permission.request.list = async () => ({ data: [
+        { id: 'p1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] },
+        { id: 'p2', sessionID: 'ses_1', action: 'shell', resources: ['other'], save: ['echo *'] },
+      ] });
+      await hub.refreshRequests();
+      outcomes.push({ calls: calls.filter((entry) => entry.method === 'permission.reply').map((entry) => entry.input), pending: hub.permissions.map((entry) => entry.id) });
+      hub.dispose();
+      if (enabled) await diagnostics.disable();
+    }
+    assert.deepEqual(outcomes[0], outcomes[1]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -9,6 +9,7 @@ type Reply = 'once' | 'always' | 'reject';
 type Decision = Reply | 'session' | 'automatic';
 type Attempt = 'none' | 'pending' | 'acknowledged' | 'failed' | 'ambiguous';
 type Discovery = 'event' | 'list' | 'reply-only';
+export type ApprovalReason = typeof reasons[number];
 
 // Version 2 vocabulary for validating old snapshots only.
 const patternNames = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'git add', 'git commit', 'git restore', 'git checkout', 'git switch', 'git pull', 'git push', 'git fetch', 'git config', 'git other', 'select-object', 'get-content', 'get-childitem', 'test-path', 'get-item', 'set-content', 'add-content', 'remove-item', 'copy-item', 'move-item', 'new-item', 'where-object', 'sort-object', 'format-table', 'format-list', 'out-file', 'invoke-expression', 'invoke-command', 'invoke-webrequest', 'invoke-restmethod', 'start-process', 'rg', 'grep', 'curl', 'ssh', 'npm run', 'npm test', 'npm install', 'npm exec', 'npm', 'node', 'wildcard', 'unknown'] as const;
@@ -39,6 +40,7 @@ export interface ApprovalRecord {
   reply?: Reply;
   decision?: Decision;
   attempt: Attempt;
+  reason?: ApprovalReason;
   /** Missing on records captured before pattern representations were added. */
   resourcePatterns?: Pattern[];
   savePatterns?: Pattern[];
@@ -49,7 +51,7 @@ export interface ApprovalRecord {
 interface ProjectedRequest {
   id: string; sessionID: string; action: Action; operations: Operation[]; resources: number; duplicates: number;
   truncated: boolean; save: boolean; required: boolean; source: 'tool' | 'unknown'; worker: 'subagent' | 'unknown';
-  resourcePatterns: Pattern[]; savePatterns: Pattern[]; saveTruncated: boolean;
+  resourcePatterns: Pattern[]; savePatterns: Pattern[]; saveTruncated: boolean; reason?: ApprovalReason; decisionObserved?: boolean;
 }
 
 interface DisplaySnapshot {
@@ -57,6 +59,7 @@ interface DisplaySnapshot {
   dropped: number; malformedOnLoad: number; storageFailures: number;
 }
 
+const reasons = ['operator-required', 'no-saveable-pattern', 'message-present', 'auto-reply-failed', 'ancestry-unresolved', 'no-matching-allowance', 'resource-uncovered', 'automatic-attempted'] as const;
 const actions = ['shell', 'read', 'edit', 'external_directory', 'other'] as const;
 const operations = ['select-first', 'select', 'git-status', 'git-diff', 'search', 'other'] as const;
 const replies = ['once', 'always', 'reject'] as const;
@@ -147,7 +150,8 @@ function readRecord(input: unknown): ApprovalRecord | undefined {
       !count(r.resources) || !count(r.duplicates) || typeof r.truncated !== 'boolean' || typeof r.save !== 'boolean' ||
       typeof r.required !== 'boolean' || !member(r.source, ['tool', 'unknown'] as const) ||
       !member(r.worker, ['subagent', 'unknown'] as const) || (r.reply !== undefined && !member(r.reply, replies)) ||
-      (r.decision !== undefined && !member(r.decision, decisions)) || !member(r.attempt, attempts)) return;
+      (r.decision !== undefined && !member(r.decision, decisions)) || !member(r.attempt, attempts) ||
+      (r.reason !== undefined && !member(r.reason, reasons))) return;
   const resourcePatterns = readPatterns(r.resourcePatterns, r.action);
   const savePatterns = readPatterns(r.savePatterns, r.action);
   const details = resourcePatterns && savePatterns && typeof r.saveTruncated === 'boolean'
@@ -156,7 +160,8 @@ function readRecord(input: unknown): ApprovalRecord | undefined {
     discovery: r.discovery, ...(r.skeletal === true ? { skeletal: true } : {}), gap: r.gap, missing: r.missing, action: r.action, operations: [...new Set(r.operations as Operation[])],
     resources: r.resources, duplicates: r.duplicates, truncated: r.truncated, save: r.save, required: r.required,
     source: r.source, worker: r.worker, ...(r.reply !== undefined ? { reply: r.reply as Reply } : {}),
-    ...(r.decision !== undefined ? { decision: r.decision as Decision } : {}), attempt: r.attempt, ...details };
+    ...(r.decision !== undefined ? { decision: r.decision as Decision } : {}), attempt: r.attempt,
+    ...(r.reason !== undefined ? { reason: r.reason as ApprovalReason } : {}), ...details };
 }
 
 function classify(value: string): Operation {
@@ -194,7 +199,10 @@ const evictionCount = (value: unknown): number | undefined => Number.isSafeInteg
 const supportedSnapshot = (version: unknown): boolean => version === 1 || version === 2 || version === 3;
 
 export function encodeApprovalSnapshot(records: readonly ApprovalRecord[], limit = APPROVAL_MAX_BYTES, previousEvictions = 0, historyComplete = true): { data: string; evicted: number } {
-  const encoded = records.map((record) => JSON.stringify(record));
+  const encoded = records.map((record) => {
+    if (record.reason !== undefined && !member(record.reason, reasons)) throw new Error('Invalid approval reason');
+    return JSON.stringify(record);
+  });
   // Reserve the largest counter before selecting a suffix, so the final encoding stays bounded.
   const reservedHeader = `{"version":3,"evicted":${MAX_EVICTIONS},"evictionHistoryComplete":false,"records":[`;
   const footer = ']}';
@@ -323,6 +331,12 @@ export class ApprovalDiagnostics {
       const key = this.key(input.sessionID, input.id);
       const existing = this.requests.get(key);
       if (existing) {
+        // List projections are deferred. A synchronous automatic attempt can already have superseded this list.
+        if (input.decisionObserved && existing.reason !== 'automatic-attempted' && existing.reason !== 'auto-reply-failed') {
+          if (input.reason) existing.reason = input.reason;
+          else delete existing.reason;
+          this.persist();
+        }
         if (existing.discovery === 'reply-only' || existing.skeletal) {
           const lateReplyOnly = existing.discovery === 'reply-only';
           Object.assign(existing, { ...(lateReplyOnly ? { discovery, seen: Date.now(), gap: true } : {}), skeletal: false, action: input.action, operations: input.operations,
@@ -343,6 +357,7 @@ export class ApprovalDiagnostics {
         operations: input.operations, resources: input.resources, duplicates: input.duplicates, truncated: input.truncated,
         save: input.save, required: input.required, source: input.source, worker: input.worker, attempt: 'none',
         resourcePatterns: input.resourcePatterns, savePatterns: input.savePatterns, saveTruncated: input.saveTruncated,
+        ...(input.reason ? { reason: input.reason } : {}),
       };
       this.records.push(record); this.requests.set(key, record); this.recordKeys.set(record, key); this.persist();
   }
@@ -376,9 +391,15 @@ export class ApprovalDiagnostics {
         record.discovery = 'list'; record.skeletal = true; record.gap = true; record.seen = Date.now();
       }
       const generation = this.generation;
+      if (decision === 'automatic' && record.reason !== 'auto-reply-failed') record.reason = 'automatic-attempted';
       if (record.attempt !== 'none') { record.attempt = 'ambiguous'; this.persist(); return; }
       record.attempt = 'pending'; record.decision = decision; this.persist();
-      return (result) => { try { if (this.active && generation === this.generation && record.attempt === 'pending') { record.attempt = result; this.persist(); } } catch { this.dropped++; } };
+      return (result) => { try {
+        if (!this.active || generation !== this.generation) return;
+        if (decision === 'automatic' && result === 'failed' && !['operator-required', 'no-saveable-pattern', 'message-present'].includes(record.reason ?? '')) record.reason = 'auto-reply-failed';
+        if (record.attempt === 'pending') record.attempt = result;
+        this.persist();
+      } catch { this.dropped++; } };
     } catch { this.dropped++; return; }
   }
 
@@ -388,7 +409,7 @@ export class ApprovalDiagnostics {
   }
 
   /** List observations never run in the approval reconciliation path. One bounded list at a time. */
-  queueList(list: readonly any[], started: number, isSubagent: (sessionID: string) => boolean): void {
+  queueList(list: readonly any[], started: number, isSubagent: (sessionID: string) => boolean, reason?: (request: any) => ApprovalReason | undefined): void {
     if (!this.active) return;
     try {
       if (this.listPending) { this.dropped++; return; }
@@ -398,7 +419,12 @@ export class ApprovalDiagnostics {
       for (let i = 0; i < inspected; i++) {
         const candidate = list[i];
         const safe = project(candidate, isSubagent(candidate?.sessionID));
-        if (safe) snapshot.push(safe); else { this.dropped++; complete = false; }
+        if (safe) {
+          const decision = reason?.(candidate);
+          if (reason) safe.decisionObserved = true;
+          if (member(decision, reasons)) safe.reason = decision;
+          snapshot.push(safe);
+        } else { this.dropped++; complete = false; }
       }
       if (!complete) this.dropped += Math.max(0, list.length - inspected);
       this.listPending = true;
@@ -473,6 +499,7 @@ export class ApprovalDiagnostics {
       tally('Observed reply / correlated local decision', records.map(origin)), tally('Observed replies (origin may be unknown)', records.flatMap((r) => r.reply ? [r.reply] : [])),
       tally('Acknowledged local decisions (independent of observed reply)', records.flatMap((r) => r.attempt === 'acknowledged' && r.decision ? [r.decision] : [])),
       tally('Local reply attempts', records.map((r) => r.attempt)), tally('Discovery', records.map((r) => r.discovery)),
+      tally('Ignition allowance decisions (unknown/incomplete when not observed)', records.map((r) => r.reason ?? 'unknown/incomplete')),
       tally('Worker attribution for request observations', requests.map((r) => r.worker)),
       `Requests with persistence offered: ${detailed.filter((r) => r.save).length}; reported required flag: ${detailed.filter((r) => r.required).length}`,
       `Associated resource count: ${detailed.reduce((sum, r) => sum + r.resources, 0)}; duplicates inspected: ${detailed.reduce((sum, r) => sum + r.duplicates, 0)}; truncated requests: ${detailed.filter((r) => r.truncated).length}`,
@@ -482,6 +509,7 @@ export class ApprovalDiagnostics {
       'Associated resource representations (occurrences and distinct requests):', ...patternFrequency(detailed, 'resourcePatterns'),
       'Proposed persistence representations (occurrences and distinct requests):', ...patternFrequency(detailed, 'savePatterns'),
       `Recorded evictions: ${evicted}${evicted === MAX_EVICTIONS ? ' (counter capped)' : ''}; ${evictionHistoryComplete ? 'since the last clear' : 'earlier eviction history unavailable'}. Write failures can leave persisted counts stale. This window only — dropped: ${dropped}; malformed on load: ${malformedOnLoad}; storage failures: ${storageFailures}`,
+      'Allowance reasons describe Ignition decisions, not OpenCode unmatched rules or triggering resources.',
       'Model attribution: unknown. Worker attribution is limited to known subagents; missing parent evidence is unknown.',
       'Operation categories describe associated resources, not which resource triggered approval. Local correlation does not prove reply origin.',
       'Placeholders hide values. Withheld, truncated and legacy labels do not describe complete scopes. Different inputs can share a representation. Frequency is not a safety judgment. Operator counts are acknowledged local choices, not every observed reply.',
@@ -513,7 +541,7 @@ export class ApprovalDiagnostics {
       lines.push('', `Observation ${first + index + 1}: seen=${new Date(r.seen).toISOString()}; reply event=${r.resolved === undefined ? 'not observed' : new Date(r.resolved).toISOString()}; local session=${r.session}; action=${unknownDetails ? 'unknown' : r.action}; discovery=${r.discovery}; worker=${r.worker}; source=${r.source}`,
         `Resources (${unknownDetails ? 'count unknown' : `${r.resources} associated; ${r.duplicates} inspected duplicates; truncated=${r.truncated}`}): ${list(unknownDetails ? undefined : r.resourcePatterns)}`,
         `Proposed persistence patterns (truncated=${unknownDetails ? 'unknown' : r.saveTruncated ?? 'unknown'}): ${list(unknownDetails ? undefined : r.savePatterns)}`,
-        `Local choice=${r.decision ?? 'none observed'}; attempt=${r.attempt}; observed reply=${r.reply ?? 'none'}; correlation=${origin(r)} (does not prove origin); reported required flag=${unknownDetails ? 'unknown' : r.required}; partial=${partial(r)}; missing=${r.missing}; gap=${r.gap}; wait=${wait}`);
+        `Ignition allowance decision=${r.reason ?? 'unknown/incomplete'}; local choice=${r.decision ?? 'none observed'}; attempt=${r.attempt}; observed reply=${r.reply ?? 'none'}; correlation=${origin(r)} (does not prove origin); reported required flag=${unknownDetails ? 'unknown' : r.required}; partial=${partial(r)}; missing=${r.missing}; gap=${r.gap}; wait=${wait}`);
     }
     if (first + slice.length < records.length) lines.push('', `More observations available: request page ${page + 1}.`);
     return lines.join('\n');

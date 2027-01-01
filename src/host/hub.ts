@@ -14,7 +14,7 @@ import type { Client, ServerEvent } from './connection';
 import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
-import type { ApprovalDiagnostics } from './approval-diagnostics';
+import type { ApprovalDiagnostics, ApprovalReason } from './approval-diagnostics';
 
 export interface SessionSummary {
   id: string;
@@ -144,7 +144,10 @@ export class Hub {
   /** Runs that started or ended while the running set was being read, which the answer may predate. */
   private activity?: Map<string, boolean>;
   private disposed = false;
+  connectionGeneration = 0;
   private requestsLoad = 0;
+  private readonly placingRequests = new Set<number>();
+  private lastPending: PermissionView[] = [];
   /** Bounded ring buffer of sanitized failure diagnostics (never stores prompts, raw bodies, or secrets). */
   private readonly failureLog: {
     at: number;
@@ -155,10 +158,10 @@ export class Hub {
     operation: string;
     connection: Hub['connection']['status'];
   }[] = [];
-  /** Session-allowance replies on their way or accepted, so none is sent twice. */
+  /** Permission replies on their way or accepted, so none is sent twice. */
   private readonly answered = new Set<string>();
   /** Those that failed: the user is asked instead of trying again unseen. */
-  private readonly unanswerable = new Set<string>();
+  private readonly unanswerable = new Map<string, 'manual' | 'automatic'>();
   /** The running OpenCode's version, once connected. */
   version: string | undefined;
   /** What typing `/` offers in this folder. */
@@ -230,6 +233,9 @@ export class Hub {
       this.diagnostic(() => this.approvalDiagnostics?.disconnect());
       this.recovery.disconnect();
       this.client = undefined;
+      this.connectionGeneration++;
+      this.requestsLoad++;
+      clearTimeout(this.requestTimer);
       this.catalogFresh = false;
     }
     this.connection = { status, message: status === 'ready' ? undefined : message };
@@ -240,6 +246,11 @@ export class Hub {
 
   async onReady(client: Client): Promise<void> {
     this.client = client;
+    this.connectionGeneration++;
+    this.parents.clear();
+    this.lastPending = [];
+    this.requestsLoad++;
+    clearTimeout(this.requestTimer);
     this.catalogFresh = false;
     // A chat may have come back while no events were heard, so each one is asked about again.
     this.elsewhere.clear();
@@ -521,18 +532,25 @@ export class Hub {
   private async placeActive(client: Client, sessionID: string): Promise<void> {
     if (client !== this.client) return;
     await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not place a running chat: ${errorText(error)}`));
+    if (!this.disposed && client === this.client && (this.permissions.length || this.forms.length)) this.refreshRequestsSoon();
   }
 
   /** Fills in what a session is a subagent of, up to its chat. */
   private async learnParents(client: Client, sessionID: string): Promise<void> {
     let id: string | undefined = sessionID;
+    const connection = this.connectionGeneration;
     for (let depth = 0; id && depth < 10; depth++) {
       if (!this.parents.has(id)) {
         try {
-          const info: { parentID?: string } = await client.session.get({ sessionID: id }, within());
-          this.parents.set(id, info.parentID);
+          const info: { id: string; parentID?: string } = await client.session.get({ sessionID: id }, within());
+          if (this.disposed || client !== this.client || connection !== this.connectionGeneration) return;
+          if (info?.id !== id) { this.ui.log('could not read a chat: session identity mismatch'); return; }
+          if (!this.parents.has(id)) this.parents.set(id, info.parentID);
         } catch (error) {
-          if ((error as { _tag?: string })?._tag === 'SessionNotFoundError') return;
+          if ((error as { _tag?: string })?._tag === 'SessionNotFoundError') {
+            this.ui.log('could not read a chat: session not found');
+            return;
+          }
           throw error;
         }
       }
@@ -626,6 +644,7 @@ export class Hub {
   async subagents(sessionID: string): Promise<SubagentView[]> {
     if (!this.client) throw new Error('OpenCode is not connected.');
     const client = this.client;
+    const connection = this.connectionGeneration;
     const response: any = await client.session.list(
       { directory: this.directory, parentID: sessionID, order: 'desc' as const, limit: 50 },
       within(),
@@ -635,7 +654,7 @@ export class Hub {
     for (const child of listed) {
       // Who a session works for decides whose allowances answer for it, so it is never assumed.
       if (!child?.id || child.parentID !== sessionID) continue;
-      this.parents.set(child.id, sessionID);
+      this.cacheParent(client, connection, child.id, sessionID);
       byId.set(child.id, child);
     }
 
@@ -768,9 +787,30 @@ export class Hub {
   }
 
   /** Allows what `resources` cover for this chat and its subagents, until removed. */
-  allowForSession(sessionID: string, action: string, resources: readonly string[]): void {
+  allowForSession(root: string, action: string, resources: readonly string[]): void {
     if (!this.directory) return;
-    this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.directory, this.rootOf(sessionID), action, resources));
+    this.ui.set(KEY.sessionAllows, addRules(this.sessionRules(), this.directory, root, action, resources));
+  }
+
+  async verifiedRoot(client: Client, sessionID: string): Promise<string | undefined> {
+    const connection = this.connectionGeneration;
+    await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`));
+    if (this.disposed || client !== this.client || connection !== this.connectionGeneration) return undefined;
+    return this.knownRoot(sessionID);
+  }
+
+  canReply(client: Client, connection: number, requestID: string, sessionID: string): boolean {
+    return !this.disposed && client === this.client && connection === this.connectionGeneration && !this.elsewhere.has(sessionID) && !this.answered.has(requestID);
+  }
+
+  canSaveRoot(client: Client, connection: number, sessionID: string, root: string): boolean {
+    return !this.disposed && client === this.client && connection === this.connectionGeneration && !this.elsewhere.has(sessionID) && this.knownRoot(sessionID) === root;
+  }
+
+  cacheParent(client: Client, connection: number, id: string, parent: string | undefined): void {
+    if (this.disposed || client !== this.client || connection !== this.connectionGeneration || this.parents.has(id)) return;
+    this.parents.set(id, parent);
+    if (this.permissions.length || this.forms.length) this.refreshRequestsSoon();
   }
 
   /** A tab is sending its own answer to this request. */
@@ -779,10 +819,19 @@ export class Hub {
   }
 
   /** The answer did not get through, so the card has to come back. */
-  replyFailed(requestID: string): void {
+  replyFailed({ id: requestID, sessionID }: PermissionView, automatic = false): void {
+    if (this.disposed) return;
     this.answered.delete(requestID);
-    this.unanswerable.add(requestID);
-    void this.refreshRequests();
+    if (automatic || !this.unanswerable.has(requestID)) this.unanswerable.set(requestID, automatic ? 'automatic' : 'manual');
+    // A newer list may have removed the request while its reply was in flight.
+    const pending = this.lastPending.find((other) => other.id === requestID && other.sessionID === sessionID);
+    if (pending && !this.elsewhere.has(sessionID) && !this.permissions.some((other) => other.id === requestID)) {
+      this.permissions.push(pending);
+      this.postAll();
+      this.sessionsChanged();
+    }
+    // Chat.answer already refreshes after an operator reply.
+    if (automatic) void this.refreshRequests();
   }
 
   removeSessionRule(remove: SessionRule): void {
@@ -795,32 +844,41 @@ export class Hub {
   }
 
   /** Answers "once" to what a session allowance already covers, and takes it off the list. */
-  private answerAllowed(client: Client): void {
+  private answerAllowed(client: Client, reasons?: Map<string, ApprovalReason | undefined>): void {
     const rules = this.sessionRules().filter((rule) => this.owns(rule.directory));
-    if (!rules.length) return;
-    this.permissions = this.permissions.filter((request) => {
-      const { required } = request as { required?: boolean };
-      // No saveable pattern means OpenCode will not let this be remembered: a policy forbids it, or the
-      // command could not be analyzed. A message means something else wants the user to look.
-      if (required || !request.save?.length || request.message || this.unanswerable.has(request.id)) return true;
-      if (!covered(rules, this.rootOf(request.sessionID), request.action, request.resources)) return true;
-      if (!this.answered.has(request.id)) {
-        this.answered.add(request.id);
-        this.ui.log(`allowed for this session: ${request.action}`);
-        const observed = this.diagnostic(() => this.approvalDiagnostics?.attempt(request.sessionID, request.id, 'automatic'));
-        client.permission
-          .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
-          .then(() => { this.diagnostic(() => observed?.('acknowledged')); })
-          .catch((error: unknown) => {
-            this.diagnostic(() => observed?.('failed'));
-            this.ui.log(`could not answer a permission request: ${errorText(error)}`);
-            // Back on screen now: reading the list again may fail too, and then nothing else would show it.
-            if (!this.permissions.some((other) => other.id === request.id)) this.permissions.push(request);
-            this.replyFailed(request.id);
-            this.postAll();
-            this.sessionsChanged();
-          });
+    this.permissions = this.permissions.filter((request, index) => {
+      const note = (reason?: ApprovalReason) => {
+        if (index < 25 && reasons) this.diagnostic(() => reasons.set(JSON.stringify([request.sessionID, request.id]), reason));
+      };
+      if (this.answered.has(request.id)) return false;
+      if (request.required || !request.save?.length || request.message || this.unanswerable.has(request.id)) {
+        if (request.required) note('operator-required');
+        else if (!request.save?.length) note('no-saveable-pattern');
+        else if (request.message) note('message-present');
+        else if (this.unanswerable.get(request.id) === 'automatic') note('auto-reply-failed');
+        return true;
       }
+      if (!rules.length) {
+        if (reasons) this.diagnostic(() => note(this.knownRoot(request.sessionID) ? 'no-matching-allowance' : 'ancestry-unresolved'));
+        return true;
+      }
+      const root = this.knownRoot(request.sessionID);
+      if (!root) { note('ancestry-unresolved'); return true; }
+      if (!covered(rules, root, request.action, request.resources)) {
+        if (reasons) this.diagnostic(() => note(rules.some((rule) => rule.sessionID === root && rule.action === request.action) ? 'resource-uncovered' : 'no-matching-allowance'));
+        return true;
+      }
+      this.answered.add(request.id);
+      this.ui.log(`allowed for this session: ${request.action}`);
+      const observed = this.diagnostic(() => this.approvalDiagnostics?.attempt(request.sessionID, request.id, 'automatic'));
+      client.permission
+        .reply({ sessionID: request.sessionID, requestID: request.id, decision: 'once' }, within())
+        .then(() => { this.diagnostic(() => observed?.('acknowledged')); })
+        .catch((error: unknown) => {
+          this.diagnostic(() => observed?.('failed'));
+          this.ui.log(`could not answer a permission request: ${errorText(error)}`);
+          this.replyFailed(request, true);
+        });
       return false;
     });
   }
@@ -930,26 +988,47 @@ export class Hub {
     return current;
   }
 
+  private knownRoot(id: string): string | undefined {
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 10; depth++) {
+      if (seen.has(id) || !this.parents.has(id)) return undefined;
+      seen.add(id);
+      const parent = this.parents.get(id);
+      if (parent === undefined) return id;
+      if (typeof parent !== 'string' || !parent) return undefined;
+      id = parent;
+    }
+    return undefined;
+  }
+
   private refreshRequestsSoon(): void {
     clearTimeout(this.requestTimer);
     this.requestTimer = setTimeout(() => void this.refreshRequests(), 100);
   }
 
-  async refreshRequests(): Promise<void> {
+  async refreshRequests(retry = false): Promise<void> {
     const client = this.client;
-    if (!client) return;
+    if (!client || this.disposed) return;
+    clearTimeout(this.requestTimer);
     const load = ++this.requestsLoad;
     const observationStarted = Date.now();
+    let listed = false;
     try {
       const [permissions, forms] = await Promise.all([
         client.permission.request.list(this.location(), within()),
         client.form.list(this.location(), within()),
       ]);
+      listed = true;
       // A later read or a new connection has the newer answer.
       if (load !== this.requestsLoad || client !== this.client) return;
-      this.permissions = permissions.data.map((request: any) => ({
+      const seen = Date.now();
+      const previous = new Map(this.lastPending.map((request) => [request.id, request]));
+      const nextPermissions: PermissionView[] = permissions.data.map((request: any) => ({
         id: request.id,
         sessionID: request.sessionID,
+        firstSeen: previous.get(request.id)?.sessionID === request.sessionID
+          ? previous.get(request.id)?.firstSeen ?? seen
+          : seen,
         action: request.action,
         resources: request.resources,
         message: request.message,
@@ -958,20 +1037,26 @@ export class Hub {
         // A request a managed policy insists on is always put to the user.
         required: request.metadata?.required === true,
       }));
-      this.forms = forms.data.map((form: any) => ({
+      const nextForms: FormView[] = forms.data.map((form: any) => ({
         id: form.id,
         sessionID: form.sessionID,
         title: form.title,
         fields: form.fields,
       }));
-      for (const { sessionID } of [...this.permissions, ...this.forms]) {
+      this.placingRequests.add(load);
+      for (const { sessionID } of [...nextPermissions, ...nextForms]) {
         if (!sessionID?.startsWith('ses')) continue;
         // One chat that cannot be read must not hide every other request.
         await this.learnParents(client, sessionID).catch((error) => this.ui.log(`could not read a chat with a pending request: ${errorText(error)}`));
       }
+      if (this.disposed || load !== this.requestsLoad || client !== this.client) return;
+      this.lastPending = nextPermissions;
+      this.permissions = nextPermissions;
+      this.forms = nextForms;
       this.dropMoved();
+      const reasons = this.diagnostic(() => this.approvalDiagnostics?.enabled ? new Map<string, ApprovalReason | undefined>() : undefined);
       // First, so that nobody is called over for a request that is about to be answered for them.
-      this.answerAllowed(client);
+      this.answerAllowed(client, reasons);
       for (const request of [...this.permissions, ...this.forms]) {
         if (this.announced.has(request.id)) continue;
         this.announced.add(request.id);
@@ -981,9 +1066,17 @@ export class Hub {
       this.chats.forEach((chat) => chat.refreshElsewhere());
       this.postAll();
       this.sessionsChanged();
-      this.diagnostic(() => this.approvalDiagnostics?.queueList(permissions.data, observationStarted, (sessionID) => !!this.parents.get(sessionID)));
+      this.diagnostic(() => this.approvalDiagnostics?.queueList(permissions.data, observationStarted, (sessionID) => !!this.parents.get(sessionID), (request) => reasons?.get(JSON.stringify([request.sessionID, request.id]))));
     } catch (error) {
       this.ui.log(`could not read pending requests: ${errorText(error)}`);
+      if (!listed && !retry && !this.disposed && load === this.requestsLoad && client === this.client) {
+        clearTimeout(this.requestTimer);
+        this.requestTimer = setTimeout(() => {
+          if (!this.disposed && load === this.requestsLoad && client === this.client) void this.refreshRequests(true);
+        }, 100);
+      }
+    } finally {
+      this.placingRequests.delete(load);
     }
   }
 
@@ -998,6 +1091,7 @@ export class Hub {
       return;
     }
     if (type.startsWith('permission.') || type.startsWith('form.')) {
+      this.requestsLoad++;
       if (type === 'permission.asked' && this.owns(event.location?.directory)) {
         this.diagnostic(() => this.approvalDiagnostics?.observe(data, 'event', !!this.parents.get(data.sessionID)));
       } else if (type === 'permission.replied' && (this.owns(event.location?.directory) || this.diagnostic(() => this.approvalDiagnostics?.has(data.sessionID, data.requestID)))) {
@@ -1024,6 +1118,7 @@ export class Hub {
     }
     // Where it lives now is only known by asking.
     if (type === 'session.moved') {
+      this.requestsLoad++;
       this.forgetPages();
       this.noteMove(data);
       // What it is waiting for is listed by folder, so it leaves or joins this one's list with it.
@@ -1031,6 +1126,10 @@ export class Hub {
     }
     if (type === 'session.created') {
       this.parents.set(data.sessionID, data.parentID);
+      if (this.permissions.length || this.forms.length || this.placingRequests.size) {
+        this.requestsLoad++;
+        this.refreshRequestsSoon();
+      }
       this.sessionsChanged();
     } else if (type === 'session.execution.started') {
       this.active.add(data.sessionID);

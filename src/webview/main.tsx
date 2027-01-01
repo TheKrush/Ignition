@@ -1736,15 +1736,17 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
   const mounted = useRef(Date.now());
   const started = sent?.kind === 'user' && sent.at ? sent.at : mounted.current;
   const [now, setNow] = useState(Date.now());
+  const waiting = state.permissions.length ? 'Waiting for your approval' : state.forms.length ? 'Waiting for your answer' : undefined;
   useEffect(() => {
+    if (waiting) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [waiting]);
   const seconds = Math.max(0, Math.round((now - started) / 1000));
   const last = items[items.length - 1];
   const parts = last?.kind === 'assistant' && !last.done ? last.parts : [];
   const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
-  const waiting = state.permissions.length ? 'Waiting for your approval' : state.forms.length ? 'Waiting for your answer' : undefined;
   const retryText = state.retry
     ? [
         state.retry.at !== undefined && state.retry.at > now
@@ -1773,9 +1775,11 @@ function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
     <div class={`working ${waiting ? 'waiting' : state.retry ? 'retrying' : ''}`}>
       {/* Only the phase is announced; a counting clock would never stop talking. */}
       <span role="status">{retryText ? phase : `${phase}...`}</span>
-      <span aria-hidden="true" title="Since your last message">
-        {elapsed}
-      </span>
+      {!waiting && (
+        <span aria-hidden="true" title="Since your last message">
+          {elapsed}
+        </span>
+      )}
     </div>
   );
 }

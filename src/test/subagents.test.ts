@@ -7,6 +7,11 @@ test('Hub.subagents orders waiting > running > completed/failed/unknown and pres
     permissions: [{ id: 'perm_1', sessionID: 'sub_wait', action: 'bash', resource: 'npm test', status: 'pending' }],
   });
 
+  // The running child's individual lookup and the parent-filtered list must agree.
+  const get = client.session.get;
+  client.session.get = async (input: any) =>
+    input.sessionID === 'sub_run' ? { id: 'sub_run', parentID: 'ses_1' } : get(input);
+
   client.session.list = async (input: any) => {
     if (input?.parentID === 'ses_1') {
       return {

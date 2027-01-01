@@ -18,6 +18,17 @@ function useSent(requestID: string): [boolean, (sent: boolean) => void] {
   return [sent, setSent];
 }
 
+function ObservedAge({ firstSeen }: { firstSeen: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - firstSeen) / 1000));
+  const age = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return <span class="muted card-meta">Seen here {age} ago</span>;
+}
+
 export function PermissionCard({ request }: { request: PermissionView }) {
   const [note, setNote] = useState('');
   const [sent, setSent] = useSent(request.id);
@@ -33,6 +44,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       <div class="card-head">
         <span class="card-badge">Approval required</span>
         <b class="card-title">{request.action}</b>
+        {request.firstSeen !== undefined && <ObservedAge firstSeen={request.firstSeen} />}
       </div>
       {request.subagent && <div class="muted card-meta">Asked by a subagent working for this chat.</div>}
       {request.toolSource && <div class="muted card-meta">Requested by a tool call.</div>}
@@ -51,7 +63,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
         <button class="primary" disabled={sent} onClick={() => reply('once')}>
           Allow once
         </button>
-        {!!request.save?.length && !request.message && (
+        {!!request.save?.length && !request.message && !request.required && (
           <button disabled={sent} onClick={() => reply('session')}>
             Allow for this session
           </button>
@@ -71,7 +83,7 @@ export function PermissionCard({ request }: { request: PermissionView }) {
       {!!request.save?.length && (
         <div class="muted card-meta">
           Patterns for a remembered allowance: {request.save.join(', ')}.{' '}
-          {!request.message
+          {!request.message && !request.required
             ? 'For this session, Ignition answers matching requests for this chat and its subagents. Always allow saves the patterns for the project. Remove either with "Ignition: Manage Saved Permissions".'
             : 'Always allow saves these patterns for the project.'}
         </div>

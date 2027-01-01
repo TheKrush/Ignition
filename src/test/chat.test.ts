@@ -84,6 +84,70 @@ test('requests show only in their own chat, and unknown replies are ignored', as
   hub.dispose();
 });
 
+test('an in-flight denial wins over an allowance that becomes applicable during reconciliation', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
+  const { hub, chat, client } = await readyHub({ permissions: [request] });
+  await chat.open('ses_1');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const decisions: string[] = [];
+  client.permission.reply = async ({ decision }: { decision: string }) => {
+    decisions.push(decision);
+    await gate;
+  };
+  const denying = chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'reject' });
+  await until(() => decisions.length === 1);
+  hub.allowForSession('ses_1', 'shell', ['echo *']);
+  await hub.refreshRequests();
+  release();
+  await denying;
+  assert.deepEqual(decisions, ['reject']);
+  hub.dispose();
+});
+
+test('a failed denial restores the card even when both subsequent list reads fail', async () => {
+  const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
+  const { hub, chat, client } = await readyHub({ permissions: [request] });
+  await chat.open('ses_1');
+  let reject!: (error: Error) => void;
+  client.permission.reply = () => new Promise((_, fail) => { reject = fail; });
+  const denying = chat.handle({ type: 'permissionReply', requestID: 'per_1', decision: 'reject' });
+  await until(() => !!reject);
+  await hub.refreshRequests();
+  assert.equal(hub.permissions.length, 0);
+  let reads = 0;
+  client.permission.request.list = async () => { reads++; throw new Error('offline'); };
+  reject(new Error('failed'));
+  await denying;
+  await until(() => reads === 2);
+  assert.equal(chat.state().permissions[0].id, request.id);
+  hub.dispose();
+});
+
+test('a failed manual reply restores only the latest pending card in this folder', async () => {
+  for (const outcome of ['updated', 'removed', 'moved']) {
+    const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
+    const pending = [request];
+    const { hub, chat, client } = await readyHub({ permissions: pending });
+    await chat.open('ses_1');
+    let reject!: (error: Error) => void;
+    client.permission.reply = () => new Promise((_, fail) => { reject = fail; });
+    const sending = chat.handle({ type: 'permissionReply', requestID: request.id, decision: 'once' });
+    await until(() => !!reject);
+    if (outcome === 'updated') pending[0] = { ...request, resources: ['echo two'] };
+    if (outcome === 'removed') pending.length = 0;
+    await hub.refreshRequests();
+    if (outcome === 'moved') {
+      hub.onEvent({ type: 'session.moved', data: { sessionID: request.sessionID, location: { directory: '/other' } } });
+    }
+    client.permission.request.list = async () => { throw new Error('offline'); };
+    reject(new Error('failed'));
+    await sending;
+    assert.deepEqual(hub.permissions.map((p) => p.resources), outcome === 'updated' ? [['echo two']] : [], outcome);
+    hub.dispose();
+  }
+});
+
 test('throwing diagnostic hooks never change manual approval success or failure', async () => {
   for (const rpcFails of [false, true]) for (const hookThrows of [false, true]) {
     const request = { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['echo one'], save: ['echo *'] };
