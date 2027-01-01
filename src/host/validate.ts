@@ -1,6 +1,7 @@
 // Everything a webview posts is untrusted input. Each message is checked and copied into a
 // known shape here, so the rest of the host only ever sees well-formed messages.
 import {
+  MAX_ATTACHMENTS,
   MAX_DATA_URL,
   MAX_PATH,
   MAX_TEXT,
@@ -147,6 +148,16 @@ export function parseMessage(raw: unknown): Parsed {
       const copyID = raw.copyID === undefined ? undefined : id(raw.copyID);
       if (raw.copyID !== undefined && !copyID) return bad('copyID');
       return { message: { type, itemID: found, ...(copyID ? { copyID } : {}) } };
+    }
+    case 'openAttachment': {
+      const found = id(raw.itemID);
+      if (!found) return bad('itemID');
+      const index = raw.index;
+      return typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < MAX_ATTACHMENTS ? { message: { type, itemID: found, index } } : bad('index');
+    }
+    case 'loadAttachments': {
+      const found = id(raw.itemID);
+      return found ? { message: { type, itemID: found } } : bad('itemID');
     }
     case 'openFile': {
       const path = text(raw.path, MAX_PATH);

@@ -1,5 +1,8 @@
-/* Theme colors come from VS Code. The one accent is Ignition's blue flame. */
+/* Theme colors come from VS Code. The accents are Ignition's blue flame. */
 :root {
+  /* Marks the message box only, never a status: blue and yellow already mean running and waiting. */
+  --flame: #2bb3c0;
+  --on-flame: #00191c;
   --accent: var(--vscode-charts-blue, #2bb3c0);
   --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.3)));
   --muted: var(--vscode-descriptionForeground);
@@ -10,8 +13,14 @@
   --scroll-thumb-active: color-mix(in srgb, var(--vscode-foreground) 75%, transparent);
 }
 
+.vscode-light {
+  --flame: #0b7a86;
+  --on-flame: #ffffff;
+}
+
 .vscode-high-contrast,
 .vscode-high-contrast-light {
+  --flame: var(--vscode-focusBorder);
   --scroll-thumb: var(--vscode-contrastBorder, var(--vscode-foreground));
   --scroll-thumb-hover: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
   --scroll-thumb-active: var(--vscode-contrastActiveBorder, var(--vscode-foreground));
@@ -620,7 +629,7 @@ button[aria-pressed='true'] {
 button.primary {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
-  border-color: transparent;
+  border-color: var(--vscode-contrastBorder, transparent);
 }
 
 button.primary:hover:not(:disabled) {
@@ -721,14 +730,43 @@ a:focus-visible {
   flex-wrap: wrap;
 }
 
-.transcript {
+.chat-stage {
+  position: relative;
   flex: 1;
-  width: 100%;
-  max-width: var(--column);
-  margin: 0 auto;
-  min-height: 64px;
+  min-height: 0;
+}
+
+/* Runs the full height behind the message box, so its scrollbar reaches the bottom of the panel. */
+.transcript {
+  position: absolute;
+  inset: 0;
+  /* Nothing in a message is drawn over the message box. */
+  isolation: isolate;
   overflow-y: auto;
-  padding: 8px var(--pad-x);
+  /* The padding centers the column, so the margins beside it scroll too and the scrollbar is at the edge. */
+  padding: 8px calc(max(0px, (100% - var(--bar, 0px) - var(--column)) / 2) + var(--pad-x)) calc(8px + var(--dock, 0px));
+  scroll-padding-bottom: var(--dock, 0px);
+  /* Hides text behind the message box whatever the panel's color is, but not the scrollbar. */
+  mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - var(--dock, 0px)) no-repeat,
+    linear-gradient(#000 0 0) right / var(--bar, 0px) 100% no-repeat;
+}
+
+/* What lies over the end of the conversation: what is waiting, and the message box. */
+.chat-dock {
+  position: absolute;
+  inset: 0 var(--bar, 0px) 0 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  /* Some of the conversation always stays visible. */
+  padding-top: 64px;
+  pointer-events: none;
+}
+
+.chat-dock > *,
+.jump button {
+  pointer-events: auto;
 }
 
 .transcript:focus-visible {
@@ -1562,7 +1600,130 @@ input[type='radio']:disabled {
 
 /* Opt-in recovery after confirmed OpenRouter upstream congestion. */
 .chip.recovery[aria-pressed='true'] {
-  border-color: var(--vscode-editorWarning-foreground, #cca700);
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
+.recovered summary {
+  cursor: pointer;
+}
+
+.recovered > div {
+  margin: 4px 0 0 14px;
+  overflow-wrap: anywhere;
+}
+
+.chip.recovery { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; }
+.message-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: flex-end;
+  margin-bottom: 6px;
+}
+
+.thumb {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--vscode-contrastBorder, var(--border));
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--muted);
+}
+
+.thumb:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.thumb span {
+  max-width: 100%;
+  padding: 0 4px;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(200px, 100%);
+  padding: 4px 8px;
+  border: 1px solid var(--vscode-contrastBorder, var(--border));
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--muted);
+}
+
+button.file-tile:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
+  color: var(--vscode-foreground);
+}
+
+.file-tile svg {
+  flex: none;
+}
+
+.file-tile span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-dialog {
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  padding: 0;
+  overflow: hidden;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border, var(--border)));
+  border-radius: 10px;
+}
+
+.image-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.image-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 12px;
+}
+
+.image-dialog-head span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-dialog img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 50px);
+  margin: 0 auto;
+}
+
+.image-dialog p {
+  padding: 12px 24px 24px;
+  margin: 0;
 }
 
 .recovery-status {
@@ -1601,13 +1762,6 @@ input[type='radio']:disabled {
   flex: none;
 }
 
-@container (max-width: 440px) {
-  .chip.recovery {
-    white-space: normal;
-    text-align: left;
-  }
-}
-
 .composer {
   position: relative;
   width: 100%;
@@ -1624,7 +1778,73 @@ input[type='radio']:disabled {
 }
 
 .box:focus-within {
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--flame);
+}
+
+.draft-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.draft-file {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(240px, 100%);
+  border: 1px solid var(--vscode-contrastBorder, var(--border));
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
+.draft-file button {
+  border: none;
+  background: none;
+  color: inherit;
+}
+
+.draft-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 2px 3px 4px;
+  font-size: 12px;
+}
+
+.draft-open img,
+.draft-open svg {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
+
+.draft-open svg {
+  padding: 4px;
+  color: var(--muted);
+}
+
+.draft-open img {
+  object-fit: cover;
+}
+
+.draft-open span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.draft-remove {
+  flex: none;
+  align-self: stretch;
+  padding: 0 7px;
+  border-radius: 0 5px 5px 0;
+}
+
+.draft-file button:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
 textarea {
@@ -1833,9 +2053,10 @@ textarea::placeholder {
   padding: 0;
   overflow: hidden;
   color: var(--vscode-foreground);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border, var(--vscode-focusBorder, var(--border))));
+  border-radius: 10px;
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.24));
 }
 
 .schedule-dialog::backdrop {
@@ -1873,11 +2094,12 @@ textarea::placeholder {
 }
 
 .schedule-dialog .schedule-body > * { flex-shrink: 0; }
-.schedule-dialog .schedule-type { display: flex; gap: 2px; }
-.schedule-dialog .schedule-type button { flex: 1; }
+.schedule-dialog .schedule-type { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; }
+.schedule-dialog .schedule-type button { flex: 1; border-radius: 5px; }
+.schedule-dialog .schedule-type button[aria-pressed="false"] { border-color: transparent; background: none; color: var(--vscode-foreground); }
+.schedule-dialog .schedule-type button[aria-pressed="false"]:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }
 .schedule-dialog .schedule-type button[aria-pressed="true"],
 .schedule-dialog .chip[aria-pressed="true"] {
-  border-color: var(--vscode-focusBorder);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1885,8 +2107,9 @@ textarea::placeholder {
 .schedule-dialog .timing-label { display: grid; gap: 4px; }
 .schedule-dialog .schedule-summary {
   padding: 8px 10px;
-  background: var(--vscode-textBlockQuote-background, var(--vscode-editor-background));
-  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--border));
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 .schedule-dialog summary { cursor: pointer; }
 .schedule-dialog summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
@@ -1910,9 +2133,15 @@ textarea::placeholder {
 
 .schedule-dialog textarea {
   width: 100%;
-  min-height: 7em;
-  resize: vertical;
+  min-height: 6em;
+  max-height: 14em;
+  padding: 8px;
+  border-radius: 8px;
+  resize: none;
+  overflow-y: auto;
 }
+
+.schedule-dialog textarea:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 0; }
 
 .schedule-dialog .row {
   display: flex;
@@ -1942,8 +2171,8 @@ textarea::placeholder {
 /* Native pickers and opened menus follow the theme's lightness. */
 .vscode-dark .schedule-dialog input,
 .vscode-dark .schedule-dialog select,
-.vscode-high-contrast .schedule-dialog input,
-.vscode-high-contrast .schedule-dialog select {
+.vscode-high-contrast:not(.vscode-high-contrast-light) .schedule-dialog input,
+.vscode-high-contrast:not(.vscode-high-contrast-light) .schedule-dialog select {
   color-scheme: dark;
 }
 
@@ -2065,4 +2294,20 @@ textarea::placeholder {
   width: 28px;
   height: 26px;
   padding: 0;
+}
+
+.composer-act.primary {
+  background: var(--flame);
+  color: var(--on-flame);
+}
+
+.composer-act.primary:hover:not(:disabled),
+.composer-act.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--flame) 88%, var(--vscode-foreground));
+}
+
+.vscode-high-contrast .composer-act.primary,
+.vscode-high-contrast-light .composer-act.primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
 }

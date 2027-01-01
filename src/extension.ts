@@ -270,6 +270,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       vscode.window.setStatusBarMessage(`$(check) Inserted into ${name}`, 3000);
     },
+    openAttached: async (uri) => {
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(uri), { preview: true, viewColumn: lastEditor?.viewColumn ?? vscode.ViewColumn.One });
+    },
+    readAttached: async (uri) => {
+      const file = vscode.Uri.parse(uri);
+      // Measured again: it may have changed since it was attached.
+      if ((await vscode.workspace.fs.stat(file)).size > MAX_FILE_BYTES) return undefined;
+      return Buffer.from(await vscode.workspace.fs.readFile(file)).toString('base64');
+    },
     openFile: async (path) => {
       if (!root) return;
       const [file, line] = path.split(/:(\d+)$/);

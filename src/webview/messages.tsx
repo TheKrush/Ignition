@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { HostMessage, ItemView } from '../core/protocol';
 import { activitySummary, responseBlocks, type Block, type TextPart, type ToolPart } from '../core/transcript';
+import { Attachments } from './attachments';
 import { renderMarkdown } from './markdown';
 import { post } from './vscode';
 
@@ -274,11 +275,29 @@ export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
   }, [item.id, item.kind === 'user' ? item.text : '', expanded]);
 
   if (item.kind === 'notice' && item.outcome === 'failed') return <Failure text={item.text} busy={busy} />;
+  if (item.kind === 'notice' && item.recovered?.errors.length) {
+    const { times, errors } = item.recovered;
+    return (
+      <details class="notice info recovered">
+        <summary>
+          {item.text}
+          {times > 1 && ` · ${times} times`}
+        </summary>
+        {[...new Set(errors)].map((error) => (
+          <div key={error}>
+            {error}
+            {errors.length > 1 && ` (×${errors.filter((other) => other === error).length})`}
+          </div>
+        ))}
+      </details>
+    );
+  }
   if (item.kind === 'notice') return <div class={`notice ${item.tone}`}>{item.text}</div>;
   if (item.kind !== 'user') return null;
   return (
     <div class="user" role="group" aria-label="Your message">
       <div class="bubble">
+        {item.files.length > 0 && <Attachments itemID={item.id} files={item.files} />}
         <div ref={textRef} class={`user-text ${expanded ? 'expanded' : 'collapsed'}`}>
           {item.text}
         </div>
@@ -297,13 +316,6 @@ export function Message({ item, busy }: { item: ItemView; busy: boolean }) {
                 />
               </svg>
             </button>
-          </div>
-        )}
-        {item.files.length > 0 && (
-          <div class="row">
-            {item.files.map((name) => (
-              <span class="tag">{name}</span>
-            ))}
           </div>
         )}
       </div>

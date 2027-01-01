@@ -1,4 +1,5 @@
 // How finished turns read in a chat. Pure functions over the transcript; the webview renders the result.
+import { RECOVERY_CONTINUATION_DESCRIPTION } from './congestion';
 import type { Item } from './transcript';
 
 /** An error that only says the step was cut short, not that something went wrong. */
@@ -34,5 +35,46 @@ export function presentTurns<T extends Item>(items: readonly T[]): T[] {
       }
     }
   });
-  return shown.filter((item): item is T => !!item);
+  return foldRecovered(shown.filter((item): item is T => !!item));
+}
+
+const continues = (item: Item | undefined) => item?.kind === 'notice' && item.text === RECOVERY_CONTINUATION_DESCRIPTION;
+const wrote = (item: Item) => item.kind === 'assistant' && item.parts.some((part) => part.type === 'tool' || part.text);
+
+/** Whether what follows a continuation replaces the failure before it: output, a newer failure, or another attempt. */
+const gotPast = (next: Item | undefined) =>
+  !!next && (continues(next) || wrote(next) || (next.kind === 'assistant' ? !!next.error : next.kind === 'notice' && next.outcome === 'failed'));
+
+/**
+ * A failure that congestion recovery got past is folded into the line saying the turn was continued, and
+ * attempts that produced nothing in between share one line. The latest failure always stays in full, also
+ * when the continuation was stopped before it produced anything.
+ */
+function foldRecovered<T extends Item>(items: readonly T[]): T[] {
+  const shown: T[] = [];
+  for (const [index, item] of items.entries()) {
+    if (item.kind !== 'notice' || !continues(item) || !gotPast(items[index + 1])) {
+      shown.push(item);
+      continue;
+    }
+    const errors: string[] = [];
+    let last = shown[shown.length - 1];
+    if (last?.kind === 'notice' && last.outcome === 'failed') {
+      errors.unshift(last.text);
+      shown.pop();
+      last = shown[shown.length - 1];
+    }
+    if (last?.kind === 'assistant' && last.error) {
+      errors.unshift(last.error);
+      shown.pop();
+      const rerouted = !!(last as { route?: { requested?: string } }).route?.requested;
+      if (rerouted || wrote(last)) shown.push({ ...last, error: undefined });
+    }
+    const previous = shown[shown.length - 1];
+    if (previous?.kind === 'notice' && previous.recovered) {
+      const { times, errors: earlier } = previous.recovered;
+      shown[shown.length - 1] = { ...previous, recovered: { times: times + 1, errors: [...earlier, ...errors] } };
+    } else shown.push({ ...item, recovered: { times: 1, errors } });
+  }
+  return shown;
 }

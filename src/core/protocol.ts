@@ -209,7 +209,8 @@ export interface ViewState {
     warnings: string[];
   };
   queued: { id: string; text: string; delivery?: Delivery; files: number }[];
-  attachments: { id: string; name: string }[];
+  /** `mime` lets a picture be shown before it is sent; `opens` marks a file that can be opened in the editor. */
+  attachments: { id: string; name: string; mime?: string; opens?: boolean }[];
   permissions: PermissionView[];
   forms: FormView[];
   hasEarlier: boolean;
@@ -247,7 +248,9 @@ export type HostMessage =
   | { type: 'renamed'; ok: boolean; error?: string }
   | { type: 'recentChats'; items: RecentChatItem[]; more: boolean; query: string; scope: 'loaded' | 'server'; error?: string; disconnected?: boolean }
   | { type: 'subagents'; sessionID: string; items: SubagentView[]; error?: string; disconnected?: boolean }
-  | { type: 'revealBookmark'; key: string; unavailable?: boolean; error?: string };
+  | { type: 'revealBookmark'; key: string; unavailable?: boolean; error?: string }
+  /** The pictures a message carries, as data URLs in the order of its files; null where there is nothing to show. */
+  | { type: 'attachments'; itemID: string; images: (string | null)[] };
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -280,6 +283,10 @@ export type WebviewMessage =
   | { type: 'attachTooLarge'; name: string }
   | { type: 'removeAttachment'; id: string }
   | { type: 'addSkill'; id: string }
+  /** Asks for the pictures of a message on screen. Names the message only, never a path. */
+  | { type: 'loadAttachments'; itemID: string }
+  /** Opens one document: of a message on screen by position, or waiting in the message box by its id. Never a path. */
+  | { type: 'openAttachment'; itemID: string; index: number }
   /** `restore` puts the message back in the composer. */
   | { type: 'removeQueued'; id: string; restore?: boolean }
   | { type: 'promoteQueued'; id: string }

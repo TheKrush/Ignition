@@ -49,6 +49,10 @@ export interface Ui {
   copy(text: string): Promise<void>;
   insert(text: string): Promise<void>;
   openFile(path: string): Promise<void>;
+  /** Opens a file the user attached, which may be outside the workspace. */
+  openAttached(uri: string): Promise<void>;
+  /** The content of a file the user attached, as base64, or nothing when it is over the attachment limit. */
+  readAttached(uri: string): Promise<string | undefined>;
   openLink(url: string): Promise<void>;
   /** Opens a folder in a window of its own. */
   openFolder(directory: string): Promise<void>;

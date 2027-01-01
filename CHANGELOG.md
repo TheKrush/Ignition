@@ -7,12 +7,24 @@
 * Schedule a first prompt in a new chat without starting a model turn. The scheduling dialog now groups timing controls, shows the current model and offers presets or a custom interval.
 * OpenCode 2.7.0 is the latest tested server version, based on ordinary operation and focused checks.
 * Scheduled prompts can repeat every 5 minutes to 30 days. Start after one interval, as soon as available or at a specific time. Editing keeps the current timetable by default. Pause, resume, edit or cancel from the chat or **Scheduled Prompts**. Busy chats keep one pending continuation and missed intervals do not accumulate.
+* Pictures in a message appear as thumbnails above its text, and selecting one enlarges it. PNG, JPEG, GIF and WebP are read from the message OpenCode stored, only when they are scrolled to, and are not saved. Other attachments appear as compact file tiles.
 * Optional local approval diagnostics show recurring resource and proposed permission patterns, with separate counts for requests, automatic decisions and operator choices. Inspect individual observations or sort frequency pages. Sensitive values are withheld or replaced with placeholders.
 * Recurring prompts can pause on an optional standalone completion marker in the associated final assistant answer. The delivery instruction is optional and the saved prompt stays unchanged.
 * Opt-in per-conversation **Recover from provider congestion**. After OpenCode exhausts its native retries on confirmed OpenRouter upstream shared-pool congestion, Ignition waits by the provider hint and submits a synthetic continuation in the same conversation without resending the original prompt. Recovery is off by default, never switches the model, effort, agent or provider, preserves the existing native retry count within each new execution, and stops an episode after 10 consecutive continuations, 30 minutes without progress, 30 total continuations or on cancellation, disabling, successful completion, a non-eligible failure, user activity, route changes, queued work, reversion, deletion, replacement, folder move, connection loss, or uncertain or refused delivery. A completed model step including tool calls renews the consecutive and inactivity limits. Exhaustion preserves opt-in for new work. Provider waits exceeding 15 minutes prevent automatic recovery. A successful continuation resets that episode's budget while the conversation opt-in stays on; a success observed while only waiting turns the opt-in off. Scheduled prompts are held while recovery is pending as they are behind any busy turn, then sent when recovery ends or is cancelled; the existing missed/recurring rules still apply when the window was asleep or disconnected.
 
+### Changed
+
+* Files waiting in the message box appear as small tiles. Pictures show a thumbnail that opens enlarged.
+* Select an attached document to open it, before or after the message is sent.
+* The scheduling dialog uses the editor background, has a clearer close button and starts in the prompt box.
+* The focused message box and the Send button use Ignition's teal. High-contrast themes keep their own colors.
+
 ### Fixed
 
+* The conversation scrolls across the full width of the panel: its scrollbar is at the right edge, reaches the bottom beside the message box, and the mouse wheel works over the margins beside the messages.
+* The scheduling dialog has a visible border, a rounded prompt box that grows with its text, clearer **Once** and **Recurring** choices, and native date controls that match high-contrast light themes.
+* Congestion recovery is a compact icon beside the scheduling control. Failures that recovery got past fold into one line that lists them; the latest failure stays in full.
+* Main buttons have a border in high-contrast themes.
 * Pending messages show **More** only when the preview clips content.
 * Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
 

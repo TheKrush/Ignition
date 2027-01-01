@@ -33,6 +33,7 @@ import {
   type Delivery,
 } from '../core/protocol';
 import { isCommandNotFound, isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
+import { dataParts, draftView, previewable, previewUrls, readable } from '../core/attachments';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
@@ -170,6 +171,9 @@ export class Chat {
   private readonly sentItems = new Map<string, Item>();
   private flushTimer?: ReturnType<typeof setTimeout>;
   private nextAttachment = 0;
+  /** Messages whose pictures are being read. One is read at a time, and each only once at a time. */
+  private readonly previewing = new Set<string>();
+  private previews: Promise<void> = Promise.resolve();
   /** Bumped whenever another session is loaded, so slow loads for the old one are dropped. */
   private generation = 0;
   /** Bumped when this tab stops being bound to its chat (new chat, blocked chat), so a send in flight stops. */
@@ -434,7 +438,7 @@ export class Chat {
         delivery: entry.delivery,
         files: entry.payload?.files?.length ?? 0,
       })),
-      attachments: this.attachments.map((entry) => ({ id: entry.id, name: entry.name })),
+      attachments: this.attachments.map((entry) => ({ id: entry.id, ...draftView(entry) })),
       permissions: id ? this.asked(this.hub.permissions, id) : [],
       forms: id ? this.asked(this.hub.forms, id) : [],
       hasEarlier: !!this.earlier,
@@ -1207,6 +1211,72 @@ export class Chat {
     this.hub.ui.set(KEY.lastModel, this.pickedModel);
     this.hub.recovery.onRouteChange(this.session?.id, 'Recovery stopped: reasoning effort changed.');
     this.postState();
+  }
+
+  /** A picture waiting in the message box: pasted content, or a file the user attached. The webview names it by id only. */
+  private async loadDraft(entry: Attachment): Promise<void> {
+    let image: string | null = null;
+    try {
+      const mime = draftView(entry).mime;
+      if (!this.disposed && this.attachments.includes(entry) && previewable(mime)) {
+        const data = entry.uri.startsWith('data:') ? dataParts(entry.uri).data : await this.hub.ui.readAttached(entry.uri);
+        image = previewUrls([{ mime, data }])[0];
+      }
+    } catch (error) {
+      this.hub.ui.log(`could not read an attachment: ${errorText(error)}`);
+    }
+    if (!this.disposed) this.post({ type: 'attachments', itemID: entry.id, images: [image] });
+  }
+
+  /** Opens a document from the message box or from a message shown here. */
+  private async openAttachment(itemID: string, index: number): Promise<void> {
+    const { ui } = this.hub;
+    const show = (name: string, data: string) => ui.showDocument(name.split(/[\\/]/).pop() || 'attachment', Buffer.from(data, 'base64').toString('utf8'));
+    try {
+      const draft = this.attachments.find((entry) => entry.id === itemID);
+      if (draft) {
+        if (draft.uri && !draft.uri.startsWith('data:')) return await ui.openAttached(draft.uri);
+        const { mime, data } = dataParts(draft.uri);
+        if (readable(mime)) await show(draft.name, data);
+        return;
+      }
+      const sessionID = this.shownSession?.id;
+      const item = this.transcript.list().find((entry) => entry.id === itemID);
+      if (!sessionID || item?.kind !== 'user' || !readable(item.files[index]?.mime)) return;
+      const message: any = await this.hub.client?.session.message.get({ sessionID, messageID: itemID }, within());
+      const file = message?.type === 'user' ? message.files?.[index] : undefined;
+      if (typeof file?.data !== 'string' || !readable(file.mime)) return this.error('OpenCode did not keep the content of this attachment.');
+      await show(item.files[index].name, file.data);
+    } catch (error) {
+      ui.log(`could not open an attachment: ${errorText(error)}`);
+      this.error('This attachment could not be opened.');
+    }
+  }
+
+  /** Reads the pictures of a message shown here back from OpenCode. Nothing is kept, and no path the webview names is ever read. */
+  private loadAttachments(itemID: string): Promise<void> {
+    const draft = this.attachments.find((entry) => entry.id === itemID);
+    // One at a time, as each may be several megabytes.
+    if (draft) return (this.previews = this.previews.then(() => this.loadDraft(draft)));
+    const sessionID = this.shownSession?.id;
+    const item = this.transcript.list().find((entry) => entry.id === itemID);
+    if (!sessionID || item?.kind !== 'user' || !item.files.some((file) => previewable(file.mime))) return Promise.resolve();
+    if (this.previewing.has(itemID)) return Promise.resolve();
+    this.previewing.add(itemID);
+    return (this.previews = this.previews.then(async () => {
+      let images: (string | null)[] = [];
+      try {
+        // Skipped once the tab shows another chat.
+        if (this.disposed || this.shownSession?.id !== sessionID) return;
+        const message: any = await this.hub.client?.session.message.get({ sessionID, messageID: itemID }, within());
+        if (message?.type === 'user') images = previewUrls(message.files);
+      } catch (error) {
+        this.hub.ui.log(`could not read attachments: ${errorText(error)}`);
+      } finally {
+        this.previewing.delete(itemID);
+      }
+      if (!this.disposed && this.shownSession?.id === sessionID) this.post({ type: 'attachments', itemID, images });
+    }));
   }
 
   // --- sending ----------------------------------------------------------------------
@@ -2116,6 +2186,10 @@ export class Chat {
         if (!skill || this.attachments.some((entry) => entry.skill === skill.id)) return;
         return this.addAttachments([{ name: `Skill: ${skill.name}`, uri: '', skill: skill.id }]);
       }
+      case 'loadAttachments':
+        return this.loadAttachments(message.itemID);
+      case 'openAttachment':
+        return this.openAttachment(message.itemID, message.index);
       case 'removeAttachment':
         this.attachments = this.attachments.filter((entry) => entry.id !== message.id);
         return this.postState();

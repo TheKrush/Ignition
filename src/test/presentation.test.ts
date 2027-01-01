@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { presentTurns } from '../core/presentation';
-import { Transcript, type Item } from '../core/transcript';
+import { RECOVERY_CONTINUATION_DESCRIPTION } from '../core/congestion';
+import { Transcript, type AssistantItem, type Item, type NoticeItem } from '../core/transcript';
 
 const model = { providerID: 'p', id: 'm' };
 const reply = (id: string, extra: object = {}) => ({ type: 'assistant', id, agent: 'build', model, content: [], time: { completed: 1 }, ...extra });
@@ -39,4 +40,31 @@ test('a real error is never taken for the interruption, in this turn or a later 
   assert.deepEqual(shown([reply('a', { error: { message: timeout } }), stopped]), [timeout, 'Stopped.']);
   const failed = (id: string) => ({ type: 'idle', id, outcome: 'failed', error: { message: 'boom' } });
   assert.deepEqual(shown([reply('a', { error: { message: 'boom' } }), failed('i1'), failed('i2')]), ['boom', 'boom']);
+});
+
+test('failures that recovery got past fold into one line, and the latest failure stays in full', () => {
+  const congested = { error: { message: 'congested' } };
+  const failed = (id: string) => ({ type: 'idle', id, outcome: 'failed', ...congested });
+  const again = (id: string) => ({ type: 'synthetic', id, description: RECOVERY_CONTINUATION_DESCRIPTION });
+  const attempts = [reply('a1', congested), failed('f1'), again('s1'), reply('a2', congested), failed('f2'), again('s2'), reply('a3', congested), failed('f3')];
+  const items = presentTurns(read(attempts));
+  assert.deepEqual(items.map((item) => item.id), ['s1', 'a3']);
+  assert.deepEqual((items[0] as NoticeItem).recovered, { times: 2, errors: ['congested', 'congested'] });
+  assert.equal((items[1] as AssistantItem).error, 'congested');
+
+  // What an attempt did write stays, between two separate lines.
+  const wrote = { ...congested, content: [{ type: 'text', text: 'half' }] };
+  const kept = presentTurns(read([reply('a1', congested), again('s1'), reply('a2', wrote), again('s2'), reply('a3', { content: wrote.content })]));
+  assert.deepEqual(kept.map((item) => item.id), ['s1', 'a2', 's2', 'a3']);
+  assert.equal((kept[1] as AssistantItem).error, undefined);
+  assert.deepEqual((kept[2] as NoticeItem).recovered, { times: 1, errors: ['congested'] });
+
+  // A continuation that was stopped, or has produced nothing yet, leaves the failure on screen.
+  const stopped = [reply('a1', congested), failed('f1'), again('s1')];
+  assert.deepEqual(presentTurns(read(stopped)).map((item) => item.id), ['a1', 's1']);
+  assert.deepEqual(presentTurns(read([...stopped, { type: 'idle', id: 'i', outcome: 'interrupted' }])).map((item) => item.id), ['a1', 's1', 'i']);
+  assert.deepEqual(presentTurns(read([...stopped, reply('a2'), { type: 'idle', id: 'i', outcome: 'interrupted' }])).map((item) => item.id), ['a1', 's1', 'a2', 'i']);
+
+  // Other lines OpenCode adds fold nothing.
+  assert.deepEqual(shown([reply('a', congested), { type: 'synthetic', id: 's', description: 'Subagent finished' }]), ['congested', 'Subagent finished']);
 });

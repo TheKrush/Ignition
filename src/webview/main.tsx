@@ -12,6 +12,7 @@ import { FormCard, PermissionCard } from './requests';
 import { ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
 import { startScheduleClock } from './schedule-clock';
 import { PendingPreview } from './pending-preview';
+import { Attachments } from './attachments';
 import { post, vscode } from './vscode';
 
 const EMPTY: ViewState = {
@@ -240,7 +241,10 @@ function RecoveryToggle({ state }: { state: ViewState }) {
       disabled={!ready || !!state.blocked}
       onClick={() => post({ type: 'setCongestionRecovery', enabled: !enabled })}
     >
-      Recover from provider congestion
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 7a5 5 0 1 0-1.2 4.2M13 3v4H9" />
+        {enabled ? <path d="m9.5 12 1.4 1.4 2.8-3" /> : <path d="m10 10 3 3m0-3-3 3" />}
+      </svg>
     </button>
   );
 }
@@ -1535,14 +1539,9 @@ function Composer({
     >
       <div class="box">
       {attachments.length > 0 && (
-        <div class="row">
+        <div class="draft-files" role="group" aria-label="Files to send">
           {attachments.map((entry) => (
-            <span class="tag" key={entry.id}>
-              {entry.name}
-              <button aria-label={`Remove ${entry.name}`} title={`Remove ${entry.name}`} onClick={() => post({ type: 'removeAttachment', id: entry.id })}>
-                ×
-              </button>
-            </span>
+            <Attachments key={entry.id} itemID={entry.id} files={[entry]} onRemove={() => post({ type: 'removeAttachment', id: entry.id })} />
           ))}
         </div>
       )}
@@ -1675,10 +1674,10 @@ function Composer({
           dockedOpen={detailTab === 'agents'}
           onToggleDocked={() => onToggleDetail('agents')}
         />
-        <RecoveryToggle state={state} />
         <InactivityControl state={state} />
         <Context state={state} />
         <span class="send-group">
+          <RecoveryToggle state={state} />
           <button
             class="chip schedule"
             aria-label="Schedule prompt"
@@ -1937,12 +1936,14 @@ function App() {
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
   const [editing, setEditing] = useState('');
   const [prefs, setPrefs] = useState<Prefs>({ width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
   /** The message that was at the top, and where it stood, while earlier ones are being fetched. */
-  const anchor = useRef<{ node: Element; top: number } | undefined>(undefined);
+  const anchor = useRef<{ node: Element; top: number; height: number } | undefined>(undefined);
 
   /** Follows new text near the bottom; offers a way back once well above it. */
   const measure = () => {
@@ -1952,10 +1953,27 @@ function App() {
     setAway(below > 120);
   };
 
+  // The message box lies over the end of the conversation, which leaves that much room below its last line.
+  useLayoutEffect(() => {
+    const box = scroller.current!;
+    const fit = () => {
+      const top = dock.current!.querySelector('.pending')!.getBoundingClientRect().top;
+      const area = stage.current!.getBoundingClientRect();
+      stage.current!.style.setProperty('--dock', `${Math.max(0, Math.round(area.bottom - top))}px`);
+      stage.current!.style.setProperty('--bar', `${box.offsetWidth - box.clientWidth}px`);
+      if (follow.current) box.scrollTop = box.scrollHeight;
+      setAway(box.scrollHeight - box.scrollTop - box.clientHeight > 120);
+    };
+    fit();
+    const sizes = new ResizeObserver(fit);
+    [box, ...dock.current!.querySelectorAll('.pending, .composer')].forEach((element) => sizes.observe(element));
+    return () => sizes.disconnect();
+  }, []);
+
   const loadEarlier = () => {
     const box = scroller.current!;
     const node = box.querySelector('.user, .assistant, .notice, .failure');
-    anchor.current = node ? { node, top: node.getBoundingClientRect().top } : undefined;
+    anchor.current = node ? { node, top: node.getBoundingClientRect().top, height: box.scrollHeight } : undefined;
     post({ type: 'loadEarlier' });
   };
 
@@ -1996,7 +2014,8 @@ function App() {
   useLayoutEffect(() => {
     const box = scroller.current;
     const held = anchor.current;
-    const moved = held ? held.node.getBoundingClientRect().top - held.top : 0;
+    // A recovery line at the top can merge into an earlier one; then the height added above is used instead.
+    const moved = !held || !box ? 0 : held.node.isConnected ? held.node.getBoundingClientRect().top - held.top : box.scrollHeight - held.height;
     if (box && held && held.node !== box.querySelector('.user, .assistant, .notice, .failure')) {
       // Older messages went in above, so what was being read stays where it was.
       box.scrollTop += moved;
@@ -2059,6 +2078,7 @@ function App() {
           <Connection state={state} />
           <VersionNote state={state} />
           <Blocked state={state} />
+          <div class="chat-stage" ref={stage}>
           <div
             class="transcript"
             ref={scroller}
@@ -2165,6 +2185,7 @@ function App() {
           );
         })}
       </div>
+      <div class="chat-dock" ref={dock}>
       {away && (
         <div class="jump">
           <button onClick={jumpToLatest}>↓ Jump to latest</button>
@@ -2180,6 +2201,8 @@ function App() {
         detailTab={detailTab}
         onToggleDetail={toggleDetail}
       />
+      </div>
+          </div>
         </div>
         {wide && detailTab && state.sessionID && (
           <DetailPanel state={state} tab={detailTab} onClose={() => setDetailTab(undefined)} />

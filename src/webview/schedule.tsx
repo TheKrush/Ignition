@@ -8,6 +8,14 @@ import { until } from './schedule-clock';
 import { stopInstruction, validStop } from '../core/schedule';
 import { PendingPreview } from './pending-preview';
 
+export function CloseIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+      <path d="m3.5 3.5 9 9m0-9-9 9" />
+    </svg>
+  );
+}
+
 export function PencilIcon() {
   return (
     <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
@@ -87,6 +95,7 @@ export function ScheduleDialog({
 }) {
   const now = useNow(5000);
   const dialog = useRef<HTMLDialogElement>(null);
+  const prompt = useRef<HTMLTextAreaElement>(null);
   // The chat named when the dialog opened; the host refuses if the tab has moved on since.
   const [sessionID, setSessionID] = useState(state.sessionID);
   const [editing] = useState(() => entry && state.sessionID && { id: entry.id, revision: entry.revision, sessionID: state.sessionID });
@@ -128,7 +137,17 @@ export function ScheduleDialog({
     post(editing ? { ...message, ...editing } : message);
   };
 
-  useEffect(() => dialog.current?.showModal(), []);
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    prompt.current?.focus();
+  }, []);
+  useLayoutEffect(() => {
+    const input = prompt.current;
+    if (!input) return;
+    input.style.height = 'auto';
+    // The border counts toward the height but not toward what is scrolled.
+    input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+  }, [text]);
   // The host holds this prompt back for as long as the dialog is open on it.
   useEffect(() => {
     if (!entry) return;
@@ -183,12 +202,13 @@ export function ScheduleDialog({
             <b id="schedule-title">{entry ? 'Edit scheduled prompt' : 'Schedule prompt'}</b>
             <div class="muted target">{state.title ?? (sessionID ? 'This conversation' : 'New conversation')}</div>
           </div>
-          <button type="button" class="icon" aria-label="Close schedule dialog" disabled={saving} onClick={() => onClose()}>×</button>
+          <button type="button" class="icon" aria-label="Close schedule dialog" title="Close (Escape)" disabled={saving} onClick={() => onClose()}><CloseIcon /></button>
         </header>
         <div class="schedule-body">
         <label class="timing-label">Prompt
         <textarea
-          rows={6}
+          ref={prompt}
+          rows={4}
           disabled={saving}
           maxLength={MAX_SCHEDULED_TEXT}
           value={text}

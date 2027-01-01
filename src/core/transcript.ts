@@ -1,4 +1,5 @@
 // Builds the chat transcript from OpenCode's stored messages and live events.
+import { attachmentView, type AttachmentView } from './attachments';
 import type { ModelRef } from './models';
 import { formatOpenCodeFailure, redactSecrets } from './errors';
 
@@ -33,7 +34,7 @@ export interface UserItem {
   kind: 'user';
   id: string;
   text: string;
-  files: string[];
+  files: AttachmentView[];
   /** When OpenCode received it. */
   at?: number;
   /** `provider/model#variant` that Ignition asked for when it sent this message. */
@@ -61,6 +62,8 @@ export interface NoticeItem {
   /** Set on the notice that records how a turn ended. */
   outcome?: 'failed' | 'interrupted';
   at?: number;
+  /** On a congestion recovery line: how often the turn was continued there, and the failures it got past. */
+  recovered?: { times: number; errors: string[] };
 }
 
 export type Item = UserItem | AssistantItem | NoticeItem;
@@ -93,7 +96,7 @@ export function userItem(id: string, payload: Data): UserItem {
     kind: 'user',
     id,
     text: String(payload.text ?? ''),
-    files: (payload.files ?? []).map((file: Data) => String(file.name ?? file.mime ?? 'attachment')),
+    files: (payload.files ?? []).map(attachmentView),
     ...(typeof payload.time?.created === 'number' ? { at: payload.time.created } : {}),
     ...(typeof requested === 'string' ? { requested } : {}),
   };
