@@ -1,16 +1,18 @@
-// Dedicated read-only Session Changes webview.
+// Dedicated read-only Changes webview: what OpenCode recorded for a session, and what is changed in the workspace.
 import { render } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { diffLines, type ChangesFile, type ChangesMessage, type ChangesRequest, type ChangesSnapshot } from '../core/changes-protocol';
+import { diffLines, type ChangesFile, type ChangesMessage, type ChangesRequest, type ChangesSnapshot, type ChangesView, type WorkspaceSnapshot } from '../core/changes-protocol';
 import type { DiffScope } from '../core/protocol';
+import { WorkspaceChangesView } from './workspace-changes';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: ChangesRequest): void;
-  getState(): { selected?: string } | undefined;
-  setState(state: { selected?: string }): void;
+  getState(): { selected?: string; view?: ChangesView } | undefined;
+  setState(state: { selected?: string; view?: ChangesView }): void;
 };
 
 const api = acquireVsCodeApi();
+const post = (message: ChangesRequest) => api.postMessage(message);
 
 function splitPath(filePath: string): { name: string; dir: string } {
   const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
@@ -39,11 +41,16 @@ function statusShort(status: ChangesFile['status']): string {
 function App() {
   const [state, setState] = useState<ChangesSnapshot | undefined>(undefined);
   const [selected, setSelected] = useState<string | undefined>(() => api.getState()?.selected);
+  const [chosen, setChosen] = useState<ChangesView | undefined>(() => api.getState()?.view);
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot>();
+  // Where OpenCode records nothing for a session, the workspace is the one view with something in it.
+  const view: ChangesView = chosen ?? (state?.attributionNote ? 'workspace' : 'session');
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<ChangesMessage>) => {
       const msg = event.data;
-      if (!msg || msg.type !== 'state') return;
+      if (msg?.type === 'workspace') setWorkspace(msg.workspace);
+      if (msg?.type !== 'state') return;
       setState(msg.state);
       setSelected((prev) => {
         if (prev && msg.state.files.some((f) => f.file === prev)) return prev;
@@ -56,8 +63,13 @@ function App() {
   }, []);
 
   useEffect(() => {
-    api.setState({ selected });
-  }, [selected]);
+    api.setState({ selected, view: chosen });
+  }, [selected, chosen]);
+
+  const ready = !!state;
+  useEffect(() => {
+    if (ready) post({ type: 'view', view });
+  }, [ready, view]);
 
   const activeFile = useMemo(
     () => state?.files.find((f) => f.file === selected) ?? state?.files[0],
@@ -84,6 +96,7 @@ function App() {
     );
   }
 
+  const busy = view === 'session' ? state.loading : !!workspace?.loading;
   const title = state.title?.trim() || `Session ${state.sessionID.slice(0, 8)}`;
 
   return (
@@ -92,12 +105,20 @@ function App() {
         <div class="header-main">
           <div class="title-block">
             <h1>{title}</h1>
-            <span class="scope-pill" title={scopeTitle(state.scope)}>
-              {scopeLabel(state.scope)} · Read-only
+            <div class="views" role="tablist" aria-label="Which changes">
+              <button type="button" role="tab" aria-selected={view === 'session'} title="What OpenCode recorded this chat changing" onClick={() => setChosen('session')}>
+                Session
+              </button>
+              <button type="button" role="tab" aria-selected={view === 'workspace'} title="What is changed in the repositories of this workspace, whoever changed it" onClick={() => setChosen('workspace')}>
+                Workspace
+              </button>
+            </div>
+            <span class="scope-pill" title={view === 'session' ? scopeTitle(state.scope) : 'The files as they are now, compared by Git.'}>
+              {view === 'session' ? scopeLabel(state.scope) : 'Any source'} · Read-only
             </span>
           </div>
           <div class="summary-block">
-            {!state.unavailable && (
+            {view === 'session' && !state.unavailable && (
               <div class="totals" aria-label={`Total changes: +${state.added} \u2212${state.removed} across ${state.files.length} files`}>
                 <span class="diff-added">+{state.added}</span>
                 <span class="diff-removed">{'\u2212'}{state.removed}</span>
@@ -109,16 +130,18 @@ function App() {
             <button
               type="button"
               class="btn"
-              disabled={state.loading}
-              onClick={() => api.postMessage({ type: 'refresh' })}
+              disabled={busy}
+              onClick={() => post({ type: 'refresh' })}
             >
-              {state.loading ? 'Refreshing…' : 'Refresh'}
+              {busy ? 'Refreshing…' : 'Refresh'}
             </button>
           </div>
         </div>
       </header>
 
-      {state.attributionNote ? (
+      {view === 'workspace' ? (
+        <WorkspaceChangesView workspace={workspace} post={post} />
+      ) : state.attributionNote ? (
         <section class="state-box" role="status">
           <p class="state-title">Session-level diff attribution is unavailable in this workspace.</p>
           <p class="state-detail">{state.attributionNote}</p>

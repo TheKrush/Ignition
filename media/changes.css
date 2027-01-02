@@ -58,6 +58,7 @@ body {
 
 .title-block {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -79,6 +80,123 @@ body {
   border-radius: 999px;
   padding: 1px 8px;
   white-space: nowrap;
+}
+
+.views {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.views button {
+  padding: 3px 10px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.views button:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.views button[aria-selected='true'] {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  background: var(--vscode-list-activeSelectionBackground);
+}
+
+.views button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+
+.vscode-high-contrast .views button[aria-selected='true'],
+.vscode-high-contrast-light .views button[aria-selected='true'] {
+  outline: 2px solid var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+  outline-offset: -2px;
+}
+
+.workspace-note {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.repository + .repository {
+  margin-top: 8px;
+}
+
+.repository-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.repository-name {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repository-branch {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 20;
+  min-width: 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repository-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.repository-note {
+  margin: 0;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.repository-note.error {
+  color: var(--vscode-errorForeground);
+}
+
+.area-head {
+  padding: 4px 8px 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.clean-repositories {
+  padding: 8px 14px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.clean-repositories summary {
+  cursor: pointer;
+}
+
+.clean-repositories ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
 }
 
 .summary-block {
@@ -195,11 +313,21 @@ body {
   color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-testing-iconPassed, #2ea043));
 }
 
+.status-badge.untracked {
+  color: var(--vscode-gitDecoration-untrackedResourceForeground, var(--vscode-testing-iconPassed, #2ea043));
+}
+
+.status-badge.conflict {
+  color: var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-testing-iconFailed, #f85149));
+}
+
 .status-badge.deleted {
   color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-testing-iconFailed, #f85149));
 }
 
-.status-badge.modified {
+.status-badge.modified,
+.status-badge.renamed,
+.status-badge.copied {
   color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--accent));
 }
 

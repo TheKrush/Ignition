@@ -23,6 +23,7 @@ function createWebviewPanel() {
       onDidReceiveMessage: (listener: typeof receive) => ((receive = listener), disposable),
     },
     onDidDispose: (listener: typeof gone) => ((gone = listener), disposable),
+    onDidChangeViewState: () => disposable,
     reveal: () => {},
     dispose: () => gone(),
   };
@@ -104,4 +105,27 @@ test('changes read again after the chat has moved on cover the same turns and ne
   assert.equal(asked.length, 0);
   manager.dispose();
   hub.dispose();
+});
+
+test('the Workspace view is read only once it is looked at, and never mixed into the session', async () => {
+  const { ChangesReviewManager } = await import('../changesPanel');
+  const { hub } = await readyHub();
+  let reads = 0;
+  const git = async () => (reads++, { code: 0, out: '', error: '', cut: false });
+  const manager = new ChangesReviewManager(context, hub, { notify: () => {} } as never, () => git);
+  const snapshot: ChangesSnapshot = { sessionID: 'ses_w', loading: false, files: [], added: 0, removed: 0 } as never;
+  manager.open(snapshot, {}, async () => {});
+  const page = opened.at(-1)!;
+  page.send({ type: 'ready' });
+  page.send({ type: 'view', view: 'session' });
+  manager.update(snapshot);
+  assert.ok(page.posted.every((message) => message.type === 'state'));
+  assert.equal(reads, 0);
+  page.send({ type: 'view', view: 'workspace' });
+  await until(() => page.posted.some((message) => message.type === 'workspace' && !message.workspace.loading && message.workspace.checkedAt));
+  page.send({ type: 'workspacePatch', repository: 'nowhere', file: '../x', area: 'working' });
+  await until(() => page.posted.some((message) => message.type === 'workspacePatch'));
+  assert.equal(page.posted.at(-1).patch, '');
+  assert.ok(page.posted.at(-1).error);
+  manager.dispose();
 });

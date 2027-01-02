@@ -69,7 +69,7 @@ export function inGitRepository(directory: string, exists: (path: string) => boo
 }
 
 const NO_GIT_NOTE =
-  'OpenCode records the changes of a chat only in a Git repository, and this folder is not in one. What tools changed here, if anything, is therefore not known. If the folder holds repositories, open the one being worked on as its own workspace to see its changes.';
+  'OpenCode records the changes of a chat only in a Git repository, and this folder is not in one. What tools changed here, if anything, is therefore not known. Workspace shows what is changed in the repositories of this folder, whoever changed it. To see the changes of one chat, open the repository as its own workspace.';
 
 export function summarizeChanges(files: readonly ChangedFile[], scope: DiffScope): SessionChangesSummary {
   let added = 0;
