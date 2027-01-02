@@ -18,6 +18,7 @@ import { findOpenCode } from './host/binary';
 import { mayHaveArrived } from './host/deadline';
 import { chatHtml } from './host/html';
 import { Disconnected, Management, type ManagementHost } from './host/management';
+import type { OpenCodeUpdates } from './updates';
 
 const PANEL = 'ignition.settings';
 
@@ -42,7 +43,7 @@ function preferences(): PrefsData {
 }
 
 /** `deps` is the window's hub. */
-export function openSettings(context: vscode.ExtensionContext, deps: ManagementHost): void {
+export function openSettings(context: vscode.ExtensionContext, deps: ManagementHost, updates: OpenCodeUpdates): void {
   if (current) return current.reveal();
 
   const out = vscode.Uri.joinPath(context.extensionUri, 'out');
@@ -71,7 +72,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
   const read = (section: SectionID): Promise<SectionData[SectionID]> | SectionData[SectionID] => {
     switch (section) {
       case 'overview':
-        return management.overview(ignition, { opencodePath: executable() });
+        return updates.read();
       case 'appearance':
       case 'input':
         return preferences();
@@ -127,15 +128,14 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
       case 'terminal':
         return void terminal('OpenCode', []);
       case 'update':
-        if (await management.confirmUpdate()) terminal('OpenCode: update', ['upgrade']);
-        return;
+        return void (await updates.start());
       case 'reload':
         return (await management.reload()) ? 'OpenCode reloaded its workspace locations.' : undefined;
       case 'reconnect':
       case 'restartServer':
         return void (await vscode.commands.executeCommand(`ignition.${request.type}`));
       case 'checkUpdates': {
-        const data = await management.overview(ignition, { forceUpdateCheck: true, opencodePath: executable() });
+        const data = await updates.read({ force: true });
         post({ type: 'section', section: 'overview', result: { status: 'ready', data } });
         return data.updateError ? `Could not check for updates: ${data.updateError}` : data.updateSummary;
       }
@@ -228,6 +228,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
     changed();
   });
 
+  const updated = updates.onDidChange(() => post({ type: 'changed' }));
   const subscriptions = [
     panel.webview.onDidReceiveMessage((raw: unknown) => {
       const request = parseSettingsRequest(raw);
@@ -236,7 +237,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('ignition')) post({ type: 'changed' });
     }),
-    // A finished sign-in or update changes what there is to show.
+    // A finished sign-in changes what there is to show.
     vscode.window.onDidCloseTerminal((closed) => {
       if (terminals.delete(closed)) changed();
     }),
@@ -244,6 +245,7 @@ export function openSettings(context: vscode.ExtensionContext, deps: ManagementH
   panel.onDidDispose(() => {
     current = undefined;
     stop();
+    updated();
     subscriptions.forEach((subscription) => subscription.dispose());
   });
 

@@ -49,7 +49,7 @@ const context = { extensionUri: 'ext', extension: { id: 'x', packageJSON: { vers
 test('each recovery button does what it says, and Reconnect never restarts the service', async () => {
   const { openSettings } = await import('../settingsPanel');
   const { hub } = await readyHub();
-  openSettings(context, hub);
+  openSettings(context, hub, { onDidChange: () => () => {}, read: async () => ({}), start: async () => {} } as never);
   const page = opened.at(-1)!;
   for (const type of ['reconnect', 'restartServer', 'showLog', 'copyDiagnostics']) {
     executed.length = 0;

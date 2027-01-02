@@ -71,56 +71,67 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** An upgrade started from this window, while it runs and after it. Never stored. */
+export type UpdateRun = { phase: 'updating'; before?: string } | { phase: 'ended'; exit?: number; before?: string };
+
+export type UpdateState = 'updating' | 'failed' | 'uncertain' | 'restart' | 'applied' | 'available' | 'installedUnknown' | 'current' | 'unknown';
+
 export interface UpdateAssessment {
+  state: UpdateState;
+  /** Names the state in a few words. */
+  label: string;
+  /** Holds whatever else is shown: a failed upgrade can leave a newer version installed. */
   restartRequired: boolean;
   updateAvailable: boolean;
   tone: Tone;
   summary: string;
 }
 
+/** What the versions say, and what came of an upgrade. An upgrade counts as done only when the versions show it. */
 export function assessUpdateStatus(input: {
   running?: string;
   installed?: string;
   latest?: string;
   isLocalServer: boolean;
+  run?: UpdateRun;
 }): UpdateAssessment {
-  const { running, installed, latest, isLocalServer } = input;
+  const { running, installed, latest, isLocalServer, run } = input;
   const restartRequired = !!(isLocalServer && installed && running && compareVersions(installed, running) > 0);
   const baseline = isLocalServer ? installed ?? running : running;
   const updateAvailable = !!(latest && baseline && compareVersions(latest, baseline) > 0);
+  const is = (state: UpdateState, label: string, tone: Tone, summary: string): UpdateAssessment => ({ state, label, tone, summary, restartRequired, updateAvailable });
+  const restart = `Installed OpenCode ${installed} is newer than the running server (${running}). Restart the server to use the updated version.`;
 
-  if (restartRequired) {
-    return {
-      restartRequired: true,
-      updateAvailable,
-      tone: 'warning',
-      summary: `Installed OpenCode ${installed} is newer than the running server (${running}). Restart the server to use the updated version.`,
-    };
+  if (run?.phase === 'updating') return is('updating', 'Updating', 'info', 'OpenCode is being updated in a terminal. What is installed is read again when that ends.');
+  if (run) {
+    const now = installed ? `Installed is ${installed}.` : 'What is installed could not be read.';
+    const moved = !!installed && !!run.before && installed !== run.before;
+    if (run.exit) {
+      return is('failed', 'Update failed', 'error', `The update ended with code ${run.exit}; its terminal says why. ${restartRequired ? restart : now}`);
+    }
+    if (!installed) return is('uncertain', 'Update not confirmed', 'warning', `The update ${run.exit === 0 ? 'ended without an error' : 'was closed before it said how it ended'}. ${now}`);
+    if (run.exit === undefined && !moved && !restartRequired) {
+      return is('uncertain', 'Update not confirmed', 'warning', `The update was closed before it said how it ended. ${now}`);
+    }
+    if (!restartRequired && moved && isLocalServer && running && compareVersions(running, installed) === 0) {
+      return is('applied', 'Updated', 'ok', `OpenCode ${installed} is installed, and the server runs it.`);
+    }
+    if (!restartRequired && !moved && latest !== installed) {
+      return is('uncertain', 'Update not confirmed', 'warning', `The update ended without an error, and the installed version ${run.before ? 'is still' : 'reads'} ${installed}. It may have been the newest already, or another copy of OpenCode was updated.`);
+    }
   }
-  if (updateAvailable) {
-    return {
-      restartRequired: false,
-      updateAvailable: true,
-      tone: 'info',
-      summary: `OpenCode ${latest} is available (currently ${baseline}).`,
-    };
+  if (restartRequired) return is('restart', 'Restart required', 'warning', restart);
+  if (isLocalServer && !installed && running) {
+    return is(
+      'installedUnknown',
+      'Installed version unavailable',
+      'warning',
+      `The server runs ${running}, but which version is installed could not be read, so whether a restart or an update is due is not known.${latest ? ` The latest release is ${latest}.` : ''}`,
+    );
   }
-  if (latest && baseline) {
-    return {
-      restartRequired: false,
-      updateAvailable: false,
-      tone: 'neutral',
-      summary: `OpenCode ${baseline} is up to date.`,
-    };
-  }
-  return {
-    restartRequired: false,
-    updateAvailable: false,
-    tone: 'neutral',
-    summary: isLocalServer
-      ? 'Release update status is unavailable.'
-      : 'Connected to a non-local server; local CLI version does not apply.',
-  };
+  if (updateAvailable) return is('available', 'Update available', 'info', `OpenCode ${latest} is available (currently ${baseline}).`);
+  if (latest && baseline) return is('current', 'Up to date', 'neutral', `OpenCode ${baseline} is up to date.`);
+  return is('unknown', 'Not known', 'neutral', isLocalServer ? 'Release update status is unavailable.' : 'Connected to a non-local server; local CLI version does not apply.');
 }
 
 /** What a chat says when the running OpenCode is newer than what was tested, or cannot be used. */

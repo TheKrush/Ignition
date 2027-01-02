@@ -1,6 +1,6 @@
 // What the settings page and its host say to each other. The page only sends ids, indexes and
 // enum values, and everything it sends is checked here before the host acts on it.
-import type { Compatibility, Tone } from './compatibility';
+import type { Compatibility, Tone, UpdateState } from './compatibility';
 
 export const SECTIONS = [
   'overview',
@@ -31,6 +31,8 @@ export interface OverviewData {
   installedVersion?: string;
   latestVersion?: string;
   isLocalServer: boolean;
+  updateState?: UpdateState;
+  updateLabel?: string;
   updateSummary?: string;
   updateTone?: Tone;
   restartRequired?: boolean;

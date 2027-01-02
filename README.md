@@ -22,7 +22,7 @@ They are separate extensions. Ignition does not need PromptFuel.
 - **Queue-first follow-ups & explicit steering** — pressing Enter while busy queues your message behind the current turn; promote a queued message with **Steer now** when you want it delivered at the next execution boundary, or **Stop** to interrupt. After you stop a response here, the queue carries on with its next message.
 - **Permissions, questions & onboarding** — answer permission approvals and interactive questions inline, and get contextual setup/recovery guidance when no workspace, OpenCode connection, or model is available.
 - **Settings & OpenCode integration** — manage Ignition preferences and OpenCode providers, models, agents, saved permissions, MCP servers, and service status in one tab.
-- **Service recovery & diagnostics** — see the running, installed and latest OpenCode versions, restart an OpenCode server that Ignition started, follow retries as OpenCode makes them, and copy a report with credentials removed.
+- **Service recovery & diagnostics** — see the running, installed and latest OpenCode versions, update OpenCode in a terminal and see whether the update took effect, restart an OpenCode server that Ignition started, follow retries as OpenCode makes them, and copy a report with credentials removed.
 
 ## Scheduled Prompts
 

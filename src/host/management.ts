@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { Service } from '@opencode/client/service';
-import { assessCompatibility, assessUpdateStatus, TESTED_OPENCODE, type Compatibility } from '../core/compatibility';
+import { assessCompatibility, assessUpdateStatus, TESTED_OPENCODE, type Compatibility, type UpdateRun } from '../core/compatibility';
 import { findOpenCode } from './binary';
 import { safeErrorText } from '../core/errors';
 import { modelKey } from '../core/models';
@@ -112,6 +112,8 @@ async function discoverIsLocalServer(): Promise<boolean> {
 export interface OverviewOptions {
   forceUpdateCheck?: boolean;
   opencodePath?: string;
+  /** The upgrade this window started, asked for once the versions are read. */
+  run?: () => UpdateRun | undefined;
   readInstalled?: () => Promise<string | undefined>;
   readLatest?: (force?: boolean) => Promise<{ version?: string; error?: string }>;
   isLocalServer?: () => Promise<boolean>;
@@ -161,12 +163,15 @@ export class Management {
       installed: installedVersion,
       latest: latestVersion,
       isLocalServer,
+      run: options.run?.(),
     });
     return {
       version,
       installedVersion,
       latestVersion,
       isLocalServer,
+      updateState: update.state,
+      updateLabel: update.label,
       updateSummary: update.summary,
       updateTone: update.tone,
       restartRequired: update.restartRequired,

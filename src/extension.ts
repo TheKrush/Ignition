@@ -18,6 +18,8 @@ import { folderProblem, isInsideReal, isNetworkPath, resolveInside } from './hos
 import { chatHtml } from './host/html';
 import { errorText, Hub, KEY, tabActivityState, type TabActivityState } from './host/hub';
 import { openSettings } from './settingsPanel';
+import { Management } from './host/management';
+import { OpenCodeUpdates } from './updates';
 import { ChangesReviewManager } from './changesPanel';
 import { Sidebar, type Node } from './sidebar';
 import { plain, type Attachment, type PickRequest, type Ui } from './host/ui';
@@ -708,6 +710,19 @@ export function activate(context: vscode.ExtensionContext): void {
     updateBadge();
     refreshTabIcons();
   });
+  const updates = new OpenCodeUpdates(
+    new Management(hub),
+    String(context.extension.packageJSON.version),
+    () => vscode.workspace.getConfiguration('ignition').get<string>('opencodePath', ''),
+    () => hub.directory,
+  );
+  // Which server answers changes only with the connection, so only then are the versions read again.
+  let wasReady = false;
+  hub.onDidChangeSessions(() => {
+    const ready = hub.connection.status === 'ready';
+    if (ready && !wasReady) void updates.read({ quiet: true }).catch((error) => log(`could not read the OpenCode versions: ${errorText(error)}`));
+    wasReady = ready;
+  });
   // A turn ending or a connection returning is when a waiting prompt can go.
   hub.onDidChangeSessions(() => void scheduler.tick());
   scheduler.onDidChange(() => sidebar.refresh());
@@ -899,7 +914,8 @@ export function activate(context: vscode.ExtensionContext): void {
       await context.workspaceState.update(FOLDER, chosen.uri.toString());
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }),
-    command('openSettings', () => openSettings(context, hub)),
+    updates,
+    command('openSettings', () => openSettings(context, hub, updates)),
     changesReview,
     command('managePermissions', async () => {
       try {

@@ -15,6 +15,7 @@
 * Congestion recovery goes on after you close a chat's tab. A notification offers **Open chat** and **Cancel recovery**, and the chat list marks recovering chats and can turn recovery off.
 * The **Agents** list shows when OpenCode is retrying for a subagent, with the attempt and the time of the next try, and why a subagent failed. **Draft a new assignment** writes a message about a failed subagent in the message box. Nothing is sent until you send it.
 * The Changes panel has a **Workspace** view: everything not committed in the Git repositories of the workspace, staged and not staged, grouped by repository. It also works in a folder that only contains repositories. It shows the files as they are now and does not say which chat changed them.
+* After **Update OpenCode in terminal**, Ignition says whether the update is installed, needs a restart, failed or could not be confirmed, and a status bar item offers the restart. The terminal stays open with its output.
 
 ### Changed
 
@@ -38,6 +39,7 @@
 * Pending messages show **More** only when the preview clips content.
 * Scheduled prompt countdowns round to the nearest minute, so a prompt due in 30 minutes no longer says 31.
 * Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
+* **Service & Updates** no longer says OpenCode is up to date when the installed version cannot be read.
 
 ### Known limits
 

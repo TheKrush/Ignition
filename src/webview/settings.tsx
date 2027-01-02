@@ -151,7 +151,7 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
             {data.updateTone && data.updateTone !== 'neutral' && (
               <>
                 <Pill tone={data.updateTone}>
-                  {data.restartRequired ? 'Restart required' : data.updateAvailable ? 'Update available' : 'Up to date'}
+                  {data.updateLabel}
                 </Pill>{' '}
               </>
             )}
@@ -164,10 +164,10 @@ function Overview({ data, act }: Actions & { data: OverviewData }) {
           </button>
           {data.restartRequired && (
             <button onClick={() => act({ type: 'restartServer' })}>
-              Restart OpenCode Server...
+              Restart to apply {data.installedVersion}...
             </button>
           )}
-          <button class="secondary" onClick={() => act({ type: 'update' })}>
+          <button class="secondary" disabled={data.updateState === 'updating'} onClick={() => act({ type: 'update' })}>
             Update OpenCode in terminal...
           </button>
           <button class="secondary" disabled={!connected} onClick={() => act({ type: 'reload' })}>
