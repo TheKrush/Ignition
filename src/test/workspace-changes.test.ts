@@ -262,16 +262,27 @@ test('a setting the user has as well is fine in a repository, but only with the 
     appendFileSync(join(path, '.git', 'config'), config);
     writeFileSync(join(path, 'a.txt'), 'two\n');
   }
-  const before = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
-  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: home });
-  const runner = gitRunner(git);
-  for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  const runner = atHome(home, () => gitRunner(git));
   const { changes } = changesOf([{ name: 'work', path: root }], runner);
   await changes.refresh(true);
   for (const [name, , read] of cases) assert.equal(named(changes, name).error === undefined, read, name);
   assert.ok(named(changes, 'same').files.some(({ file }) => file === 'a.txt'));
   assert.ok(existsSync(marker), "the user's own filter runs");
 });
+
+/** What `make` starts sees the Git configuration in `home` in place of this computer's. */
+function atHome<T>(home: string, make: () => T): T {
+  const before = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: home });
+  try {
+    return make();
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 const lfs = (() => {
   try {
@@ -286,12 +297,8 @@ test('reading a repository that uses Git LFS adds no file to it', { skip: !lfs &
   const root = folder(t);
   const home = folder(t);
   writeFileSync(join(home, '.gitconfig'), '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n');
-  const one = repository(join(root, 'one'), { 'a.bin': 'one\n', 'b.bin': 'one\n', '.gitattributes': '*.bin filter=lfs diff=lfs merge=lfs -text\n' });
-  const before = process.env.HOME;
-  process.env.HOME = home;
-  const runner = gitRunner(git);
-  if (before === undefined) delete process.env.HOME;
-  else process.env.HOME = before;
+  const one = atHome(home, () => repository(join(root, 'one'), { 'a.bin': 'one\n', 'b.bin': 'one\n', '.gitattributes': '*.bin filter=lfs diff=lfs merge=lfs -text\n' }));
+  const runner = atHome(home, () => gitRunner(git));
   // Git LFS keeps what it hashed under `.git/lfs`, as it does for the user's own commands.
   const listed = () => (readdirSync(one, { recursive: true }) as string[]).filter((name) => !name.startsWith(join('.git', 'lfs'))).sort();
   writeFileSync(join(one, 'a.bin'), 'two\n');
