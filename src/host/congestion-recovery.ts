@@ -51,6 +51,8 @@ interface Continuing {
   generation: number;
   submitting: boolean;
   accepted: boolean;
+  /** Its execution has been seen to start. */
+  started?: boolean;
 }
 
 interface SessionRecovery {
@@ -64,13 +66,28 @@ interface SessionRecovery {
   continuing?: Continuing;
   stopped?: string;
   generation: number;
+  /**
+   * An execution that recovery must leave alone, as it was stopped or is a continuation nobody wants any
+   * more: the one running now, or the next to start. Without this, its failure would begin a new wait.
+   */
+  ignored?: 'current' | 'next';
+  /** The user has been told that this episode goes on without an open tab. */
+  announced?: boolean;
+}
+
+interface CancelledDelivery {
+  sessionID: string;
+  /** The stopped-state generation it left behind. */
+  generation: number;
+  /** False when new input took over, which an interrupt would end as well. */
+  interrupt: boolean;
 }
 
 export class CongestionRecovery {
   private readonly sessions = new Map<string, SessionRecovery>();
   private readonly runs = new Map<string, Execution>();
-  /** In-flight synthetic submissions cancelled explicitly, mapped to the resulting stopped-state generation. */
-  private readonly cancelledDeliveries = new Map<string, number>();
+  /** In-flight synthetic submissions cancelled explicitly. */
+  private readonly cancelledDeliveries = new Map<string, CancelledDelivery>();
   private disposed = false;
 
   constructor(
@@ -101,6 +118,38 @@ export class CongestionRecovery {
 
   private refresh(): void {
     this.hub.postAll();
+    this.hub.sessionsChanged();
+  }
+
+  /**
+   * Known to be nobody's subagent. Whatever a subagent does after its job has reported is reported to
+   * its parent again, so one is never continued without the user watching it.
+   */
+  private standalone(sessionID: string): boolean {
+    return this.hub.parents.has(sessionID) && !this.hub.parents.get(sessionID);
+  }
+
+  /** Whether recovery may follow this conversation: it is open here, or it was turned on and stands alone. */
+  private follows(sessionID: string, state: SessionRecovery | undefined): boolean {
+    return !!this.hub.chatFor(sessionID) || (!!state?.enabled && this.standalone(sessionID));
+  }
+
+  /** Why the conversation cannot be continued, as far as this window can tell without asking OpenCode. */
+  private unavailable(sessionID: string): string | undefined {
+    const chat = this.hub.chatFor(sessionID);
+    // A view that is still reading the chat knows nothing of it yet, so it is judged as without one.
+    if (!chat?.has(sessionID) && this.standalone(sessionID)) return undefined;
+    if (!chat) return this.standalone(sessionID) ? undefined : 'Recovery stopped: the conversation is no longer open here.';
+    const { busy, blocked } = chat.state();
+    return chat.inFlight || chat.hasQueuedInput || busy || blocked ? 'Recovery stopped: the conversation is not idle and available.' : undefined;
+  }
+
+  /** Says once per episode that recovery goes on without an open tab. */
+  private announce(sessionID: string): void {
+    const state = this.sessions.get(sessionID);
+    if (this.disposed || !state || state.announced || !this.isBusy(sessionID) || this.hub.chatFor(sessionID)) return;
+    state.announced = true;
+    this.hub.onUnwatchedRecovery?.(sessionID);
   }
 
   private isModel(value: unknown): value is ModelRef {
@@ -139,6 +188,11 @@ export class CongestionRecovery {
     return !!state?.waiting || !!state?.continuing;
   }
 
+  /** Conversations waiting to be continued. One that is being continued counts as running. */
+  pending(): number {
+    return [...this.sessions.values()].filter((state) => state.waiting).length;
+  }
+
   private clearEpisode(state: SessionRecovery): void {
     if (state.waiting) this.cancelTimer(state.waiting.timer);
     state.waiting = undefined;
@@ -147,43 +201,51 @@ export class CongestionRecovery {
     state.attempts = 0;
     state.total = 0;
     state.lastProgressAt = undefined;
+    state.announced = undefined;
     state.generation++;
   }
 
-  /** Only an explicit cancel/disable/stop marks an in-flight synthetic submission for a later interrupt. */
-  private markCancelledDelivery(state: SessionRecovery): void {
+  /** Only an explicit cancel, disable, stop or new input marks an in-flight synthetic submission for withdrawal. */
+  private markCancelledDelivery(sessionID: string, state: SessionRecovery, interrupt = true): void {
     const continuing = state.continuing;
     if (!continuing?.submitting || continuing.accepted) return;
-    this.cancelledDeliveries.set(continuing.messageID, state.generation + 1);
+    this.cancelledDeliveries.set(continuing.messageID, { sessionID, generation: state.generation + 1, interrupt });
   }
 
-  private stopEpisode(sessionID: string, reason: string, disable: boolean): void {
+  /** What recovery itself started, or the user stopped, does not count as a new failure to recover from. */
+  private ignoreExecution(sessionID: string, state: SessionRecovery): void {
+    const { continuing } = state;
+    if (this.runs.has(sessionID) || this.hub.active.has(sessionID)) state.ignored = 'current';
+    else if (continuing && !continuing.started && (continuing.submitting || continuing.accepted)) state.ignored = 'next';
+  }
+
+  /**
+   * Ends an episode with a reason the user sees. The conversation stays opted in for later failures,
+   * unless it is no longer certain what OpenCode did or which conversation this is: then `disable`.
+   */
+  private stopEpisode(sessionID: string, reason: string, disable = false): void {
     const state = this.sessions.get(sessionID);
     if (!state) return;
+    const unwatched = this.isBusy(sessionID) && !this.hub.chatFor(sessionID);
+    if (state.continuing) this.ignoreExecution(sessionID, state);
     this.clearEpisode(state);
     state.stopped = reason;
     if (disable) state.enabled = false;
     this.refresh();
+    if (unwatched) this.hub.onUnwatchedRecovery?.(sessionID, reason);
   }
 
-  private finishEpisode(sessionID: string, state: SessionRecovery): void {
+  private finishEpisode(state: SessionRecovery): void {
     this.clearEpisode(state);
     state.stopped = undefined;
     this.refresh();
   }
 
   private exhaust(sessionID: string, state: SessionRecovery, reason: string): void {
-    this.stopEpisode(sessionID, `Recovery stopped: ${reason} (${state.total} continuations total). A new execution gets a fresh budget.`, false);
+    this.stopEpisode(sessionID, `Recovery stopped: ${reason} (${state.total} continuations total). A new execution gets a fresh budget.`);
   }
 
-  private stopActive(sessionID: string, reason: string): void {
-    const state = this.sessions.get(sessionID);
-    if (!state || (!state.waiting && !state.continuing)) return;
-    this.markCancelledDelivery(state);
-    this.stopEpisode(sessionID, reason, true);
-  }
-
-  /** Explicit conversation-level opt-in. It is in memory only and resets on reconnect/restart. */
+  /** Explicit conversation-level choice, kept until it is turned off or the connection ends. In memory only. */
   setEnabled(sessionID: string, enabled: boolean): void {
     let state = this.sessions.get(sessionID);
     if (enabled) {
@@ -195,22 +257,48 @@ export class CongestionRecovery {
         this.clearEpisode(state);
         state.enabled = true;
         state.stopped = undefined;
+        state.ignored = undefined;
       }
       this.refresh();
       return;
     }
     if (!state) return;
     const active = !!state.waiting || !!state.continuing;
-    this.markCancelledDelivery(state);
+    void this.withdraw(sessionID, state);
+    this.ignoreExecution(sessionID, state);
+    this.markCancelledDelivery(sessionID, state);
     this.clearEpisode(state);
     state.enabled = false;
     if (active) state.stopped = 'Recovery stopped: turned off.';
     this.refresh();
   }
 
-  /** Explicit cancel control during a recovery wait, or the existing Stop action. */
-  cancel(sessionID: string, reason = 'Recovery stopped: cancelled.'): void {
-    this.stopActive(sessionID, reason);
+  /**
+   * The user stopped the response or cancelled the wait. The episode ends without a notice, as they know,
+   * and what still runs is not recovered when it fails. The opt-in is a separate choice and stays.
+   */
+  cancel(sessionID: string): void {
+    const state = this.sessions.get(sessionID);
+    if (!state) return;
+    this.ignoreExecution(sessionID, state);
+    if (!this.isBusy(sessionID)) return;
+    void this.withdraw(sessionID, state);
+    this.markCancelledDelivery(sessionID, state);
+    this.finishEpisode(state);
+  }
+
+  /** An accepted continuation that has not started is taken out of the queue, where an interrupt does not reach it. */
+  private async withdraw(sessionID: string, { continuing }: SessionRecovery): Promise<void> {
+    const client = this.hub.client;
+    if (client && continuing?.accepted && !continuing.started) await this.stopDeliveredContinuation(client, sessionID, continuing.messageID);
+  }
+
+  /** `cancel` for a conversation with no open tab, whose continuation is interrupted from here. */
+  async stopUnwatched(sessionID: string): Promise<void> {
+    const client = this.hub.client;
+    const running = !!this.sessions.get(sessionID)?.continuing?.accepted;
+    this.cancel(sessionID);
+    if (running && client) await client.session.interrupt({ sessionID }, within(READ_TIMEOUT_MS));
   }
 
   dismissNotice(sessionID: string): void {
@@ -221,13 +309,25 @@ export class CongestionRecovery {
     this.refresh();
   }
 
-  /** User input, route changes, and stops end any active episode and turn recovery off for safety. */
-  onUserActivity(sessionID: string | undefined, reason: string): void {
-    if (sessionID) this.stopActive(sessionID, reason);
+  /** New input takes the place of a pending continuation. What it starts can be recovered in its turn. */
+  onUserInput(sessionID: string | undefined): void {
+    // What runs from here on is the user's, so a continuation cancelled before is no longer interrupted.
+    for (const delivery of this.cancelledDeliveries.values()) if (delivery.sessionID === sessionID) delivery.interrupt = false;
+    const state = sessionID === undefined ? undefined : this.sessions.get(sessionID);
+    if (!state) return;
+    if (state.waiting || state.continuing) {
+      void this.withdraw(sessionID!, state);
+      this.markCancelledDelivery(sessionID!, state, false);
+      this.finishEpisode(state);
+    }
+    state.ignored = undefined;
   }
 
   onRouteChange(sessionID: string | undefined, reason: string): void {
-    if (sessionID) this.stopActive(sessionID, reason);
+    const state = sessionID === undefined ? undefined : this.sessions.get(sessionID);
+    if (!sessionID || !state || !this.isBusy(sessionID)) return;
+    this.markCancelledDelivery(sessionID, state);
+    this.stopEpisode(sessionID, reason);
   }
 
   /** Stops and forgets recovery for a conversation that moved, was deleted, or left this window. */
@@ -239,20 +339,25 @@ export class CongestionRecovery {
     this.runs.delete(sessionID);
   }
 
-  /** A conversation that is no longer open in this window cannot be recovered here. */
+  /** A tab closing ends nothing for a conversation that stands alone. Any other is recovered only while open. */
   releaseIfUnwatched(sessionID: string | undefined): void {
     if (!sessionID || this.hub.chatFor(sessionID)) return;
-    this.forget(sessionID);
+    if (!this.sessions.get(sessionID)?.enabled || !this.standalone(sessionID)) return this.forget(sessionID);
+    // Afterwards, as the same event may yet end the episode, or another tab may be about to show it.
+    setTimeout(() => this.announce(sessionID), 0);
   }
 
   /** Connection loss/restart disarms everything; recovery is never resumed automatically. */
   disconnect(): void {
-    for (const state of this.sessions.values()) {
+    for (const [sessionID, state] of this.sessions) {
       state.lastSeq = undefined;
+      state.ignored = undefined;
       if (!state.enabled && !state.waiting && !state.continuing) continue;
+      const unwatched = this.isBusy(sessionID) && !this.hub.chatFor(sessionID);
       this.clearEpisode(state);
       state.enabled = false;
       state.stopped = 'Recovery stopped: OpenCode disconnected.';
+      if (unwatched) this.hub.onUnwatchedRecovery?.(sessionID, state.stopped);
     }
     this.runs.clear();
   }
@@ -265,18 +370,25 @@ export class CongestionRecovery {
     this.cancelledDeliveries.clear();
   }
 
-  /** One best-effort stop for a continuation accepted after the user had already cancelled. */
-  private async stopDeliveredContinuation(client: Client, sessionID: string, messageID: string): Promise<void> {
+  /**
+   * One best-effort stop for a continuation that arrived, or may have, after the user had cancelled it.
+   * Resolves to whether an interrupt was tried.
+   */
+  private async stopDeliveredContinuation(client: Client, sessionID: string, messageID: string, cancelled?: CancelledDelivery): Promise<boolean> {
     try {
       await client.session.inbox.cancel({ sessionID, inboxID: messageID }, within(READ_TIMEOUT_MS));
     } catch {
       // The item was already delivered or the inbox is unavailable; interrupt below is still attempted.
     }
+    // Input can have come while that was asked, so only now is it settled whose response would be interrupted.
+    this.cancelledDeliveries.delete(messageID);
+    if (!cancelled?.interrupt || this.disposed || this.hub.client !== client) return false;
     try {
       await client.session.interrupt({ sessionID }, within(READ_TIMEOUT_MS));
     } catch {
       // The connection may have gone away; the caller shows a check-the-conversation notice.
     }
+    return true;
   }
 
   /** Observes session events once per Hub event, after the chat tabs have applied them. */
@@ -294,31 +406,28 @@ export class CongestionRecovery {
     const activeEpisode = !!(state?.waiting || state?.continuing);
     switch (type) {
       case 'session.execution.started': {
-        if (state?.waiting) {
-          this.stopEpisode(sessionID, 'Recovery stopped: another execution started.', true);
-        }
-        if (this.hub.chatFor(sessionID)) {
-          this.runs.set(sessionID, {});
-        }
+        if (state) state.ignored = state.ignored === 'next' ? 'current' : undefined;
+        if (state?.continuing) state.continuing.started = true;
+        if (state?.waiting) this.stopEpisode(sessionID, 'Recovery stopped: another execution started.');
+        if (this.follows(sessionID, state)) this.runs.set(sessionID, {});
         return;
       }
       case 'session.step.started': {
-        if (!this.hub.chatFor(sessionID)) return;
-        if (state?.waiting) {
-          this.stopEpisode(sessionID, 'Recovery stopped: another execution started.', true);
-        }
+        if (!this.follows(sessionID, state)) return;
+        if (state?.waiting) this.stopEpisode(sessionID, 'Recovery stopped: another execution started.');
         const run = this.runs.get(sessionID) ?? {};
         run.assistantMessageID = typeof data.assistantMessageID === 'string' ? data.assistantMessageID : undefined;
         run.model = this.copyModel(data.model);
         run.agent = typeof data.agent === 'string' ? data.agent : undefined;
         this.runs.set(sessionID, run);
+        if (state?.continuing) state.continuing.started = true;
         if (state?.continuing && state.snapshot) {
           if (
             !run.model ||
             !sameRef(run.model, state.snapshot.model) ||
             (run.agent ?? undefined) !== state.snapshot.agent
           ) {
-            this.stopEpisode(sessionID, 'Recovery stopped: model, effort or agent changed.', true);
+            this.stopEpisode(sessionID, 'Recovery stopped: model, effort or agent changed.');
           }
         }
         return;
@@ -337,7 +446,7 @@ export class CongestionRecovery {
         if (activeEpisode && state?.snapshot) {
           const model = this.copyModel(data.model);
           if (!model || !sameRef(model, state.snapshot.model)) {
-            this.stopEpisode(sessionID, 'Recovery stopped: model or reasoning effort changed.', true);
+            this.stopEpisode(sessionID, 'Recovery stopped: model or reasoning effort changed.');
           }
         }
         return;
@@ -345,14 +454,14 @@ export class CongestionRecovery {
       case 'session.agent.selected': {
         if (activeEpisode && state?.snapshot) {
           if ((typeof data.agent === 'string' ? data.agent : undefined) !== state.snapshot.agent) {
-            this.stopEpisode(sessionID, 'Recovery stopped: agent changed.', true);
+            this.stopEpisode(sessionID, 'Recovery stopped: agent changed.');
           }
         }
         return;
       }
       case 'session.revert.staged':
       case 'session.revert.committed': {
-        if (activeEpisode) this.stopEpisode(sessionID, 'Recovery stopped: the conversation has a staged revert.', true);
+        if (activeEpisode) this.stopEpisode(sessionID, 'Recovery stopped: the conversation has a staged revert.');
         return;
       }
       case 'session.deleted': {
@@ -366,26 +475,22 @@ export class CongestionRecovery {
         return;
       }
       case 'session.inbox.enqueued': {
-        if (activeEpisode && data.item?.type === 'user') {
-          this.stopEpisode(sessionID, 'Recovery stopped: new or queued user input.', true);
-        }
+        if (data.item?.type === 'user') this.onUserInput(sessionID);
         return;
       }
       case 'session.execution.interrupted': {
         const hadRun = this.runs.delete(sessionID);
         if (activeEpisode && (hadRun || state?.continuing)) {
-          this.stopEpisode(sessionID, 'Recovery stopped: the execution was interrupted.', true);
+          this.stopEpisode(sessionID, 'Recovery stopped: the execution was interrupted.');
         }
+        if (state) state.ignored = undefined;
         return;
       }
       case 'session.execution.succeeded': {
         this.runs.delete(sessionID);
         if (!state) return;
-        if (state.waiting) {
-          this.stopEpisode(sessionID, 'Recovery stopped: the conversation completed.', true);
-        } else if (state.continuing || state.stopped) {
-          this.finishEpisode(sessionID, state);
-        }
+        if (state.ignored === 'current') state.ignored = undefined;
+        if (state.waiting || state.continuing || state.stopped) this.finishEpisode(state);
         return;
       }
       case 'session.execution.failed': {
@@ -400,9 +505,9 @@ export class CongestionRecovery {
   private handleFailure(sessionID: string, error: unknown, state: SessionRecovery | undefined): void {
     const run = this.runs.get(sessionID);
     this.runs.delete(sessionID);
-    const chat = this.hub.chatFor(sessionID);
-    if (!chat) return;
-    if (!state || !state.enabled) return;
+    const ignored = state?.ignored === 'current';
+    if (state && ignored) state.ignored = undefined;
+    if (!state || !state.enabled || ignored || !this.follows(sessionID, state)) return;
     // Only a failure belonging to a tracked execution can start or advance recovery. A duplicate or late
     // failure without a started execution is ignored even while a synthetic continuation is being tracked.
     if (!run) return;
@@ -414,13 +519,13 @@ export class CongestionRecovery {
     const eligible = !!classified && !!model && model.providerID === CONGESTION_PROVIDER_ID;
 
     if (state.snapshot && model && (!sameRef(model, state.snapshot.model) || (agent ?? undefined) !== state.snapshot.agent)) {
-      this.stopEpisode(sessionID, 'Recovery stopped: model, effort or agent changed.', true);
+      this.stopEpisode(sessionID, 'Recovery stopped: model, effort or agent changed.');
       return;
     }
 
     if (!eligible) {
       if (activeEpisode) {
-        this.stopEpisode(sessionID, 'Recovery stopped: the provider error was not eligible for congestion recovery.', true);
+        this.stopEpisode(sessionID, 'Recovery stopped: the provider error was not eligible for congestion recovery.');
       } else if (model?.providerID === CONGESTION_PROVIDER_ID && (error as { status?: unknown })?.status === 429) {
         const wait = (error as { retryAfterMs?: unknown }).retryAfterMs;
         state.stopped = typeof wait === 'number' && wait > MAX_CONGESTION_WAIT_MS
@@ -432,8 +537,8 @@ export class CongestionRecovery {
     }
 
     if (state.waiting) return; // A duplicate or late failure cannot create a second timer.
-    if (chat.hasQueuedInput) {
-      this.stopEpisode(sessionID, 'Recovery stopped: a queued user message is waiting.', true);
+    if (this.hub.chatFor(sessionID)?.hasQueuedInput) {
+      this.stopEpisode(sessionID, 'Recovery stopped: a queued user message is waiting.');
       return;
     }
 
@@ -474,6 +579,21 @@ export class CongestionRecovery {
     state.waiting = { attempt, at, timer, generation };
     state.stopped = undefined;
     this.refresh();
+    if (!this.hub.chatFor(sessionID)) void this.checkUnwatched(sessionID, generation);
+  }
+
+  /**
+   * Without an open tab nothing here knows what is queued, so OpenCode is asked. When it cannot say,
+   * the wait goes on: nothing is sent before the same question has been answered again.
+   */
+  private async checkUnwatched(sessionID: string, generation: number): Promise<void> {
+    const client = this.hub.client;
+    const inbox = await client?.session.inbox.list({ sessionID }, within(READ_TIMEOUT_MS)).catch(() => undefined);
+    if (this.disposed || this.sessions.get(sessionID)?.waiting?.generation !== generation) return;
+    if (Array.isArray(inbox) && inbox.length) {
+      return this.stopEpisode(sessionID, 'Recovery stopped: waiting work is already queued in the conversation.');
+    }
+    this.announce(sessionID);
   }
 
   private async continueSession(sessionID: string, generation: number): Promise<void> {
@@ -501,25 +621,24 @@ export class CongestionRecovery {
         ? tracked
         : undefined;
     };
-    const stop = (reason: string) => {
-      const tracked = current();
-      if (tracked) this.stopEpisode(sessionID, reason, true);
+    const stop = (reason: string, disable = false) => {
+      if (current()) this.stopEpisode(sessionID, reason, disable);
     };
 
-    if (snapshot.directory !== this.hub.directory) return stop('Recovery stopped: the conversation moved to another folder.');
-    const chat = this.hub.chatFor(sessionID);
-    if (!chat || chat.sessionID !== sessionID) return stop('Recovery stopped: the conversation is no longer open here.');
-    if (chat.inFlight || chat.hasQueuedInput || chat.state().busy || chat.state().blocked) {
-      return stop('Recovery stopped: the conversation is not idle and available.');
-    }
+    if (snapshot.directory !== this.hub.directory) return stop('Recovery stopped: the conversation moved to another folder.', true);
+    const problem = this.unavailable(sessionID);
+    if (problem) return stop(problem);
     const client = this.hub.client;
     if (!client || this.hub.connection.status !== 'ready') return stop('Recovery stopped: OpenCode is not connected.');
 
     try {
       const info = await client.session.get({ sessionID }, within(READ_TIMEOUT_MS));
       if (!current()) return;
-      if (info.id !== sessionID) return stop('Recovery stopped: the conversation identity changed.');
-      if (!this.hub.owns(info.location?.directory)) return stop('Recovery stopped: the conversation moved to another folder.');
+      if (info.id !== sessionID) return stop('Recovery stopped: the conversation identity changed.', true);
+      if (!this.hub.owns(info.location?.directory)) return stop('Recovery stopped: the conversation moved to another folder.', true);
+      // What this window remembers about its parent is not enough to go by while nobody is watching.
+      const delegated = () => !!info.parentID && !this.hub.chatFor(sessionID);
+      if (delegated()) return stop('Recovery stopped: the conversation belongs to another one.', true);
       if (info.revert) return stop('Recovery stopped: the conversation has a staged revert.');
       if (!info.model || !sameRef(info.model, snapshot.model)) return stop('Recovery stopped: model or reasoning effort changed.');
       if ((info.agent ?? undefined) !== snapshot.agent) return stop('Recovery stopped: agent changed.');
@@ -527,7 +646,7 @@ export class CongestionRecovery {
       const active = await client.session.active(within(READ_TIMEOUT_MS));
       if (!current()) return;
       if (!active || sessionID in active) return stop('Recovery stopped: the conversation is already running or could not be verified idle.');
-      if (this.hub.active.has(sessionID) || this.runs.has(sessionID) || chat.state().busy) {
+      if (this.hub.active.has(sessionID) || this.runs.has(sessionID)) {
         return stop('Recovery stopped: the conversation is already running.');
       }
 
@@ -535,9 +654,9 @@ export class CongestionRecovery {
       if (!current()) return;
       if (!Array.isArray(inbox) || inbox.length > 0) return stop('Recovery stopped: waiting work is already queued in the conversation.');
       if (this.hub.client !== client || this.hub.connection.status !== 'ready') return stop('Recovery stopped: OpenCode is not connected.');
-      if (chat.inFlight || chat.hasQueuedInput || chat.state().busy || chat.state().blocked) {
-        return stop('Recovery stopped: the conversation is not idle and available.');
-      }
+      const changed = this.unavailable(sessionID);
+      if (changed) return stop(changed);
+      if (delegated()) return stop('Recovery stopped: the conversation belongs to another one.', true);
 
       const tracked = current();
       if (!tracked) return;
@@ -564,28 +683,37 @@ export class CongestionRecovery {
           within(PROMPT_TIMEOUT_MS),
         );
       } catch (error) {
-        this.cancelledDeliveries.delete(messageID);
+        const uncertain = 'Recovery stopped: it is not known whether the continuation was delivered. Check the conversation before continuing.';
+        const refused = isRejection(error);
+        const cancelled = this.cancelledDeliveries.get(messageID);
         const live = current();
-        if (!live) return;
+        if (!live) {
+          if (!cancelled || refused || this.disposed || this.hub.client !== client) {
+            this.cancelledDeliveries.delete(messageID);
+            return;
+          }
+          // It may still run, though it was cancelled, and its failure must not start recovery again.
+          if (cancelled.interrupt && this.sessions.get(sessionID)?.generation === cancelled.generation) {
+            const unwatched = !this.hub.chatFor(sessionID);
+            this.stopEpisode(sessionID, uncertain, true);
+            if (unwatched) this.hub.onUnwatchedRecovery?.(sessionID, uncertain);
+          }
+          await this.stopDeliveredContinuation(client, sessionID, messageID, cancelled);
+          return;
+        }
+        this.cancelledDeliveries.delete(messageID);
         if (live.continuing) live.continuing.submitting = false;
-        if (isRejection(error)) return stop('Recovery stopped: OpenCode refused the recovery continuation.');
-        return stop('Recovery stopped: it is not known whether the continuation was delivered. Check the conversation before continuing.');
+        return refused ? stop('Recovery stopped: OpenCode refused the recovery continuation.') : stop(uncertain, true);
       }
       const acceptedMatches =
         !!accepted && (!accepted.sessionID || accepted.sessionID === sessionID) && (!accepted.id || accepted.id === messageID);
       if (!current()) {
-        const cancelledGeneration = this.cancelledDeliveries.get(messageID);
-        this.cancelledDeliveries.delete(messageID);
-        if (cancelledGeneration !== undefined && acceptedMatches && !this.disposed && this.hub.client === client) {
-          await this.stopDeliveredContinuation(client, sessionID, messageID);
+        const cancelled = this.cancelledDeliveries.get(messageID);
+        if (!cancelled || !acceptedMatches || this.disposed || this.hub.client !== client) this.cancelledDeliveries.delete(messageID);
+        else {
+          const interrupted = await this.stopDeliveredContinuation(client, sessionID, messageID, cancelled);
           const stopped = this.sessions.get(sessionID);
-          if (
-            stopped &&
-            !stopped.enabled &&
-            !stopped.waiting &&
-            !stopped.continuing &&
-            stopped.generation === cancelledGeneration
-          ) {
+          if (interrupted && stopped?.generation === cancelled.generation) {
             stopped.stopped = 'Recovery stopped: cancelled while submitting; the continuation was interrupted or may need checking.';
             this.refresh();
           }
@@ -595,10 +723,10 @@ export class CongestionRecovery {
       this.cancelledDeliveries.delete(messageID);
       if (tracked.continuing) tracked.continuing.submitting = false;
       if (accepted?.sessionID && accepted.sessionID !== sessionID) {
-        return stop('Recovery stopped: OpenCode returned an unexpected continuation record.');
+        return stop('Recovery stopped: OpenCode returned an unexpected continuation record.', true);
       }
       if (accepted?.id && accepted.id !== messageID) {
-        return stop('Recovery stopped: OpenCode returned an unexpected continuation record.');
+        return stop('Recovery stopped: OpenCode returned an unexpected continuation record.', true);
       }
       if (tracked.continuing) tracked.continuing.accepted = true;
       this.refresh();

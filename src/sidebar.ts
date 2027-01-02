@@ -115,16 +115,16 @@ export class Sidebar implements vscode.TreeDataProvider<Node>, vscode.TreeDragAn
     // A waiting chat appears twice, and each row needs its own id.
     item.id = node.groupID === 'attention' ? `attention:${row.id}` : row.id;
     const pinned = this.org.pinned.includes(row.id);
-    item.contextValue = row.archived ? 'ignition.chat.archived' : pinned ? 'ignition.chat.pinned' : 'ignition.chat';
-    const state = row.waiting ? 'needs your answer' : row.busy ? 'running' : ageOf(row.updated);
+    item.contextValue = row.archived ? 'ignition.chat.archived' : `ignition.chat${pinned ? '.pinned' : ''}${row.recovery ? '.recovery' : ''}`;
+    const state = row.waiting ? 'needs your answer' : row.recovery === 'active' ? 'recovering' : row.busy ? 'running' : ageOf(row.updated);
     const scheduled = this.hub.scheduler?.forSession(row.id).filter(isActive) ?? [];
     const trouble = scheduled.some((entry) => entry.status === 'failed' || entry.status === 'missed');
     const note = trouble ? 'scheduled prompt not sent' : scheduled.length ? `${scheduled.length} scheduled` : '';
     item.description = note ? `${state} · ${note}` : state;
-    item.tooltip = `${row.title}\n${new Date(row.updated).toLocaleString()}`;
+    item.tooltip = `${row.title}\n${new Date(row.updated).toLocaleString()}${row.recovery ? '\nCongestion recovery is on. Right-click to turn it off.' : ''}`;
     item.iconPath = row.waiting
       ? new vscode.ThemeIcon('bell', new vscode.ThemeColor('editorWarning.foreground'))
-      : new vscode.ThemeIcon(row.busy ? 'loading~spin' : pinned ? 'pinned' : 'comment');
+      : new vscode.ThemeIcon(row.busy || row.recovery === 'active' ? 'loading~spin' : pinned ? 'pinned' : 'comment');
     item.command = { command: 'ignition.openChat', title: 'Open', arguments: [row.id] };
     return item;
   }

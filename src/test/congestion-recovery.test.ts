@@ -464,11 +464,12 @@ test('a route change between timer fire and accepted continuation stops recovery
     await until(() => named(calls, 'session.synthetic').length === 1);
     hub.onEvent({ type: 'session.model.selected', data: { sessionID: 'ses_1', model: { ...GLM, variant: 'high' } } });
     const stopped = hub.recovery.view('ses_1');
-    assert.equal(stopped.enabled, false);
+    assert.equal(stopped.enabled, true);
     assert.match(stopped.stopped ?? '', /reasoning effort/);
     reply.resolve({ id: named(calls, 'session.synthetic')[0].id, sessionID: 'ses_1' });
     await settle();
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
+    failExecution(hub);
+    assert.equal(hub.recovery.view('ses_1').waiting, undefined, 'the abandoned continuation is not recovered when it fails');
     assert.equal(named(calls, 'session.synthetic').length, 1);
     assert.equal(timers.count(), 0);
   } finally {
@@ -477,6 +478,8 @@ test('a route change between timer fire and accepted continuation stops recovery
 });
 
 test('revalidation stops before synthetic when the conversation changed while waiting', async () => {
+  // Which conversation this is must be certain for the choice to stand.
+  const uncertain = new Set(['moved folder', 'identity changed']);
   const cases: Array<[string, RegExp, (client: any, info: any) => void]> = [
     ['model or effort changed', /model or reasoning effort/, (client, info) => {
       client.session.get = async () => ({ ...(await info()), model: { ...GLM, variant: 'high' } });
@@ -519,7 +522,7 @@ test('revalidation stops before synthetic when the conversation changed while wa
       timers.fire();
       await until(() => !!hub.recovery.view('ses_1').stopped);
       assert.match(hub.recovery.view('ses_1').stopped ?? '', reason, name);
-      assert.equal(hub.recovery.view('ses_1').enabled, false, name);
+      assert.equal(hub.recovery.view('ses_1').enabled, !uncertain.has(name), name);
       assert.equal(named(calls, 'session.synthetic').length, 0, name);
       assert.equal(timers.count(), 0, name);
     } finally {
@@ -557,7 +560,7 @@ test('an unexpected accepted continuation record and an accepted continuation wi
     assert.equal(second.timers.count(), 0);
     await second.chat.stop();
     assert.equal(second.hub.recovery.isBusy('ses_1'), false);
-    assert.equal(second.hub.recovery.view('ses_1').enabled, false);
+    assert.equal(second.hub.recovery.view('ses_1').enabled, true);
     assert.equal(named(second.calls, 'session.interrupt').length, 1);
     assert.equal(named(second.calls, 'session.synthetic').length, 1);
   } finally {
@@ -565,7 +568,7 @@ test('an unexpected accepted continuation record and an accepted continuation wi
   }
 });
 
-test('a failed switch to another tab releases the previous conversation recovery', async () => {
+test('a failed switch to another tab leaves the previous conversation recovering', async () => {
   const { chat, hub, client, timers } = await setup();
   try {
     await enable(chat);
@@ -577,8 +580,8 @@ test('a failed switch to another tab releases the previous conversation recovery
       return original(input);
     };
     await chat.open('ses_2');
-    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: false });
-    assert.equal(timers.count(), 0);
+    assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 1);
+    assert.equal(timers.count(), 1);
   } finally {
     hub.dispose();
   }
@@ -615,12 +618,11 @@ test('cancelling a wait, turning recovery off, and stopping an active continuati
     await enable(chat);
     failExecution(hub);
     await chat.handle({ type: 'cancelCongestionRecovery' });
-    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: false, stopped: 'Recovery stopped: cancelled.' });
+    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: true }, 'cancelling one wait is not turning recovery off');
     assert.equal(timers.count(), 0);
     await settle();
     assert.equal(named(calls, 'session.synthetic').length, 0);
 
-    await enable(chat);
     failExecution(hub);
     await chat.handle({ type: 'setCongestionRecovery', enabled: false });
     assert.deepEqual(hub.recovery.view('ses_1'), { enabled: false, stopped: 'Recovery stopped: turned off.' });
@@ -631,10 +633,7 @@ test('cancelling a wait, turning recovery off, and stopping an active continuati
     timers.fire();
     await until(() => named(calls, 'session.synthetic').length === 1);
     await chat.stop();
-    const stopped = hub.recovery.view('ses_1');
-    assert.equal(stopped.enabled, false);
-    assert.equal(stopped.continuing, undefined);
-    assert.match(stopped.stopped ?? '', /stopped by you/);
+    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: true });
     assert.equal(named(calls, 'session.interrupt').length, 1);
     assert.equal(named(calls, 'session.synthetic').length, 1);
   } finally {
@@ -673,9 +672,7 @@ test('manual input, queued input, and route changes stop recovery without contin
       type: 'session.inbox.enqueued',
       data: { sessionID: 'ses_1', inboxID: 'u1', item: { type: 'user', delivery: 'queue', payload: { text: 'manual' } } },
     });
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
-    assert.equal(hub.recovery.view('ses_1').waiting, undefined);
-    assert.match(hub.recovery.view('ses_1').stopped ?? '', /user input/);
+    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: true });
     assert.equal(timers.count(), 0);
     assert.equal(chat.hasQueuedInput, true, 'queued user work is preserved');
     hub.onEvent({ type: 'session.inbox.delivered', data: { sessionID: 'ses_1', inboxID: 'u1' } });
@@ -686,7 +683,7 @@ test('manual input, queued input, and route changes stop recovery without contin
       data: { sessionID: 'ses_1', inboxID: 'u2', item: { type: 'user', delivery: 'queue', payload: { text: 'next' } } },
     });
     failExecution(hub);
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
+    assert.equal(hub.recovery.view('ses_1').enabled, true);
     assert.match(hub.recovery.view('ses_1').stopped ?? '', /queued user message/);
     assert.equal(timers.count(), 0);
     assert.equal(named(calls, 'session.synthetic').length, 0);
@@ -698,14 +695,14 @@ test('manual input, queued input, and route changes stop recovery without contin
       type: 'session.model.selected',
       data: { sessionID: 'ses_1', model: { ...GLM, variant: 'high' } },
     });
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
+    assert.equal(hub.recovery.view('ses_1').enabled, true);
     assert.match(hub.recovery.view('ses_1').stopped ?? '', /reasoning effort/);
     assert.equal(timers.count(), 0);
 
     await enable(chat);
     failExecution(hub);
     hub.onEvent({ type: 'session.agent.selected', data: { sessionID: 'ses_1', agent: 'free' } });
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
+    assert.equal(hub.recovery.view('ses_1').enabled, true);
     assert.match(hub.recovery.view('ses_1').stopped ?? '', /agent changed/);
     assert.equal(timers.count(), 0);
     await settle();
@@ -724,15 +721,12 @@ test('session replacement, reversion, deletion, and host disposal stop recovery'
     failExecution(hub);
     assert.equal(timers.count(), 1);
     await chat.open('ses_2');
-    assert.deepEqual(hub.recovery.view('ses_1'), { enabled: false });
-    assert.equal(timers.count(), 0);
-    assert.equal(named(calls, 'session.synthetic').length, 0);
+    assert.equal(hub.recovery.view('ses_1').waiting?.attempt, 1, 'the chat left behind goes on waiting');
 
     await chat.open('ses_1');
-    await enable(chat);
-    failExecution(hub);
+    assert.equal(chat.state().recovery?.waiting?.attempt, 1);
     hub.onEvent({ type: 'session.revert.staged', data: { sessionID: 'ses_1', revert: { messageID: 'm1' } } });
-    assert.equal(hub.recovery.view('ses_1').enabled, false);
+    assert.equal(hub.recovery.view('ses_1').enabled, true);
     assert.match(hub.recovery.view('ses_1').stopped ?? '', /staged revert/);
     assert.equal(timers.count(), 0);
 
@@ -784,7 +778,7 @@ test('a refused synthetic submission stops recovery with a clear refusal', async
     timers.fire();
     await until(() => !!hub.recovery.view('ses_1').stopped);
     const view = hub.recovery.view('ses_1');
-    assert.equal(view.enabled, false);
+    assert.equal(view.enabled, true);
     assert.match(view.stopped ?? '', /refused/);
     assert.equal(named(calls, 'session.synthetic').length, 1);
     assert.equal(timers.count(), 0);

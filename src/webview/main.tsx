@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { orderPendingItems } from '../core/pending';
-import { presentTurns, withoutPendingFailure } from '../core/presentation';
+import { presentTurns, recovering, withoutPendingFailure } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type SubagentView, type ViewState } from '../core/protocol';
@@ -235,8 +235,8 @@ function RecoveryToggle({ state }: { state: ViewState }) {
       aria-label="Recover from provider congestion"
       title={
         enabled
-          ? 'Recovery from confirmed upstream provider congestion is on for this conversation. Turn off to stop waiting.'
-          : 'Recovery is off. Enable for this conversation after confirmed OpenRouter upstream provider congestion. Resets on disconnect or reload. Never changes the route or recovers personal allowance or ordinary errors.'
+          ? `Recovery from confirmed OpenRouter upstream congestion is on for this conversation. ${state.parentSessionID ? 'It works only while this subagent is open, and each continuation reports to the chat that started it again.' : 'It stays on when you send, stop or close the tab.'} It turns off when OpenCode disconnects or the window reloads. Select to turn it off and end any wait.`
+          : `Recovery is off. Turn it on to continue this conversation after confirmed OpenRouter upstream congestion. ${state.parentSessionID ? 'For a subagent it works only while this chat is open, and each continuation reports to the chat that started it again. ' : ''}It never changes the model or recovers from personal allowance or ordinary errors.`
       }
       disabled={!ready || !!state.blocked}
       onClick={() => post({ type: 'setCongestionRecovery', enabled: !enabled })}
@@ -252,7 +252,7 @@ function RecoveryToggle({ state }: { state: ViewState }) {
 /** Why recovery gave up, until the user has seen it. What it is doing meanwhile is on the working line. */
 function RecoveryStopped({ state }: { state: ViewState }) {
   const stopped = state.recovery?.stopped;
-  if (!stopped || isAway(state) || state.recovery?.waiting || state.recovery?.continuing) return null;
+  if (!stopped || isAway(state) || recovering(state.recovery)) return null;
   return (
     <div class="recovery-status stopped">
       <span role="status">{stopped}</span>
@@ -621,11 +621,17 @@ function subagentStatusLabel(item: SubagentView): string {
     if (item.waiting === 'question') return 'Needs answer';
     return 'Needs approval';
   }
-  if (item.status === 'running') return 'Running';
+  if (item.status === 'running') return item.retry ? (item.congested ? 'Provider congested' : 'Waiting to retry') : 'Running';
   if (item.status === 'completed') return 'Completed';
-  if (item.status === 'failed') return 'Failed';
+  if (item.status === 'failed') return item.congested ? 'Failed: provider congested' : 'Failed';
   if (item.status === 'interrupted') return 'Interrupted';
   return 'Unknown';
+}
+
+/** OpenCode tries again by itself, so this only says when. */
+function subagentRetryNote(retry: NonNullable<SubagentView['retry']>, now: number): string {
+  const wait = retry.at !== undefined && retry.at > now ? `next try in ${formatDurationShort(retry.at - now + 999)}` : 'trying again';
+  return ['OpenCode retries', retry.attempt !== undefined && `attempt ${retry.attempt}`, wait].filter(Boolean).join(' · ');
 }
 
 function subagentGlyph(status: SubagentView['status']): string {
@@ -719,14 +725,18 @@ function SubagentsBody({
   error,
   disconnected,
   now,
+  sessionID,
   onSelect,
+  onDraft,
 }: {
   items: readonly SubagentView[];
   loading: boolean;
   error?: string;
   disconnected: boolean;
   now: number;
+  sessionID?: string;
   onSelect: (sessionID: string) => void;
+  onDraft: (sessionID: string) => void;
 }) {
   if (error || disconnected) {
     return (
@@ -754,26 +764,39 @@ function SubagentsBody({
             : undefined;
         const identityParts = [item.model, item.agent].filter(Boolean);
         const statusParts = [subagentStatusLabel(item), elapsed].filter(Boolean);
+        const tone = item.retry ? 'retrying' : item.status;
         return (
           <li key={item.id} class="agent-list-item">
             <button
               type="button"
-              class={`agent-row ${item.status}`}
-              title={`Open subagent conversation: ${item.title}${item.agent ? `\nAgent: ${item.agent}` : ''}`}
+              class={`agent-row ${tone}`}
+              title={[`Open subagent conversation: ${item.title}`, item.agent && `Agent: ${item.agent}`, item.retry?.reason ?? item.failure].filter(Boolean).join('\n')}
               onClick={() => onSelect(item.id)}
             >
-              <span class={`agent-glyph ${item.status}`} aria-hidden="true">
+              <span class={`agent-glyph ${tone}`} aria-hidden="true">
                 {subagentGlyph(item.status)}
               </span>
               <span class="agent-info">
                 <span class="agent-title">{item.title}</span>
                 {identityParts.length > 0 && <span class="agent-meta-primary">{identityParts.join(' · ')}</span>}
                 <span class="agent-meta-status">{statusParts.join(' · ')}</span>
+                {item.retry && <span class="agent-meta-status">{subagentRetryNote(item.retry, now)}</span>}
+                {item.failure && !item.congested && <span class="agent-meta-status">{item.failure}</span>}
               </span>
               <span class="agent-chevron" aria-hidden="true">
                 {'\u203A'}
               </span>
             </button>
+            {item.status === 'failed' && item.parentID === sessionID && (
+              <button
+                type="button"
+                class="agent-draft"
+                title="Writes a message in the composer asking this chat to delegate what is left as a new assignment. Nothing is sent until you send it."
+                onClick={() => onDraft(item.id)}
+              >
+                Draft a new assignment
+              </button>
+            )}
           </li>
         );
       })}
@@ -937,7 +960,7 @@ function SubagentInspector({
     if (!open) return;
     setLoading(true);
     post({ type: 'listSubagents' });
-  }, [open, state.sessionID, running, waiting, total]);
+  }, [open, state.sessionID, running, waiting, total, state.agentsNews]);
 
   useEffect(() => {
     if (!open) return;
@@ -985,6 +1008,7 @@ function SubagentInspector({
   if (!visible) return null;
 
   const failed = state.agentsFailed ?? 0;
+  const retrying = state.agentsRetrying ?? 0;
   const agents = (count: number) => `${count} ${count === 1 ? 'agent' : 'agents'}`;
   const tone = waiting > 0 ? 'waiting' : running > 0 ? 'running' : failed > 0 ? 'failed' : state.agentsDone ? 'done' : '';
   const chipLabel =
@@ -1018,6 +1042,7 @@ function SubagentInspector({
           </span>
         )}
         <span>{chipLabel}</span>
+        {retrying > 0 && <span class="agents-retrying">{retrying} retrying</span>}
         {failed > 0 && tone !== 'failed' && <span class="agents-failed">{failed} failed</span>}
       </button>
       {!wide && open && (
@@ -1047,9 +1072,14 @@ function SubagentInspector({
             error={error}
             disconnected={disconnected}
             now={now}
+            sessionID={state.sessionID}
             onSelect={(id) => {
               setOpen(false);
               post({ type: 'openChat', sessionID: id });
+            }}
+            onDraft={(id) => {
+              setOpen(false);
+              post({ type: 'draftRedelegation', sessionID: id });
             }}
           />
         </div>
@@ -1111,7 +1141,7 @@ function DetailPanel({
     if (tab !== 'agents') return;
     setLoading(true);
     post({ type: 'listSubagents' });
-  }, [tab, state.sessionID, state.agentsRunning, state.agentsWaiting, state.agentsTotal]);
+  }, [tab, state.sessionID, state.agentsRunning, state.agentsWaiting, state.agentsTotal, state.agentsNews]);
 
   useEffect(() => {
     if (tab !== 'agents') return;
@@ -1188,7 +1218,9 @@ function DetailPanel({
             error={error}
             disconnected={disconnected}
             now={now}
+            sessionID={state.sessionID}
             onSelect={(id) => post({ type: 'openChat', sessionID: id })}
+            onDraft={(id) => post({ type: 'draftRedelegation', sessionID: id })}
           />
         )}
       </div>
@@ -1771,7 +1803,7 @@ function Pending({
 
   return (
     <div class="pending">
-      {(state.compacting || state.busy || (state.recovery?.waiting && !isAway(state))) && (
+      {(state.compacting || state.busy || (recovering(state.recovery) && !isAway(state))) && (
         <Working state={state} items={items} heard={heard} reason={reason} />
       )}
       <RecoveryStopped state={state} />
@@ -1916,8 +1948,7 @@ function App() {
   }, [state.busy]);
 
   const turns = presentTurns(items);
-  const recovering = !isAway(state) && !!(state.recovery?.waiting || state.recovery?.continuing);
-  const { items: shown, reason } = recovering ? withoutPendingFailure(turns) : { items: turns, reason: undefined };
+  const { items: shown, reason } = !isAway(state) && recovering(state.recovery) ? withoutPendingFailure(turns) : { items: turns, reason: undefined };
   // A response gets one footer, under its last step, once it has stopped.
   const copyable = (index: number) => {
     const item = shown[index];

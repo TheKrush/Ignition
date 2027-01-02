@@ -158,17 +158,22 @@ const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕',
 function Tool({ part }: { part: ToolPart }) {
   const input = part.input;
   const file = [input.filePath, input.path, input.file].find((value) => typeof value === 'string') as string | undefined;
-  const summary = file ?? [input.description, input.command, input.pattern, input.query, input.url].find((value) => typeof value === 'string');
+  const command = typeof input.command === 'string' ? input.command : undefined;
+  const described = typeof input.description === 'string' && input.description ? input.description : undefined;
+  const summary = file ?? [command, input.pattern, input.query, input.url, described].find((value) => typeof value === 'string');
+  // The model's own words for a command never stand in for the command.
+  const note = summary === command ? described : undefined;
   // A command that ended with an error code still ran, so OpenCode counts the call as completed.
   const status = part.denied ? 'blocked' : part.exit !== undefined ? 'error' : part.status;
   const verdict = part.denied === 'declined' ? 'Declined' : part.denied ? 'Blocked' : part.exit !== undefined ? `Exit code ${part.exit}` : part.status === 'error' ? 'Failed' : undefined;
   return (
     <details class={`tool ${status}`}>
-      <summary title={typeof input.command === 'string' ? input.command : undefined}>
+      <summary title={command}>
         <span class="status" role="img" aria-label={status}>
           {STATUS[status]}
         </span>
         <b>{part.name}</b>
+        {note && <span class="described">{note}</span>}
         {summary ? <span class="summary">{String(summary)}</span> : null}
         <span class="facts">
           {verdict && <span class={`badge ${part.denied ? 'blocked' : 'failed'}`}>{verdict}</span>}
@@ -199,7 +204,8 @@ function Thought({ part, final }: { part: TextPart; final: boolean }) {
 
 /** One line for what was done between two pieces of the reply; collapsed by default except on failure. */
 function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
-  const status = block.live ? 'running' : block.failed ? 'error' : 'completed';
+  const calls = block.parts.filter((part) => part.type === 'tool').length;
+  const status = block.live ? 'running' : block.failed ? 'error' : calls && block.denied === calls ? 'blocked' : 'completed';
   // Once the user has opened or closed it, their choice stands across streaming updates.
   const [chosen, setChosen] = useState<boolean>();
   const open = chosen ?? block.failed > 0;
@@ -214,6 +220,7 @@ function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
           {activitySummary(block.parts, duration)}
         </span>
         {block.failed > 0 && <span class="failed">{block.failed} failed</span>}
+        {block.exits > 0 && <span class="failed">{block.exits} exited with an error</span>}
         {block.denied > 0 && <span class="blocked">{block.denied} blocked</span>}
       </summary>
       <div class="steps">

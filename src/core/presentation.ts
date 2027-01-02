@@ -1,5 +1,5 @@
 // How finished turns read in a chat. Pure functions over the transcript; the webview renders the result.
-import { RECOVERY_CONTINUATION_DESCRIPTION } from './congestion';
+import { RECOVERY_CONTINUATION_DESCRIPTION, type CongestionRecoveryView } from './congestion';
 import { DECLINED, type Item } from './transcript';
 
 /** An error that only says the step was cut short, not that something went wrong. */
@@ -76,6 +76,14 @@ function foldRecovered<T extends Item>(items: readonly T[]): T[] {
     } else shown.push({ ...item, recovered: { times: 1, errors } });
   }
   return shown;
+}
+
+/**
+ * Whether recovery is at work on a failure. The same answer hides the failure and shows the line that
+ * stands in for it, so that one is never gone without the other.
+ */
+export function recovering(recovery: CongestionRecoveryView | undefined): boolean {
+  return !!(recovery?.waiting || recovery?.continuing);
 }
 
 /**

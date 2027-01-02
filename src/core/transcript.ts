@@ -243,7 +243,7 @@ export function responseDuration(steps: readonly Item[], turnStartedAt?: number)
 export type Block =
   | { kind: 'text'; key: string; part: TextPart; final: boolean }
   /** Thinking and tool calls between two pieces of reply text, across steps. */
-  | { kind: 'activity'; key: string; parts: (TextPart | ToolPart)[]; live: boolean; failed: number; denied: number }
+  | { kind: 'activity'; key: string; parts: (TextPart | ToolPart)[]; live: boolean; failed: number; denied: number; exits: number }
   | { kind: 'error'; key: string; text: string };
 
 /** `running`: the chat is busy and this is its latest reply, so more may follow between steps. */
@@ -259,7 +259,7 @@ export function responseBlocks(steps: readonly AssistantItem[], running = false)
       }
       let last = blocks[blocks.length - 1];
       if (last?.kind !== 'activity') {
-        last = { kind: 'activity', key, parts: [], live: false, failed: 0, denied: 0 };
+        last = { kind: 'activity', key, parts: [], live: false, failed: 0, denied: 0, exits: 0 };
         blocks.push(last);
       }
       // Part keys restart with each step, and a group can span several.
@@ -267,6 +267,7 @@ export function responseBlocks(steps: readonly AssistantItem[], running = false)
       if (part.type === 'tool') {
         if (part.denied) last.denied++;
         else if (part.status === 'error') last.failed++;
+        else if (part.exit !== undefined) last.exits++;
         if (part.status === 'running' || part.status === 'pending') last.live = true;
       }
     }

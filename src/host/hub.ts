@@ -14,6 +14,7 @@ import type { Client, ServerEvent } from './connection';
 import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
+import { WorkerTroubles } from './workers';
 import type { ApprovalDiagnostics, ApprovalReason } from './approval-diagnostics';
 import type { StepDiagnostics } from './step-diagnostics';
 
@@ -24,6 +25,8 @@ export interface SessionSummary {
   busy: boolean;
   waiting: boolean;
   archived?: boolean;
+  /** What congestion recovery is set to do for it in this window. */
+  recovery?: 'on' | 'active';
 }
 
 const PAGE = 100;
@@ -109,6 +112,11 @@ export class Hub {
   scheduler?: Scheduler;
   /** Opt-in single-conversation recovery after confirmed congestion exhausts native retries. */
   readonly recovery: CongestionRecovery;
+  private readonly workers = new WorkerTroubles();
+  /** Counts what `workers` learned, so that an open list of subagents knows to ask again. */
+  workerNews = 0;
+  /** Recovery goes on in a chat with no open tab, or has ended there for the reason given. */
+  onUnwatchedRecovery?: (sessionID: string, stopped?: string) => void;
   connection: ViewState['connection'];
   permissions: PermissionView[] = [];
   forms: FormView[] = [];
@@ -198,6 +206,27 @@ export class Hub {
     this.recovery.releaseIfUnwatched(sessionID);
   }
 
+  titleOf(sessionID: string): string | undefined {
+    return this.titles.get(sessionID);
+  }
+
+  /** Ends what congestion recovery is doing in a chat, whether or not it has an open tab. */
+  async cancelRecovery(sessionID: string, turnOff = false): Promise<void> {
+    const chat = [...this.chats].find((open) => open.has(sessionID));
+    try {
+      if (chat && turnOff) await chat.handle({ type: 'setCongestionRecovery', enabled: false });
+      else if (chat) await chat.handle({ type: 'cancelCongestionRecovery' });
+      else {
+        const stopping = this.recovery.stopUnwatched(sessionID);
+        if (turnOff) this.recovery.setEnabled(sessionID, false);
+        await stopping;
+      }
+    } catch (error) {
+      this.ui.log(`could not stop a recovery continuation: ${errorText(error)}`);
+      this.ui.notify('Recovery was stopped, but OpenCode did not confirm that the response stopped. Open the chat to check.');
+    }
+  }
+
   /** Fires when the session list needs to be read again. */
   onDidChangeSessions(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -250,6 +279,8 @@ export class Hub {
     this.client = client;
     this.connectionGeneration++;
     this.parents.clear();
+    // What was missed while disconnected may have ended any of it.
+    this.workers.clear();
     this.lastPending = [];
     this.requestsLoad++;
     clearTimeout(this.requestTimer);
@@ -411,6 +442,11 @@ export class Hub {
       busy: this.active.has(session.id) || this.runningAgents(session.id) > 0,
       waiting: waiting.some((id) => this.belongsTo(id, session.id)),
       archived: !!session.time.archived,
+      ...(this.recovery.isBusy(session.id)
+        ? { recovery: 'active' as const }
+        : this.recovery.view(session.id).enabled
+          ? { recovery: 'on' as const }
+          : {}),
     }));
   }
 
@@ -562,7 +598,7 @@ export class Hub {
 
   private inUse(sessionID: string): boolean {
     const asking = [...this.permissions, ...this.forms];
-    return this.active.has(sessionID) || this.runningAgents(sessionID) > 0 || asking.some((request) => this.belongsTo(request.sessionID, sessionID));
+    return this.active.has(sessionID) || this.recovery.isBusy(sessionID) || this.runningAgents(sessionID) > 0 || asking.some((request) => this.belongsTo(request.sessionID, sessionID));
   }
 
   /** Archives or restores one at a time, and says which did not go through and why it stopped. */
@@ -629,6 +665,11 @@ export class Hub {
   /** How many subagents below this chat are running. */
   runningAgents(sessionID: string): number {
     return [...this.active].filter((id) => id !== sessionID && this.belongsTo(id, sessionID)).length;
+  }
+
+  /** How many subagents below this chat wait for OpenCode to try their request again. */
+  retryingAgents(sessionID: string): number {
+    return [...this.active].filter((id) => id !== sessionID && this.workers.get(id)?.retry && this.belongsTo(id, sessionID)).length;
   }
 
   /** How many distinct subagents below this chat are waiting on a permission or question. */
@@ -706,6 +747,7 @@ export class Hub {
       else if (child.outcome === 'interrupted') status = 'interrupted';
       else if (endedAt !== undefined) status = 'completed';
 
+      const trouble = this.workers.get(id);
       const modelRef =
         child.model?.providerID && child.model?.id
           ? { providerID: String(child.model.providerID), id: String(child.model.id), ...(child.model.variant ? { variant: String(child.model.variant) } : {}) }
@@ -721,6 +763,9 @@ export class Hub {
         ...(startedAt !== undefined ? { startedAt } : {}),
         ...(endedAt !== undefined ? { endedAt } : {}),
         ...(waiting ? { waiting } : {}),
+        ...(status === 'running' && trouble?.retry ? { retry: trouble.retry } : {}),
+        ...(status === 'failed' && trouble?.failure ? { failure: trouble.failure } : {}),
+        ...(((status === 'running' && trouble?.retry) || status === 'failed') && trouble?.congested ? { congested: true } : {}),
         parentID: typeof child.parentID === 'string' ? child.parentID : sessionID,
       });
     }
@@ -1159,8 +1204,10 @@ export class Hub {
     this.recovery.observe(type, data, event.durable?.seq);
     this.diagnostic(() => this.stepDiagnostics?.observe(type, data));
     if (type === 'session.execution.succeeded') this.scheduler?.completedTurn(data.sessionID);
-    // A subagent starting or finishing changes what its chat shows.
-    if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
+    const news = this.workers.observe(type, data);
+    if (news) this.workerNews++;
+    // A subagent starting, waiting to try again or finishing changes what its chat shows.
+    if ((news || type.startsWith('session.execution.')) && this.parents.get(data.sessionID)) {
       this.chats.forEach((chat) => {
         if (!chat.sessionID || !this.belongsTo(data.sessionID, chat.sessionID)) return;
         chat.postState();
@@ -1230,6 +1277,7 @@ export class Hub {
     pendingRequests: number;
     queuedMessages: number;
     imminentSchedules: number;
+    recovering: number;
   } {
     // The same chat can be open in more than one place.
     const queued = new Map<string | undefined, number>();
@@ -1246,6 +1294,7 @@ export class Hub {
       pendingRequests: this.permissions.length + this.forms.length,
       queuedMessages,
       imminentSchedules,
+      recovering: this.recovery.pending(),
     };
   }
 

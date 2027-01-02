@@ -217,3 +217,67 @@ test('the agents button counts new failures until the list is shown', async () =
   assert.equal(chat.state().agentsDone, true);
   hub.dispose();
 });
+
+const congested = {
+  type: 'provider.rate-limit',
+  message: 'Provider returned error',
+  status: 429,
+  retryAfterMs: 1000,
+  response: { body: JSON.stringify({ error: { message: 'Provider returned error', code: 429, metadata: { limit_source: 'upstream_provider_shared_pool', provider_error_code: 'overloaded' } } }) },
+};
+
+test('a chat sees its subagent wait for a retry, recover, and fail on congestion', async () => {
+  const { hub, client, posted } = await readyHub();
+  const child: any = { id: 'sub_1', parentID: 'ses_1', title: 'Long\n job', agent: 'General', time: { created: 1000, busy: 1000 } };
+  client.session.list = async (input: any) => ({ data: input?.parentID === 'ses_1' ? [child] : [], cursor: {} });
+  client.session.get = async (input: any) => (input.sessionID === 'sub_1' ? child : { id: input.sessionID, location: { directory: hub.directory } });
+  const chat = hub.createChat((m) => posted.push(m));
+  await chat.open('ses_1');
+  hub.onEvent({ type: 'session.created', data: { sessionID: 'sub_1', parentID: 'ses_1' } } as any);
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'sub_1' } } as any);
+  hub.onEvent({ type: 'session.retry.scheduled', data: { sessionID: 'sub_1', attempt: 4, at: 5000, error: congested } } as any);
+  const waiting = chat.state();
+  assert.equal(waiting.agentsRetrying, 1);
+  let [row] = await hub.subagents('ses_1');
+  assert.deepEqual([row.status, row.retry?.attempt, row.retry?.at, row.congested], ['running', 4, 5000, true]);
+
+  hub.onEvent({ type: 'session.step.started', data: { sessionID: 'sub_1' } } as any);
+  assert.equal(chat.state().agentsRetrying, 0);
+  assert.notEqual(chat.state().agentsNews, waiting.agentsNews);
+  [row] = await hub.subagents('ses_1');
+  assert.deepEqual([row.retry, row.congested], [undefined, undefined]);
+
+  // Nothing is drafted for work that still goes on.
+  posted.length = 0;
+  await chat.handle({ type: 'draftRedelegation', sessionID: 'sub_1' });
+  assert.ok(!posted.some((m) => m.type === 'draft'));
+
+  hub.onEvent({ type: 'session.execution.failed', data: { sessionID: 'sub_1', error: congested } } as any);
+  child.outcome = 'failed';
+  child.time.idle = 9000;
+  [row] = await hub.subagents('ses_1');
+  assert.deepEqual([row.status, row.congested], ['failed', true]);
+  assert.match(row.failure!, /429/);
+
+  const sent: unknown[] = [];
+  client.session.prompt = async (input: unknown) => void sent.push(input);
+  client.session.synthetic = async (input: unknown) => void sent.push(input);
+  await chat.handle({ type: 'draftRedelegation', sessionID: 'sub_1' });
+  const draft = posted.find((m) => m.type === 'draft') as any;
+  assert.match(draft.text, /"Long job" \(General\) stopped because its provider was congested.*new assignment/);
+  assert.deepEqual(sent, [], 'a draft is only text');
+  // Recovery of the parent does not reach into the subagent.
+  assert.equal(hub.recovery.view('sub_1')?.enabled ?? false, false);
+  hub.dispose();
+});
+
+test('what was seen of subagents is dropped with the connection', async () => {
+  const { hub, client } = await readyHub();
+  hub.onEvent({ type: 'session.created', data: { sessionID: 'sub_1', parentID: 'ses_1' } } as any);
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'sub_1' } } as any);
+  hub.onEvent({ type: 'session.retry.scheduled', data: { sessionID: 'sub_1', error: congested } } as any);
+  assert.equal(hub.retryingAgents('ses_1'), 1);
+  await hub.onReady(client as any);
+  assert.equal(hub.retryingAgents('ses_1'), 0);
+  hub.dispose();
+});

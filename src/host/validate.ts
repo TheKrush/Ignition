@@ -194,6 +194,7 @@ export function parseMessage(raw: unknown): Parsed {
       if (raw.query !== undefined && query === undefined) return bad('query');
       return { message: { type, ...(query !== undefined ? { query } : {}) } };
     }
+    case 'draftRedelegation':
     case 'openChat': {
       const sessionID = id(raw.sessionID);
       return sessionID ? { message: { type, sessionID } } : bad('sessionID');

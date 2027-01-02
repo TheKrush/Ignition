@@ -202,6 +202,7 @@ test('what a restart would interrupt is counted once per chat', async () => {
     pendingRequests: 1,
     queuedMessages: 2,
     imminentSchedules: 0,
+    recovering: 0,
   });
   hub.dispose();
 });

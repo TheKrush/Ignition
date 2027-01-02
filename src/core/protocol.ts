@@ -157,6 +157,12 @@ export interface SubagentView {
   endedAt?: number;
   waiting?: 'permission' | 'question' | 'both';
   parentID: string;
+  /** OpenCode is waiting to try its request again. */
+  retry?: RetryView;
+  /** Why it failed, when that was seen happening. */
+  failure?: string;
+  /** What it waits for, or failed on, is confirmed provider congestion. */
+  congested?: boolean;
 }
 
 export interface RetryView {
@@ -183,6 +189,10 @@ export interface ViewState {
   agentsRunning?: number;
   /** Subagents of this chat that are waiting on a permission or question. */
   agentsWaiting?: number;
+  /** Running subagents of this chat whose request OpenCode is waiting to try again. */
+  agentsRetrying?: number;
+  /** Changes whenever what is known of any subagent's retries or failure does. */
+  agentsNews?: number;
   /** Total known subagents of this chat (including completed). */
   agentsTotal?: number;
   /** Subagents that failed since this view opened and whose list has not been opened since. */
@@ -305,6 +315,8 @@ export type WebviewMessage =
   | { type: 'listRecentChats'; query?: string }
   | { type: 'loadOlderRecentChats' }
   | { type: 'listSubagents' }
+  /** Puts a message about a failed subagent into the composer. Nothing is sent. */
+  | { type: 'draftRedelegation'; sessionID: string }
   | { type: 'toggleBookmark'; key: string; messageID: string; partKey: string; preview: string; at?: number }
   | { type: 'removeBookmark'; key: string }
   | { type: 'jumpToBookmark'; key: string }

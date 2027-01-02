@@ -281,6 +281,10 @@ header {
 }
 
 .agents-chip.failed,
+.agents-retrying {
+  color: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow));
+}
+
 .agents-failed {
   color: var(--vscode-errorForeground);
 }
@@ -381,6 +385,7 @@ header {
   color: var(--accent);
 }
 
+.agent-glyph.retrying,
 .agent-glyph.waiting {
   color: var(--vscode-charts-yellow, #cca700);
 }
@@ -428,6 +433,22 @@ header {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.agent-draft {
+  margin: 0 12px 8px 36px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-draft:hover {
+  background: var(--vscode-toolbar-hoverBackground);
 }
 
 .agent-chevron {
@@ -1100,6 +1121,10 @@ details.activity {
   color: var(--vscode-charts-green);
 }
 
+.activity.blocked > summary .status {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
 .activity.error > summary .status {
   color: var(--vscode-errorForeground);
 }
@@ -1129,6 +1154,22 @@ summary:active {
   gap: 6px;
   align-items: center;
   min-width: 0;
+}
+
+/* In a narrow view the command stays and the words about it give way. */
+.tool .described {
+  flex: 0 8 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool .described + .summary {
+  flex: 0 1 auto;
+  min-width: 2em;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.92em;
 }
 
 .tool .summary {

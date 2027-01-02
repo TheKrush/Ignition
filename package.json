@@ -101,6 +101,7 @@
       { "command": "ignition.disableApprovalDiagnostics", "title": "Disable Approval Diagnostics", "category": "Ignition" },
       { "command": "ignition.showApprovalDiagnostics", "title": "Show Approval Diagnostics", "category": "Ignition" },
       { "command": "ignition.clearApprovalDiagnostics", "title": "Clear Approval Diagnostics", "category": "Ignition" },
+      { "command": "ignition.stopRecovery", "title": "Turn Off Congestion Recovery", "category": "Ignition" },
       { "command": "ignition.enableStepDiagnostics", "title": "Enable Step Diagnostics", "category": "Ignition" },
       { "command": "ignition.disableStepDiagnostics", "title": "Disable Step Diagnostics", "category": "Ignition" },
       { "command": "ignition.clearStepDiagnostics", "title": "Clear Step Diagnostics", "category": "Ignition" },
@@ -409,17 +410,17 @@
       "view/item/context": [
         {
           "command": "ignition.pinChat",
-          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.recovery)?$/",
           "group": "inline@1"
         },
         {
           "command": "ignition.unpinChat",
-          "when": "view == ignition.sessions && viewItem == ignition.chat.pinned",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat\\.pinned(\\.recovery)?$/",
           "group": "inline@1"
         },
         {
           "command": "ignition.moveChat",
-          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?(\\.recovery)?$/",
           "group": "inline@2"
         },
         {
@@ -434,17 +435,17 @@
         },
         {
           "command": "ignition.pinChat",
-          "when": "view == ignition.sessions && viewItem == ignition.chat",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.recovery)?$/",
           "group": "1_organize@1"
         },
         {
           "command": "ignition.unpinChat",
-          "when": "view == ignition.sessions && viewItem == ignition.chat.pinned",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat\\.pinned(\\.recovery)?$/",
           "group": "1_organize@1"
         },
         {
           "command": "ignition.moveChat",
-          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?(\\.recovery)?$/",
           "group": "1_organize@2"
         },
         {
@@ -454,13 +455,18 @@
         },
         {
           "command": "ignition.archiveChat",
-          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?$/",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?(\\.recovery)?$/",
           "group": "2_state@1"
         },
         {
           "command": "ignition.restoreChat",
           "when": "view == ignition.sessions && viewItem == ignition.chat.archived",
           "group": "2_state@1"
+        },
+        {
+          "command": "ignition.stopRecovery",
+          "when": "view == ignition.sessions && viewItem =~ /^ignition\\.chat(\\.pinned)?\\.recovery$/",
+          "group": "2_state@2"
         },
         {
           "command": "ignition.deleteChat",
@@ -511,6 +517,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "ignition.stopRecovery",
+          "when": "false"
+        },
         {
           "command": "ignition.renameChat",
           "when": "false"

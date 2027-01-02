@@ -1,6 +1,7 @@
 // The one line that says what the running response is doing, or what it is waiting for.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { RECOVERY_CONTINUATION_DESCRIPTION, recoveryStatusParts } from '../core/congestion';
+import { recovering } from '../core/presentation';
 import type { ItemView, ViewState } from '../core/protocol';
 import { post } from './vscode';
 
@@ -32,6 +33,8 @@ interface Line {
   /** May be cut off at the end of the line. */
   note?: string;
   title?: string;
+  /** A tool can work for a long time without a word, which is not OpenCode standing still. */
+  tool?: boolean;
 }
 
 function describe(state: ViewState, items: readonly ItemView[], now: number, reason?: string): Line {
@@ -41,7 +44,7 @@ function describe(state: ViewState, items: readonly ItemView[], now: number, rea
   const { waiting, continuing } = state.recovery ?? {};
   if (waiting) {
     const { phase, countdown } = recoveryStatusParts(waiting, now);
-    return { tone: 'retrying', phase, countdown, title: reason };
+    return { tone: 'retrying', phase, countdown, note: reason, title: reason };
   }
   const { retry } = state;
   if (retry) {
@@ -49,12 +52,12 @@ function describe(state: ViewState, items: readonly ItemView[], now: number, rea
       tone: 'retrying',
       phase: [continuing ? `Provider congested · Recovery ${continuing.attempt}` : 'Retrying', retry.attempt !== undefined && `attempt ${retry.attempt}`].filter(Boolean).join(' · '),
       countdown: retry.at !== undefined && retry.at > now ? `Next try in ${Math.max(1, Math.ceil((retry.at - now) / 1000))}s` : undefined,
-      note: continuing ? undefined : retry.reason,
+      note: retry.reason,
       title: retry.reason,
     };
   }
-  if (continuing && !gotGoing(items)) {
-    return { tone: 'retrying', phase: `Provider congested · Recovery ${continuing.attempt} · Continuing`, title: reason };
+  if (continuing && (!state.busy || !gotGoing(items))) {
+    return { tone: 'retrying', phase: `Provider congested · Recovery ${continuing.attempt} · Continuing`, note: reason, title: reason };
   }
   if (state.continuingAfterRestart) return { tone: 'active', phase: 'Resuming active turn' };
   const last = items[items.length - 1];
@@ -62,7 +65,7 @@ function describe(state: ViewState, items: readonly ItemView[], now: number, rea
   const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
   if (tool?.type === 'tool') {
     const { description } = tool.input;
-    return { tone: 'active', phase: `Running ${tool.name}`, ...(typeof description === 'string' ? { note: description, title: description } : {}) };
+    return { tone: 'active', tool: true, phase: `Running ${tool.name}`, ...(typeof description === 'string' ? { note: description, title: description } : {}) };
   }
   const writing = parts[parts.length - 1]?.type;
   return { tone: 'active', phase: writing === 'text' ? 'Writing the response' : writing === 'reasoning' ? 'Thinking' : 'Working' };
@@ -86,7 +89,7 @@ export function Working({
   const mounted = useRef(Date.now());
   const started = sent?.kind === 'user' && sent.at ? sent.at : mounted.current;
   const [now, setNow] = useState(Date.now());
-  const { tone, phase, countdown, note, title } = describe(state, items, now, reason);
+  const { tone, phase, countdown, note, title, tool } = describe(state, items, now, reason);
   const waiting = tone === 'waiting';
   useEffect(() => {
     if (waiting) {
@@ -102,9 +105,9 @@ export function Working({
   }, [waiting, state.recovery?.waiting?.at, state.retry?.at]);
   const silent = now - Math.max(heard.current, mounted.current);
   const quiet = tone === 'active' && !state.compacting && !state.agentsRunning && silent >= QUIET_MS;
-  const holding = !!state.recovery?.waiting && !state.busy;
+  const holding = recovering(state.recovery) && !state.busy;
   return (
-    <div class={`working ${tone}${quiet ? ' quiet' : ''}`} title={title}>
+    <div class={`working ${tone}${quiet && !tool ? ' quiet' : ''}`} title={title}>
       <BoltIcon />
       <span class="phase" role="status">
         {phase}
@@ -117,13 +120,13 @@ export function Working({
           {clock(Math.max(0, Math.round((now - started) / 1000)))}
         </span>
       )}
-      {quiet && <span class="silence">No activity for {clock(Math.round(silent / 1000))}</span>}
+      {quiet && <span class="silence">{tool ? 'No output' : 'No activity'} for {clock(Math.round(silent / 1000))}</span>}
       {holding ? (
         <button
           type="button"
           class="link stop-hint"
           aria-label="Cancel congestion recovery"
-          title="Cancel automatic recovery while waiting"
+          title="End this recovery. It stays on for later failures."
           onClick={() => post({ type: 'cancelCongestionRecovery' })}
         >
           Cancel recovery

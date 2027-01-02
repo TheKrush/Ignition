@@ -6,7 +6,7 @@ import { MAX_FILE_BYTES, MAX_TEXT, type Prefs } from './core/protocol';
 import { findOpenCode } from './host/binary';
 import type { Chat } from './host/chat';
 import { isActive, repeatLabel } from './core/schedule';
-import { visible } from './core/plain';
+import { unlinked, visible } from './core/plain';
 import { ScheduleStore, type StoredSchedule } from './host/schedule-store';
 import { Scheduler } from './host/scheduler';
 import { Connection } from './host/connection';
@@ -330,6 +330,22 @@ export function activate(context: vscode.ExtensionContext): void {
       if (choice) void openChat(sessionID);
     });
   });
+  hub.onUnwatchedRecovery = (sessionID, stopped) => {
+    if (!vscode.workspace.getConfiguration('ignition').get<boolean>('notifications', true)) return;
+    const title = hub.titleOf(sessionID);
+    const chat = title ? `"${unlinked(title)}"` : 'A chat without an open tab';
+    const answer = stopped
+      ? vscode.window.showWarningMessage(`Ignition: ${chat}: ${stopped}`, 'Open chat')
+      : vscode.window.showInformationMessage(
+          `Ignition: ${chat} keeps recovering from provider congestion without an open tab.`,
+          'Open chat',
+          'Cancel recovery',
+        );
+    void answer.then((choice) => {
+      if (choice === 'Open chat') void openChat(sessionID);
+      else if (choice) void hub.cancelRecovery(sessionID);
+    });
+  };
   const approvalDirectory = context.storageUri && vscode.Uri.joinPath(context.storageUri, 'approval-diagnostics').fsPath;
   const approvals = new ApprovalDiagnostics(new ApprovalStore(approvalDirectory));
   hub.approvalDiagnostics = approvals;
@@ -830,6 +846,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (node?.type === 'chat' && (await hub.deleteSession(node.row.id, node.row.title))) sidebar.forget(node.row.id);
     }),
     command('archiveChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, true)),
+    command('stopRecovery', (node?: Node) => (node?.type === 'chat' ? hub.cancelRecovery(node.row.id, true) : undefined)),
     command('restoreChat', (node: Node) => node.type === 'chat' && hub.setArchived(node.row.id, false)),
     command('pinChat', (node: Node) => sidebar.pin(node, true)),
     command('unpinChat', (node: Node) => sidebar.pin(node, false)),
@@ -967,6 +984,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (activity.pendingRequests > 0) details.push(`${activity.pendingRequests} pending permission/question request(s)`);
         if (activity.queuedMessages > 0) details.push(`${activity.queuedMessages} queued/steering message(s)`);
         if (activity.imminentSchedules > 0) details.push(`${activity.imminentSchedules} scheduled prompt(s) due within 5 minutes`);
+        if (activity.recovering > 0) details.push(`${activity.recovering} chat(s) waiting to recover from provider congestion, which a restart ends`);
       }
       const warning = [
         `Restart the OpenCode server (PID ${ownership.info.pid})?`,

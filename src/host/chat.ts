@@ -44,6 +44,7 @@ import type { ChangesSnapshot } from '../core/changes-protocol';
 import type { Attachment, PickItem } from './ui';
 import { plain } from './ui';
 import { parseMessage } from './validate';
+import { redelegationDraft } from './workers';
 
 /** Attachments as a prompt carries them: files by address, skills by id. */
 function promptParts(attachments: readonly Attachment[]) {
@@ -195,7 +196,9 @@ export class Chat {
   private insights?: Insights & { sessionID: string };
   private subagentCount?: { sessionID: string; count: number; failed: number; done: boolean };
   /** Failures before this are old news: when this view was made, or its list of subagents last shown. */
-  private agentsSeenAt = Date.now();
+  private readonly agentsSeenAt = new Map<string, number>();
+  private readonly madeAt = Date.now();
+  private subagentReads = 0;
   private lastAgentsRunning?: { sessionID: string; count: number };
   private lastPulse = 0;
   private insightReads = 0;
@@ -237,6 +240,11 @@ export class Chat {
   /** True when this tab can show that chat's requests. A blocked tab cannot. */
   shows(id: string): boolean {
     return (this.session?.id ?? this.pendingID) === id;
+  }
+
+  /** Like `shows`, once the chat has been read: until then this view can do nothing for it. */
+  has(id: string): boolean {
+    return this.session?.id === id;
   }
 
   get title(): string | undefined {
@@ -451,6 +459,8 @@ export class Chat {
       ...(id ? { bookmarks: this.hub.sessionBookmarks(id) } : {}),
       agentsRunning: id ? this.hub.runningAgents(id) : 0,
       agentsWaiting: id ? this.hub.waitingAgents(id) : 0,
+      agentsRetrying: id ? this.hub.retryingAgents(id) : 0,
+      agentsNews: this.hub.workerNews,
       ...(id && this.subagentCount?.sessionID === id ? { agentsTotal: this.subagentCount.count, agentsFailed: this.subagentCount.failed, agentsDone: this.subagentCount.done } : {}),
       slash: this.hub.slash,
       versionNote: versionNote(this.hub.version),
@@ -599,13 +609,15 @@ export class Chat {
   }
 
   postState(): void {
-    const state = this.state();
-    this.post({ type: 'state', state });
     const id = this.session?.id;
     const before = this.lastAgentsRunning;
-    this.lastAgentsRunning = id ? { sessionID: id, count: state.agentsRunning ?? 0 } : undefined;
-    // One has finished, and only OpenCode's list says how.
-    if (id && before?.sessionID === id && (state.agentsRunning ?? 0) < before.count) void this.refreshSubagentCount(id);
+    const count = id ? this.hub.runningAgents(id) : 0;
+    this.lastAgentsRunning = id ? { sessionID: id, count } : undefined;
+    const finished = !!id && before?.sessionID === id && count < before.count;
+    // How it finished only OpenCode's list says, so until that is read nothing is said to be done.
+    if (finished && this.subagentCount) this.subagentCount = { ...this.subagentCount, done: false };
+    this.post({ type: 'state', state: this.state() });
+    if (finished) void this.refreshSubagentCount(id);
   }
 
   /** What the agents button says about those that are over. */
@@ -613,7 +625,7 @@ export class Chat {
     return {
       sessionID,
       count: items.length,
-      failed: items.filter((item) => item.status === 'failed' && (item.endedAt ?? 0) > this.agentsSeenAt).length,
+      failed: items.filter((item) => item.status === 'failed' && (item.endedAt ?? 0) > (this.agentsSeenAt.get(sessionID) ?? this.madeAt)).length,
       done: items.length > 0 && items.every((item) => item.status === 'completed'),
     };
   }
@@ -937,6 +949,7 @@ export class Chat {
       if (generation !== this.generation) return;
       this.pendingID = undefined;
       const gone = (error as { _tag?: string })?._tag === 'SessionNotFoundError';
+      if (gone) this.hub.recovery.forget(id);
       if (this.elsewhere?.session.id === id && !gone) {
         // Where it is was known a moment ago, and what is on screen is still true.
         this.elsewhere = { ...this.elsewhere, activity: undefined };
@@ -1004,9 +1017,10 @@ export class Chat {
 
   private async refreshSubagentCount(sessionID: string): Promise<void> {
     if (!this.hub.client) return;
+    const read = ++this.subagentReads;
     try {
       const items = await this.hub.subagents(sessionID);
-      if (this.session?.id !== sessionID) return;
+      if (this.session?.id !== sessionID || read !== this.subagentReads) return;
       const next = this.countSubagents(sessionID, items);
       const now = this.subagentCount;
       if (now?.sessionID === sessionID && now.count === next.count && now.failed === next.failed && now.done === next.done) return;
@@ -1339,8 +1353,6 @@ export class Chat {
     const trimmed = text.trim();
     const restore = () => this.post({ type: 'draft', text });
     if (!trimmed && !this.attachments.length) return;
-    const activeSession = this.session?.id ?? this.pendingID;
-    if (activeSession) this.hub.recovery.onUserActivity(activeSession, 'Recovery stopped: new user input.');
     const slash = parseSlash(trimmed, this.hub.slash);
     // Ignition's own actions are not messages, so nothing about sending applies to them.
     if (slash?.entry.kind === 'action') {
@@ -1543,6 +1555,8 @@ export class Chat {
         this.error(`${this.blocked()!.message} Your message was not sent.`);
         return;
       }
+      // Only what is really sent takes the place of a pending recovery. Until here one that comes due stops, and says so.
+      this.hub.recovery.onUserInput(session.id);
       if (!queueing) {
         // The chat now carries the choice, so it is the source of truth again.
         // A follow-up leaves a pending pick alone: it did not use it.
@@ -1637,11 +1651,11 @@ export class Chat {
     return this.busy || this.runUnknown || (!!this.elsewhere?.shown && !!this.elsewhere.activity?.running);
   }
 
-  async stop(reason = 'Recovery stopped: stopped by you.'): Promise<void> {
+  async stop(): Promise<void> {
     if (this.elsewhere) return this.stopElsewhere();
     if (!this.hub.client || !this.session) return;
     const id = this.session.id;
-    this.hub.recovery.onUserActivity(id, reason);
+    this.hub.recovery.cancel(id);
     this.continueQueueOf = id;
     try {
       // With `resume`, OpenCode goes on to a steer that was already waiting. It leaves queued messages.
@@ -2185,17 +2199,14 @@ export class Chat {
           this.error('Congestion recovery can only be enabled for an available conversation while OpenCode is connected.');
           return;
         }
-        if (!message.enabled && this.hub.recovery.view(session.id).continuing) {
-          await this.stop('Recovery stopped: turned off.');
-          return;
-        }
+        const { continuing } = this.hub.recovery.view(session.id);
         this.hub.recovery.setEnabled(session.id, message.enabled);
-        return;
+        return !message.enabled && continuing ? this.stop() : undefined;
       }
       case 'cancelCongestionRecovery':
         if (this.session) {
-          if (this.hub.recovery.view(this.session.id).continuing) return this.stop('Recovery stopped: cancelled.');
-          this.hub.recovery.cancel(this.session.id, 'Recovery stopped: cancelled.');
+          if (this.hub.recovery.view(this.session.id).continuing) return this.stop();
+          this.hub.recovery.cancel(this.session.id);
         }
         return;
       case 'dismissCongestionRecovery':
@@ -2285,9 +2296,10 @@ export class Chat {
       case 'compact': {
         const session = this.session;
         if (!client || !session || this.busy || this.blocked()) return;
-        this.hub.recovery.onUserActivity(session.id, 'Recovery stopped: manual activity.');
+        this.hub.recovery.cancel(session.id);
         try {
           if (!(await this.stillHere(client, session.id))) return;
+          this.hub.recovery.onUserInput(session.id);
           await client.session.compact({ sessionID: session.id }, within());
         } catch (error) {
           this.fail('Could not compact the chat', error);
@@ -2312,6 +2324,8 @@ export class Chat {
         return this.listRecentChats('');
       case 'listSubagents':
         return this.listSubagents();
+      case 'draftRedelegation':
+        return this.draftRedelegation(message.sessionID);
       case 'toggleBookmark':
         return this.toggleBookmark(message.key, message.messageID, message.partKey, message.preview, message.at);
       case 'removeBookmark':
@@ -2552,17 +2566,28 @@ export class Chat {
       this.post({ type: 'subagents', sessionID, items: [], disconnected: true, error: 'OpenCode is not connected.' });
       return;
     }
+    const read = ++this.subagentReads;
     try {
       const items = await this.hub.subagents(sessionID);
       if (this.session?.id !== sessionID) return;
-      this.agentsSeenAt = Date.now();
-      this.subagentCount = this.countSubagents(sessionID, items);
+      this.agentsSeenAt.set(sessionID, Date.now());
+      if (read === this.subagentReads) this.subagentCount = this.countSubagents(sessionID, items);
       this.post({ type: 'subagents', sessionID, items });
       this.postState();
     } catch (error) {
       if (this.session?.id !== sessionID) return;
       this.post({ type: 'subagents', sessionID, items: [], error: errorText(error) });
     }
+  }
+
+  /** The draft is for the chat that gave the work out, and only for work that is over. */
+  private async draftRedelegation(childID: string): Promise<void> {
+    const sessionID = this.session?.id;
+    if (!sessionID) return;
+    const worker = (await this.hub.subagents(sessionID)).find((item) => item.id === childID);
+    if (this.session?.id !== sessionID) return;
+    if (worker?.status !== 'failed' || worker.parentID !== sessionID) return this.hub.ui.notify('That subagent is no longer a failed one of this chat, so no message was written.');
+    this.post({ type: 'draft', text: redelegationDraft(worker) });
   }
 
   private async listRecentChats(query: string): Promise<void> {
