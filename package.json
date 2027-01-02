@@ -101,6 +101,9 @@
       { "command": "ignition.disableApprovalDiagnostics", "title": "Disable Approval Diagnostics", "category": "Ignition" },
       { "command": "ignition.showApprovalDiagnostics", "title": "Show Approval Diagnostics", "category": "Ignition" },
       { "command": "ignition.clearApprovalDiagnostics", "title": "Clear Approval Diagnostics", "category": "Ignition" },
+      { "command": "ignition.enableStepDiagnostics", "title": "Enable Step Diagnostics", "category": "Ignition" },
+      { "command": "ignition.disableStepDiagnostics", "title": "Disable Step Diagnostics", "category": "Ignition" },
+      { "command": "ignition.clearStepDiagnostics", "title": "Clear Step Diagnostics", "category": "Ignition" },
       {
         "command": "ignition.newChat",
         "title": "New Chat",
@@ -649,6 +652,11 @@
           ],
           "default": "beside",
           "markdownDescription": "Where the first chat tab opens. Later ones join it."
+        },
+        "ignition.stepDiagnostics": {
+          "type": "boolean",
+          "default": false,
+          "description": "Record sanitized diagnostics of each finished response and provider retry locally for this workspace: outcome, model and agent, provider error class, congestion waits, context usage and timing. Never prompts, replies, tool data or credentials. The Enable and Disable Step Diagnostics commands control the same capture."
         }
       }
     },

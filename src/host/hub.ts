@@ -15,6 +15,7 @@ import type { Scheduler } from './scheduler';
 import { mayHaveArrived, within } from './deadline';
 import type { Ui } from './ui';
 import type { ApprovalDiagnostics, ApprovalReason } from './approval-diagnostics';
+import type { StepDiagnostics } from './step-diagnostics';
 
 export interface SessionSummary {
   id: string;
@@ -97,6 +98,7 @@ export function tabActivityState(waiting: boolean, running: boolean): TabActivit
 
 export class Hub {
   approvalDiagnostics?: ApprovalDiagnostics;
+  stepDiagnostics?: StepDiagnostics;
   /** Diagnostics are strictly observational: even a broken implementation cannot affect replies. */
   diagnostic<T>(observe: () => T): T | undefined {
     try { return observe(); } catch { return undefined; }
@@ -1155,6 +1157,7 @@ export class Hub {
     }
     this.chats.forEach((chat) => chat.sessionID === data.sessionID && chat.onEvent(type, data));
     this.recovery.observe(type, data, event.durable?.seq);
+    this.diagnostic(() => this.stepDiagnostics?.observe(type, data));
     if (type === 'session.execution.succeeded') this.scheduler?.completedTurn(data.sessionID);
     // A subagent starting or finishing changes what its chat shows.
     if (type.startsWith('session.execution.') && this.parents.get(data.sessionID)) {
