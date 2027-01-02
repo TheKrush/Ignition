@@ -1,12 +1,13 @@
 // Unified ordering and deduplication for pending messages (steering, queued, and scheduled).
 // Preserves authoritative execution ownership while presenting next-expected delivery at the top.
+import type { AttachmentView } from './attachments';
 import type { Delivery, ScheduledView } from './protocol';
 
 export interface InboxPending {
   id: string;
   text: string;
   delivery?: Delivery;
-  files: number;
+  files: AttachmentView[];
 }
 
 export type UnifiedPendingItem =

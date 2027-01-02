@@ -189,3 +189,31 @@ test('child session exposes parentSessionID and openChat routes through onOpenCh
   assert.deepEqual(empty, { type: 'subagents', sessionID: '', items: [] });
   hub.dispose();
 });
+
+test('the agents button counts new failures until the list is shown', async () => {
+  const { hub, client } = await readyHub();
+  const child = (id: string, outcome: string, idle: number) => ({ id, parentID: 'ses_1', title: id, outcome, time: { created: 1, busy: 1, idle } });
+  let children = [child('sub_old', 'failed', 1000)];
+  client.session.list = async (input: any) => ({ data: input?.parentID === 'ses_1' ? children : [], cursor: {} });
+  const chat = hub.createChat(() => {});
+  await chat.open('ses_1');
+  await until(() => chat.state().agentsTotal === 1);
+  // It failed before this view was opened.
+  assert.equal(chat.state().agentsFailed, 0);
+  assert.equal(chat.state().agentsDone, false);
+
+  hub.onEvent({ type: 'session.created', data: { sessionID: 'sub_new', parentID: 'ses_1' } });
+  hub.onEvent({ type: 'session.execution.started', data: { sessionID: 'sub_new' } });
+  await until(() => chat.state().agentsRunning === 1);
+  children = [...children, child('sub_new', 'failed', Date.now() + 1000)];
+  hub.onEvent({ type: 'session.execution.failed', data: { sessionID: 'sub_new' } });
+  await until(() => chat.state().agentsFailed === 1);
+
+  children[1].time.idle = Date.now() - 1;
+  await chat.handle({ type: 'listSubagents' });
+  assert.equal(chat.state().agentsFailed, 0);
+  children = [child('sub_ok', 'succeeded', 1000)];
+  await chat.handle({ type: 'listSubagents' });
+  assert.equal(chat.state().agentsDone, true);
+  hub.dispose();
+});

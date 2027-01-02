@@ -139,3 +139,33 @@ test('pictures are read only for a message on screen, once at a time, and a fail
   assert.equal(replies().length, before);
   hub.dispose();
 });
+
+test('the files of a queued message can be seen and opened while it waits', async () => {
+  const { chat, hub, ui } = await readyHub();
+  const posted: any[] = [];
+  const shownDocuments: string[][] = [];
+  (chat as any).post = (message: any) => posted.push(message);
+  ui.showDocument = async (name: string, text: string) => void shownDocuments.push([name, text]);
+  await chat.open('ses_1');
+  const files = [{ name: 'a.png', mime: 'image/png', data: 'AAAA' }, { name: 'notes.md', mime: 'text/markdown', data: Buffer.from('# hi').toString('base64') }];
+  chat.onEvent('session.inbox.enqueued', { sessionID: 'ses_1', inboxID: 'msg_q', item: { type: 'user', delivery: 'queue', payload: { text: 'later', files } } });
+  // Names and types only: the content is asked for by id.
+  assert.deepEqual(chat.state().queued[0].files, [{ name: 'a.png', mime: 'image/png' }, { name: 'notes.md', mime: 'text/markdown' }]);
+  await chat.handle({ type: 'loadAttachments', itemID: 'msg_q' });
+  assert.deepEqual(posted.filter((message) => message.type === 'attachments'), [{ type: 'attachments', itemID: 'msg_q', images: ['data:image/png;base64,AAAA', null] }]);
+  await chat.handle({ type: 'openAttachment', itemID: 'msg_q', index: 1 });
+  await chat.handle({ type: 'openAttachment', itemID: 'msg_q', index: 0 });
+  assert.deepEqual(shownDocuments, [['notes.md', '# hi']]);
+  hub.dispose();
+});
+
+test('work that changes nothing on screen still says that OpenCode is active, now and then', async () => {
+  const { chat, hub } = await readyHub();
+  const posted: any[] = [];
+  await chat.open('ses_1');
+  (chat as any).post = (message: any) => posted.push(message.type);
+  (chat as any).lastPulse = 0;
+  for (let i = 0; i < 20; i++) chat.onEvent('session.tool.input.delta', { sessionID: 'ses_1', assistantMessageID: 'a', id: 't', delta: 'x' });
+  assert.deepEqual(posted, ['active']);
+  hub.dispose();
+});

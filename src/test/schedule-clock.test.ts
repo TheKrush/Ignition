@@ -43,3 +43,11 @@ test('first refresh corrects a long-idle countdown and restoration corrects a su
   assert.equal(at, 45 * 60_000);
   stop();
 });
+
+test('a clock a few seconds behind does not turn 30 minutes into 31', () => {
+  const at = 30 * 60_000;
+  assert.equal(until(at, -14_000), 'in 30m');
+  assert.equal(until(at, 0), 'in 30m');
+  assert.equal(until(at, at - 20_000), 'in 1m');
+  assert.equal(until(at, at), 'due now');
+});

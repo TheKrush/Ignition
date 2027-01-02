@@ -159,3 +159,47 @@ test('multiple assistant text responses separated by tool activity keep independ
   assert.equal(textBlocks[1].part.text, 'Second response');
   assert.notEqual(textBlocks[0].key, textBlocks[1].key);
 });
+
+test('a tool row reports what OpenCode counted, the same live and stored', () => {
+  const text = (...lines: string[]) => lines.map((entry) => ({ type: 'text', text: entry }));
+  const facts = (name: string, state: Record<string, any>) => {
+    const live = new Transcript();
+    live.apply('session.step.started', step('a'));
+    live.apply('session.tool.input.started', { assistantMessageID: 'a', id: 't', name });
+    live.apply('session.tool.called', { assistantMessageID: 'a', id: 't', input: {} });
+    live.apply(state.error ? 'session.tool.failed' : 'session.tool.success', { assistantMessageID: 'a', id: 't', ...state });
+    const stored = new Transcript();
+    stored.reset([{ type: 'assistant', id: 'a', agent: 'build', model, content: [{ type: 'tool', id: 't', name, state: { status: state.error ? 'error' : 'completed', input: {}, ...state } }] }]);
+    const [one, two] = [live, stored].map((from) => {
+      const { denied, exit, result } = (from.list()[0] as AssistantItem).parts[0] as any;
+      return { denied, exit, result };
+    });
+    assert.deepEqual(one, two);
+    return Object.fromEntries(Object.entries(one).filter(([, value]) => value !== undefined));
+  };
+  const file = (additions: unknown, deletions: unknown) => ({ file: 'a.ts', additions, deletions });
+  assert.deepEqual(facts('shell', { content: text('one\ntwo\n'), metadata: { truncated: false, exit: 0 } }), { result: '2 lines' });
+  // The note OpenCode adds about the exit code is not output.
+  assert.deepEqual(facts('shell', { content: text('only', 'Exit code: 2'), metadata: { truncated: false, exit: 2 } }), { exit: 2, result: '1 line' });
+  assert.deepEqual(facts('shell', { content: text('(no output, exit code 0)'), metadata: { truncated: false, exit: 0 } }), {});
+  assert.deepEqual(facts('shell', { content: text('x\n'.repeat(5000)), metadata: { truncated: false } }), { result: '5000 lines' });
+  assert.deepEqual(facts('edit', { content: [], metadata: { files: [file(12, 3)] } }), { result: '+12 −3' });
+  assert.deepEqual(facts('patch', { content: [], metadata: { files: [file(1, 0), file(2, 5)] } }), { result: '2 files · +3 −5' });
+  assert.deepEqual(facts('grep', { content: text('a'), metadata: { matches: 1, truncated: false } }), { result: '1 match' });
+  assert.deepEqual(facts('glob', { content: text('a'), metadata: { count: 7, truncated: false } }), { result: '7 files' });
+  // Nothing is said about cut output, or what OpenCode did not count.
+  for (const [name, metadata] of [['shell', { truncated: true }], ['shell', {}], ['grep', { matches: 100, truncated: true }], ['edit', { files: [file('1', 2)] }], ['read', { truncated: false }], ['shell', null]] as const)
+    assert.deepEqual(facts(name, { content: text('a\nb'), metadata }), {}, name);
+  assert.deepEqual(facts('shell', { error: { type: 'permission.rejected', message: 'Permission denied: shell' } }), { denied: 'blocked' });
+  assert.deepEqual(facts('shell', { error: { type: 'permission.rejected', message: 'The user declined this tool call' } }), { denied: 'declined' });
+  assert.deepEqual(facts('shell', { error: { type: 'tool.execution', message: 'Permission denied: /etc/x' } }), {});
+});
+
+test('calls that were not allowed are counted apart from failures', () => {
+  const tool = (id: string, error?: object) => ({ type: 'tool', id, name: 'shell', state: { status: error ? 'error' : 'completed', input: {}, error } });
+  const transcript = new Transcript();
+  transcript.reset([{ type: 'assistant', id: 'a', agent: 'b', model, time: { completed: 1 }, content: [tool('1'), tool('2', { type: 'permission.rejected', message: 'no' }), tool('3', { message: 'boom' })] }]);
+  const [block] = responseBlocks(transcript.list() as AssistantItem[]);
+  assert.ok(block.kind === 'activity');
+  assert.deepEqual([block.failed, block.denied], [1, 1]);
+});

@@ -17,7 +17,13 @@
 * Files waiting in the message box appear as small tiles. Pictures show a thumbnail that opens enlarged.
 * Select an attached document to open it, before or after the message is sent.
 * The scheduling dialog uses the editor background, has a clearer close button and starts in the prompt box.
-* The focused message box and the Send button use Ignition's teal. High-contrast themes keep their own colors.
+* The focused message box, Send and Stop use Ignition's teal. High-contrast themes keep their own colors.
+* While a response is running, one line above the message box shows an animated bolt, the current step, the time since your message and **Esc to stop**. It dims and says so after 30 seconds without activity from OpenCode. The bolt stays still when reduced motion is on.
+* Provider retries and congestion recovery share that line, in amber. The failure appears in full only when recovery gives up.
+* Queued messages appear as dashed bubbles with their pictures and files, which open as they do in the conversation. Cancel, edit and **Steer now** are icons that appear when you point at a message or reach it by keyboard. Scheduled prompts use the same icons.
+* Tool rows show the command's description, line, match and file counts, and added and removed lines where OpenCode reports them. Calls that were blocked or declined are marked and counted apart from failures, and commands show an exit code other than zero.
+* The agents button shows whether subagents are running, need you, have failed or are finished. A new failure stays marked until you open the list.
+* Copy and bookmark icons appear when you point at a message or reach them by keyboard, and **Jump to latest** is a small round button.
 
 ### Fixed
 
@@ -26,6 +32,7 @@
 * Congestion recovery is a compact icon beside the scheduling control. Failures that recovery got past fold into one line that lists them; the latest failure stays in full.
 * Main buttons have a border in high-contrast themes.
 * Pending messages show **More** only when the preview clips content.
+* Scheduled prompt countdowns round to the nearest minute, so a prompt due in 30 minutes no longer says 31.
 * Scheduled prompt countdowns refresh when a card appears and when the view becomes visible again.
 
 ### Known limits

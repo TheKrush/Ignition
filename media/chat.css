@@ -245,6 +245,9 @@ header {
 }
 
 .agents-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--muted);
 }
 
@@ -266,6 +269,24 @@ header {
 
 .agent-dot.waiting {
   background: var(--vscode-charts-yellow, #cca700);
+}
+
+.agent-dot.failed {
+  background: var(--vscode-errorForeground);
+}
+
+.agents-chip.running,
+.agents-chip.waiting {
+  color: var(--vscode-foreground);
+}
+
+.agents-chip.failed,
+.agents-failed {
+  color: var(--vscode-errorForeground);
+}
+
+.agents-check {
+  color: var(--vscode-charts-green);
 }
 
 .agents-popover {
@@ -881,7 +902,35 @@ button[data-copied='true'] {
 .response-actions {
   display: flex;
   justify-content: flex-start;
-  margin: 2px 0 4px;
+  margin: -5px 0 -9px -3px;
+}
+
+/* Quiet until the text they act on is pointed at or reached by keyboard. They keep their place, so nothing moves. */
+.response-actions > button,
+.user-actions > button,
+.queued-foot .pending-actions {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.response-text-wrap:hover .response-actions > button,
+.response-text-wrap:focus-within .response-actions > button,
+.response-actions > .active,
+.response-actions > .copied,
+.user:hover .user-actions > button,
+.user:focus-within .user-actions > button,
+.user-actions > .copied,
+.queued-message:hover .pending-actions,
+.queued-message:focus-within .pending-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .response-actions > button,
+  .user-actions > button,
+  .queued-foot .pending-actions {
+    opacity: 1;
+  }
 }
 
 .markdown {
@@ -1042,6 +1091,11 @@ details.activity {
   color: var(--vscode-errorForeground);
 }
 
+.activity > summary .blocked {
+  white-space: nowrap;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
 .activity.completed > summary .status {
   color: var(--vscode-charts-green);
 }
@@ -1084,6 +1138,37 @@ summary:active {
   text-overflow: ellipsis;
 }
 
+/* What the row reports about the call, lined up at its end. */
+.tool .facts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted);
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.badge {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  font-size: 0.92em;
+  line-height: 1.5;
+}
+
+.badge.blocked,
+.tool.blocked .status {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.badge.failed {
+  color: var(--vscode-errorForeground);
+}
+
 .tool pre {
   margin: 4px 0;
   max-height: 240px;
@@ -1103,12 +1188,6 @@ summary:active {
 .notice {
   margin: 6px 0;
   overflow-wrap: anywhere;
-}
-
-.took {
-  margin-left: auto;
-  padding-left: 6px;
-  white-space: nowrap;
 }
 
 .meter {
@@ -1513,6 +1592,84 @@ input[type='radio']:disabled {
   color: var(--muted);
 }
 
+/* A waiting message looks like the bubble it will become, drawn as not there yet. */
+.queued-message {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.queued-bubble {
+  min-width: 0;
+  max-width: 80%;
+  padding: 7px 11px;
+  border: 1px dashed color-mix(in srgb, var(--vscode-foreground) 40%, transparent);
+  border-radius: 10px;
+  color: var(--vscode-foreground);
+}
+
+.queued-message.is-steer .queued-bubble {
+  border-color: var(--accent);
+}
+
+.vscode-high-contrast .queued-bubble,
+.vscode-high-contrast-light .queued-bubble {
+  border-color: var(--vscode-contrastBorder);
+}
+
+.queued-bubble .pending-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.queued-bubble .text {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.queued-bubble .expanded .text {
+  display: block;
+}
+
+.queued-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.pending-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.queued .pending-actions {
+  margin-left: auto;
+}
+
+.queued .pending-actions button {
+  padding: 3px;
+  color: var(--muted);
+}
+
+.queued .pending-actions button:hover,
+.queued .pending-actions button:focus-visible {
+  color: var(--vscode-foreground);
+}
+
 .queued.is-scheduled {
   border-left: 3px solid var(--accent);
 }
@@ -1589,13 +1746,137 @@ input[type='radio']:disabled {
 
 .working {
   display: flex;
+  flex: none;
   gap: 8px;
-  justify-content: space-between;
+  align-items: center;
+  min-width: 0;
   padding: 2px 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.working.waiting {
-  color: var(--vscode-editorWarning-foreground);
+.working > * {
+  flex: none;
+}
+
+.working .phase,
+.working .note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What the step is called gives way long before what it is. */
+.working .note {
+  flex-shrink: 1000;
+}
+
+@container (max-width: 440px) {
+  .working.retrying {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+}
+
+.working .phase {
+  color: var(--vscode-foreground);
+}
+
+.working.waiting .phase,
+.working.retrying .phase,
+.working.waiting .bolt,
+.working.retrying .bolt {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.working.quiet .phase {
+  color: inherit;
+}
+
+.working .stop-hint {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.working kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 0.9em;
+}
+
+.bolt {
+  color: var(--flame);
+}
+
+.vscode-high-contrast .working.active .bolt,
+.vscode-high-contrast-light .working.active .bolt {
+  color: var(--vscode-foreground);
+}
+
+.working + .pending-list {
+  margin-top: 4px;
+}
+
+/* Uneven, like a spark, so that a frozen view is not mistaken for a working one. */
+.working.active:not(.quiet) .bolt {
+  animation: spark 1.9s linear infinite;
+}
+
+.working.retrying .bolt {
+  animation: spark 3.2s linear infinite;
+}
+
+.working.quiet .bolt {
+  opacity: 0.4;
+}
+
+@keyframes spark {
+  0%,
+  38%,
+  100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 3px currentColor);
+  }
+  42% {
+    opacity: 0.35;
+    filter: none;
+  }
+  47% {
+    opacity: 1;
+    filter: drop-shadow(0 0 5px currentColor);
+  }
+  53% {
+    opacity: 0.5;
+    filter: none;
+  }
+  60%,
+  78% {
+    opacity: 1;
+    filter: drop-shadow(0 0 2px currentColor);
+  }
+  88% {
+    opacity: 0.6;
+    filter: none;
+  }
+}
+
+.vscode-reduce-motion .working .bolt {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working .bolt {
+    animation: none !important;
+  }
+
+  .response-actions > button,
+  .user-actions > button,
+  .queued-foot .pending-actions {
+    transition: none;
+  }
 }
 
 /* Opt-in recovery after confirmed OpenRouter upstream congestion. */
@@ -1746,11 +2027,6 @@ button.file-tile:hover:not(:disabled) {
 .recovery-status.stopped {
   border-left-color: var(--muted);
   color: var(--muted);
-}
-
-.recovery-status .recovery-countdown {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .recovery-status button {
@@ -2004,8 +2280,14 @@ textarea::placeholder {
 .jump button {
   position: absolute;
   bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
   transform: translateX(-50%);
-  white-space: nowrap;
   /* It lies over the transcript, so it cannot be see-through in any theme. */
   background: var(--vscode-editor-background, Canvas);
 }
@@ -2296,18 +2578,30 @@ textarea::placeholder {
   padding: 0;
 }
 
-.composer-act.primary {
+.composer-act.primary,
+.composer-act.stop {
   background: var(--flame);
   color: var(--on-flame);
 }
 
 .composer-act.primary:hover:not(:disabled),
-.composer-act.primary:active:not(:disabled) {
+.composer-act.primary:active:not(:disabled),
+.composer-act.stop:hover,
+.composer-act.stop:active {
   background: color-mix(in srgb, var(--flame) 88%, var(--vscode-foreground));
 }
 
 .vscode-high-contrast .composer-act.primary,
-.vscode-high-contrast-light .composer-act.primary {
+.vscode-high-contrast .composer-act.stop,
+.vscode-high-contrast-light .composer-act.primary,
+.vscode-high-contrast-light .composer-act.stop {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
+}
+
+/* Beside Send, only one of the two is filled. */
+.composer-act.stop:has(+ .primary) {
+  border-color: var(--flame);
+  background: transparent;
+  color: var(--flame);
 }

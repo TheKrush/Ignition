@@ -1,19 +1,19 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { formatRecoveryStatus, recoveryStatusParts } from '../core/congestion';
 import { orderPendingItems } from '../core/pending';
-import { presentTurns } from '../core/presentation';
+import { presentTurns, withoutPendingFailure } from '../core/presentation';
 import { slashMatches, type SlashEntry } from '../core/slash';
 import { applyAppend } from '../core/transcript';
 import { MAX_DATA_URL, type Delivery, type HostMessage, type ItemView, type Prefs, type RecentChatItem, type SubagentView, type ViewState } from '../core/protocol';
 import { Message, Response } from './messages';
 import { responseDuration } from '../core/transcript';
 import { FormCard, PermissionCard } from './requests';
-import { ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
+import { ArrowUpIcon, ClockIcon, PencilIcon, ScheduleDialog, ScheduledPendingCard } from './schedule';
 import { startScheduleClock } from './schedule-clock';
-import { PendingPreview } from './pending-preview';
+import { QueuedMessage } from './queued';
 import { Attachments } from './attachments';
 import { post, vscode } from './vscode';
+import { Working } from './working';
 
 const EMPTY: ViewState = {
   connection: { status: 'connecting' },
@@ -249,65 +249,24 @@ function RecoveryToggle({ state }: { state: ViewState }) {
   );
 }
 
-function RecoveryStatus({ state, now }: { state: ViewState; now: number }) {
-  const recovery = state.recovery;
-  if (!recovery || isAway(state)) return null;
-  if (recovery.waiting) {
-    const waiting = recovery.waiting;
-    const text = formatRecoveryStatus(waiting, now);
-    const parts = recoveryStatusParts(waiting, now);
-    return (
-      <div class="recovery-status" title={`${text} — confirmed upstream provider congestion, not personal allowance exhaustion.`}>
-        <span role="status">{parts.phase}</span>
-        <span class="muted recovery-countdown" aria-hidden="true">
-          {` · ${parts.countdown}`}
-        </span>
-        <button
-          type="button"
-          class="recovery-action"
-          aria-label="Cancel congestion recovery"
-          title="Cancel automatic recovery while waiting"
-          onClick={() => post({ type: 'cancelCongestionRecovery' })}
-        >
-          Cancel recovery
-        </button>
-      </div>
-    );
-  }
-  if (recovery.continuing) {
-    const attempt = recovery.continuing.attempt;
-    return (
-      <div class="recovery-status">
-        <span role="status">Provider congested · Recovery {attempt} · Continuing</span>
-        <button
-          type="button"
-          class="recovery-action"
-          aria-label="Stop recovery continuation"
-          title="Stop the active continuation"
-          onClick={() => post({ type: 'stop' })}
-        >
-          Stop
-        </button>
-      </div>
-    );
-  }
-  if (recovery.stopped) {
-    return (
-      <div class="recovery-status stopped">
-        <span role="status">{recovery.stopped}</span>
-        <button
-          type="button"
-          class="recovery-dismiss"
-          aria-label="Dismiss recovery notice"
-          title="Dismiss recovery notice"
-          onClick={() => post({ type: 'dismissCongestionRecovery' })}
-        >
-          Dismiss
-        </button>
-      </div>
-    );
-  }
-  return null;
+/** Why recovery gave up, until the user has seen it. What it is doing meanwhile is on the working line. */
+function RecoveryStopped({ state }: { state: ViewState }) {
+  const stopped = state.recovery?.stopped;
+  if (!stopped || isAway(state) || state.recovery?.waiting || state.recovery?.continuing) return null;
+  return (
+    <div class="recovery-status stopped">
+      <span role="status">{stopped}</span>
+      <button
+        type="button"
+        class="recovery-dismiss"
+        aria-label="Dismiss recovery notice"
+        title="Dismiss recovery notice"
+        onClick={() => post({ type: 'dismissCongestionRecovery' })}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
 }
 
 function Context({ state }: { state: ViewState }) {
@@ -630,10 +589,10 @@ function RecentChats({ state }: { state: ViewState }) {
   );
 }
 
-function ArrowUpIcon() {
+function ArrowDownIcon() {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+      <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 3v10M3.5 8.5 8 13l4.5-4.5" />
     </svg>
   );
 }
@@ -1025,32 +984,41 @@ function SubagentInspector({
 
   if (!visible) return null;
 
+  const failed = state.agentsFailed ?? 0;
+  const agents = (count: number) => `${count} ${count === 1 ? 'agent' : 'agents'}`;
+  const tone = waiting > 0 ? 'waiting' : running > 0 ? 'running' : failed > 0 ? 'failed' : state.agentsDone ? 'done' : '';
   const chipLabel =
     waiting > 0
-      ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} attention`
+      ? `${agents(waiting)} ${waiting === 1 ? 'needs' : 'need'} you`
       : running > 0
-        ? `${running} ${running === 1 ? 'agent' : 'agents'} running`
-        : `${total} ${total === 1 ? 'agent' : 'agents'}`;
+        ? `${agents(running)} running`
+        : failed > 0
+          ? `${agents(failed)} failed`
+          : agents(total);
 
   return (
     <div class="agents-wrap" ref={root}>
       <button
         ref={trigger}
         type="button"
-        class="chip agents-chip"
+        class={`chip agents-chip ${tone}`}
         aria-expanded={wide ? dockedOpen : open}
         aria-haspopup={wide ? undefined : 'dialog'}
         disabled={!ready && !open}
-        title="Inspect associated subagents"
+        title={`Inspect associated subagents${tone === 'done' ? '. All finished.' : ''}`}
         onClick={() => {
           if (wide) onToggleDocked();
           else setOpen((was) => !was);
         }}
       >
-        {(waiting > 0 || running > 0) && (
-          <span class={`agent-dot ${waiting > 0 ? 'waiting' : 'running'}`} aria-hidden="true" />
+        {tone && tone !== 'done' && <span class={`agent-dot ${tone}`} aria-hidden="true" />}
+        {tone === 'done' && (
+          <span class="agents-check" role="img" aria-label="Finished">
+            ✓
+          </span>
         )}
         <span>{chipLabel}</span>
+        {failed > 0 && tone !== 'failed' && <span class="agents-failed">{failed} failed</span>}
       </button>
       {!wide && open && (
         <div class="agents-popover" role="dialog" aria-label="Associated subagents">
@@ -1688,7 +1656,7 @@ function Composer({
             <ClockIcon />
           </button>
           {busy && (
-            <button class="composer-act" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
+            <button class="composer-act stop" aria-label="Stop" title="Stop (Escape)" onClick={() => post({ type: 'stop' })}>
               <StopIcon />
             </button>
           )}
@@ -1723,61 +1691,6 @@ function Composer({
             input.current?.focus();
           }}
         />
-      )}
-    </div>
-  );
-}
-
-/** What the running response is doing, as far as this tab can tell. */
-function Activity({ state, items }: { state: ViewState; items: ItemView[] }) {
-  // Counted from the message being answered, so reopening the tab does not start the clock again.
-  const sent = [...items].reverse().find((item) => item.kind === 'user');
-  const mounted = useRef(Date.now());
-  const started = sent?.kind === 'user' && sent.at ? sent.at : mounted.current;
-  const [now, setNow] = useState(Date.now());
-  const waiting = state.permissions.length ? 'Waiting for your approval' : state.forms.length ? 'Waiting for your answer' : undefined;
-  useEffect(() => {
-    if (waiting) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [waiting]);
-  const seconds = Math.max(0, Math.round((now - started) / 1000));
-  const last = items[items.length - 1];
-  const parts = last?.kind === 'assistant' && !last.done ? last.parts : [];
-  const tool = [...parts].reverse().find((part) => part.type === 'tool' && (part.status === 'running' || part.status === 'pending'));
-  const retryText = state.retry
-    ? [
-        state.retry.at !== undefined && state.retry.at > now
-          ? `Retrying in ${Math.max(1, Math.ceil((state.retry.at - now) / 1000))}s`
-          : 'Retrying',
-        state.retry.attempt !== undefined ? `attempt ${state.retry.attempt}` : undefined,
-        state.retry.reason,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : undefined;
-  const phase =
-    waiting ??
-    retryText ??
-    (state.continuingAfterRestart
-      ? 'Resuming active turn'
-      : tool?.type === 'tool'
-        ? `Running ${tool.name}`
-        : parts[parts.length - 1]?.type === 'text'
-          ? 'Writing the response'
-          : parts[parts.length - 1]?.type === 'reasoning'
-            ? 'Thinking'
-            : 'Working');
-  const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
-  return (
-    <div class={`working ${waiting ? 'waiting' : state.retry ? 'retrying' : ''}`}>
-      {/* Only the phase is announced; a counting clock would never stop talking. */}
-      <span role="status">{retryText ? phase : `${phase}...`}</span>
-      {!waiting && (
-        <span aria-hidden="true" title="Since your last message">
-          {elapsed}
-        </span>
       )}
     </div>
   );
@@ -1835,40 +1748,33 @@ function Pending({
   state,
   items,
   error,
+  heard,
+  reason,
   onEdit,
 }: {
   state: ViewState;
   items: ItemView[];
   error: string;
+  heard: { readonly current: number };
+  reason?: string;
   onEdit: (id: string) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const ordered = orderPendingItems(state.queued, state.scheduled, now);
   const hasScheduled = ordered.some((entry) => entry.kind === 'scheduled');
-  const recoveryWaitingAt = state.recovery?.waiting?.at;
   useEffect(() => {
     if (!hasScheduled) return;
     return startScheduleClock(() => setNow(Date.now()), document, window);
   }, [hasScheduled]);
-  useEffect(() => {
-    if (recoveryWaitingAt === undefined) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [recoveryWaitingAt]);
 
   const inboxCount = ordered.filter((item) => item.kind === 'inbox').length;
 
   return (
     <div class="pending">
-      {state.compacting ? (
-        <div class="working">
-          <span role="status">Compacting the conversation...</span>
-        </div>
-      ) : (
-        state.busy && <Activity state={state} items={items} />
+      {(state.compacting || state.busy || (state.recovery?.waiting && !isAway(state))) && (
+        <Working state={state} items={items} heard={heard} reason={reason} />
       )}
-      <RecoveryStatus state={state} now={now} />
+      <RecoveryStopped state={state} />
       <Requests state={state} />
       {ordered.length > 0 && (
         <div class="pending-list" aria-label="Pending messages">
@@ -1885,38 +1791,12 @@ function Pending({
             }
             const entry = pending.item;
             return (
-              <div class={`queued ${entry.delivery === 'steer' ? 'is-steer' : 'is-queue'}`} key={entry.id}>
-                <span
-                  class={`tag ${entry.delivery === 'steer' ? 'steer' : 'queue'}`}
-                  title={entry.delivery === 'steer' ? 'Read at the next execution boundary.' : 'Queued to send after the current turn finishes.'}
-                >
-                  {entry.delivery === 'steer' ? 'Steer · next boundary' : 'Queued · after turn'}
-                  {inboxCount > 1 && ` · #${pending.inboxIndex + 1}`}
-                </span>
-                <PendingPreview text={entry.text} />
-                {entry.files > 0 && (
-                  <span>
-                    +{entry.files} file{entry.files > 1 ? 's' : ''}
-                  </span>
-                )}
-                {entry.delivery === 'queue' && !isAway(state) && (
-                  <button class="link" onClick={() => post({ type: 'promoteQueued', id: entry.id })}>
-                    Steer now
-                  </button>
-                )}
-                <button
-                  type="button"
-                  class="pending-edit"
-                  aria-label="Edit pending message"
-                  title="Edit pending message"
-                  onClick={() => post({ type: 'removeQueued', id: entry.id, restore: true })}
-                >
-                  <PencilIcon />
-                </button>
-                <button aria-label="Cancel pending message" title="Cancel pending message" onClick={() => post({ type: 'removeQueued', id: entry.id })}>
-                  ×
-                </button>
-              </div>
+              <QueuedMessage
+                key={entry.id}
+                entry={entry}
+                index={inboxCount > 1 ? pending.inboxIndex + 1 : undefined}
+                canSteer={!isAway(state)}
+              />
             );
           })}
         </div>
@@ -1939,6 +1819,7 @@ function App() {
   const stage = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const heard = useRef(Date.now());
   const [away, setAway] = useState(false);
   const [editing, setEditing] = useState('');
   const [prefs, setPrefs] = useState<Prefs>({ width: 'adaptive', density: 'comfortable', codeWrap: 'auto' });
@@ -1988,6 +1869,7 @@ function App() {
   useEffect(() => {
     const listen = (event: MessageEvent<HostMessage>) => {
       const message = event.data;
+      if (message.type === 'active' || message.type === 'item' || message.type === 'append') heard.current = Date.now();
       if (message.type === 'state') setState(message.state);
       else if (message.type === 'transcript') {
         setItems(message.items);
@@ -2033,7 +1915,9 @@ function App() {
     if (state.busy) setError('');
   }, [state.busy]);
 
-  const shown = presentTurns(items);
+  const turns = presentTurns(items);
+  const recovering = !isAway(state) && !!(state.recovery?.waiting || state.recovery?.continuing);
+  const { items: shown, reason } = recovering ? withoutPendingFailure(turns) : { items: turns, reason: undefined };
   // A response gets one footer, under its last step, once it has stopped.
   const copyable = (index: number) => {
     const item = shown[index];
@@ -2188,10 +2072,12 @@ function App() {
       <div class="chat-dock" ref={dock}>
       {away && (
         <div class="jump">
-          <button onClick={jumpToLatest}>↓ Jump to latest</button>
+          <button type="button" aria-label="Jump to latest" title="Jump to latest" onClick={jumpToLatest}>
+            <ArrowDownIcon />
+          </button>
         </div>
       )}
-      <Pending state={state} items={items} error={error} onEdit={setEditing} />
+      <Pending state={state} items={items} error={error} heard={heard} reason={reason} onEdit={setEditing} />
       <Composer
         state={state}
         input={input}

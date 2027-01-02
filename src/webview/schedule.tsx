@@ -1,4 +1,5 @@
 // The scheduling dialog and the cards for prompts scheduled in this chat.
+import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { HostMessage, ScheduledView, ViewState } from '../core/protocol';
 import { MAX_SCHEDULED_TEXT, MAX_REPEAT, REPEAT_MINUTES, repeatLabel, validRepeat, type RepeatStart } from '../core/schedule';
@@ -27,6 +28,37 @@ export function PencilIcon() {
         stroke-linejoin="round"
         d="M11.3 2.2a1.4 1.4 0 0 1 2 2L5.6 11.9l-2.9.8.8-2.9 7.8-7.6Z"
       />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+    </svg>
+  );
+}
+
+export function TrashIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5"
+      />
+    </svg>
+  );
+}
+
+function PauseIcon({ paused }: { paused: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d={paused ? 'M5 3v10l8-5z' : 'M5.5 3v10M10.5 3v10'} />
     </svg>
   );
 }
@@ -355,6 +387,12 @@ export function ScheduledPendingCard({
       {label}
     </button>
   );
+  const icon = (name: ScheduledAction, label: string, picture: JSX.Element) => (
+    <button type="button" class="icon" aria-label={label} title={label} onClick={() => sendAction(name)}>
+      {picture}
+    </button>
+  );
+  const recurring = !!entry.repeat && !uncertain && status !== 'sending';
 
   return (
     <div class={`queued is-scheduled status-${status}`}>
@@ -365,46 +403,21 @@ export function ScheduledPendingCard({
         </span>
       </span>
       <PendingPreview text={entry.text} />
-      {!entry.repeat && (status === 'pending' || stopped) && act('sendNow', stopped ? 'Retry now' : 'Send now')}
-      {entry.repeat && !uncertain && status !== 'sending' && (
-        <>
-          {status === 'paused' ? act('resume', 'Resume') : act('pause', 'Pause')}
-          {act('cancel', 'Cancel recurrence')}
-        </>
-      )}
+      {!entry.repeat && stopped && act('sendNow', 'Retry now')}
       {(unresolved || (entry.repeat && stopped && uncertain)) && act('sendNow', 'Check delivery')}
-      {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
-        <button
-          type="button"
-          class="pending-edit"
-          aria-label="Edit scheduled prompt"
-          title="Edit scheduled prompt"
-          onClick={() => onEdit(entry.id)}
-        >
-          <PencilIcon />
-        </button>
-      )}
       {status === 'cancelled' && act('restore', 'Restore')}
-      {!entry.repeat && (status === 'pending' || status === 'waiting') && (
-        <button
-          type="button"
-          aria-label="Cancel scheduled prompt"
-          title="Cancel scheduled prompt"
-          onClick={() => sendAction('cancel')}
-        >
-          ×
-        </button>
-      )}
-      {(!entry.repeat || uncertain) && (stopped || status === 'cancelled') && (
-        <button
-          type="button"
-          aria-label="Dismiss scheduled prompt"
-          title="Dismiss scheduled prompt"
-          onClick={() => sendAction('dismiss')}
-        >
-          ×
-        </button>
-      )}
+      <span class="pending-actions">
+        {recurring && icon('cancel', 'Cancel recurrence', <TrashIcon />)}
+        {!entry.repeat && (status === 'pending' || status === 'waiting') && icon('cancel', 'Cancel scheduled prompt', <TrashIcon />)}
+        {(!entry.repeat || uncertain) && (stopped || status === 'cancelled') && icon('dismiss', 'Dismiss scheduled prompt', <TrashIcon />)}
+        {status !== 'sending' && status !== 'submitted' && status !== 'cancelled' && !uncertain && (
+          <button type="button" class="icon" aria-label="Edit scheduled prompt" title="Edit scheduled prompt" onClick={() => onEdit(entry.id)}>
+            <PencilIcon />
+          </button>
+        )}
+        {recurring && (status === 'paused' ? icon('resume', 'Resume', <PauseIcon paused />) : icon('pause', 'Pause', <PauseIcon paused={false} />))}
+        {!entry.repeat && status === 'pending' && icon('sendNow', 'Send now', <ArrowUpIcon />)}
+      </span>
       {detail && (
         <div class="pending-detail" role="status">
           {detail}

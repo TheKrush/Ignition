@@ -1,10 +1,9 @@
 // How finished turns read in a chat. Pure functions over the transcript; the webview renders the result.
 import { RECOVERY_CONTINUATION_DESCRIPTION } from './congestion';
-import type { Item } from './transcript';
+import { DECLINED, type Item } from './transcript';
 
 /** An error that only says the step was cut short, not that something went wrong. */
 const CUT_SHORT = /^step (interrupted|aborted)\.?$/i;
-const DECLINED = /\buser declined\b/i;
 
 /**
  * Says each ending once: a failure the reply already shows is not repeated under it, and a turn the
@@ -77,4 +76,31 @@ function foldRecovered<T extends Item>(items: readonly T[]): T[] {
     } else shown.push({ ...item, recovered: { times: 1, errors } });
   }
   return shown;
+}
+
+/**
+ * While recovery is still trying, the failure it is working on is not a result yet: it is left out, and
+ * returned as `reason` for the line that says so. It is shown again if recovery gives up.
+ */
+export function withoutPendingFailure<T extends Item>(items: readonly T[]): { items: T[]; reason?: string } {
+  const shown = [...items];
+  const last = () => shown[shown.length - 1] as T | undefined;
+  // A step that has only just begun, and the line saying the turn goes on.
+  let tail = last();
+  if (tail?.kind === 'assistant' && !tail.error && !wrote(tail)) shown.pop();
+  tail = last();
+  if (tail?.kind === 'notice' && continues(tail) && !tail.recovered) shown.pop();
+  let reason: string | undefined;
+  tail = last();
+  if (tail?.kind === 'notice' && tail.outcome === 'failed') {
+    reason = tail.text;
+    shown.pop();
+    tail = last();
+  }
+  if (tail?.kind === 'assistant' && tail.error) {
+    reason = tail.error;
+    shown.pop();
+    if (wrote(tail)) shown.push({ ...tail, error: undefined });
+  }
+  return reason === undefined ? { items: [...items] } : { items: shown, reason };
 }

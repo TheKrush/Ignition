@@ -2,6 +2,7 @@
 // it never talks to OpenCode and never sees the server address or password.
 import type { BookmarkEntry } from './bookmarks';
 import type { CongestionRecoveryView } from './congestion';
+import type { InboxPending } from './pending';
 import type { RepeatMinutes, RepeatStart, ScheduledStatus } from './schedule';
 import type { SlashEntry } from './slash';
 import type { Item } from './transcript';
@@ -184,6 +185,10 @@ export interface ViewState {
   agentsWaiting?: number;
   /** Total known subagents of this chat (including completed). */
   agentsTotal?: number;
+  /** Subagents that failed since this view opened and whose list has not been opened since. */
+  agentsFailed?: number;
+  /** True when every known subagent finished successfully. */
+  agentsDone?: boolean;
   connection: { status: 'connecting' | 'ready' | 'error' | 'noWorkspace'; message?: string };
   sessionID?: string;
   parentSessionID?: string;
@@ -208,7 +213,7 @@ export interface ViewState {
     hasVariants: boolean;
     warnings: string[];
   };
-  queued: { id: string; text: string; delivery?: Delivery; files: number }[];
+  queued: InboxPending[];
   /** `mime` lets a picture be shown before it is sent; `opens` marks a file that can be opened in the editor. */
   attachments: { id: string; name: string; mime?: string; opens?: boolean }[];
   permissions: PermissionView[];
@@ -237,6 +242,8 @@ export type HostMessage =
   /** The user backed out of an answer: the card is usable again, and nothing went wrong. */
   | { type: 'unanswered'; requestID: string }
   | { type: 'focus' }
+  /** OpenCode is working on this chat, also where nothing on screen changes, such as while a long tool call is written. */
+  | { type: 'active' }
   /** The answer to `schedulePrompt`: an `error` keeps the dialog open. */
   | { type: 'scheduled'; error?: string; createdSessionID?: string }
   /** Opens the dialog on an existing scheduled prompt. */

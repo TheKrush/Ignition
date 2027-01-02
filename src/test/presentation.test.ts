@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { presentTurns } from '../core/presentation';
+import { presentTurns, withoutPendingFailure } from '../core/presentation';
 import { RECOVERY_CONTINUATION_DESCRIPTION } from '../core/congestion';
 import { Transcript, type AssistantItem, type Item, type NoticeItem } from '../core/transcript';
 
@@ -67,4 +67,24 @@ test('failures that recovery got past fold into one line, and the latest failure
 
   // Other lines OpenCode adds fold nothing.
   assert.deepEqual(shown([reply('a', congested), { type: 'synthetic', id: 's', description: 'Subagent finished' }]), ['congested', 'Subagent finished']);
+});
+
+test('while recovery is trying, its failure is a reason and not a result', () => {
+  const E = { error: { message: 'overloaded' } };
+  const on = { type: 'synthetic', id: 'c', description: RECOVERY_CONTINUATION_DESCRIPTION };
+  const view = (messages: object[]) => {
+    const { items, reason } = withoutPendingFailure(presentTurns(read(messages)));
+    return [items.map((item) => item.id), reason];
+  };
+  const user = { type: 'user', id: 'u', text: 'hi' };
+  assert.deepEqual(view([user, reply('a', E)]), [['u'], 'overloaded']);
+  assert.deepEqual(view([user, reply('a', E), on]), [['u'], 'overloaded']);
+  // A step that has begun without output is still part of trying.
+  assert.deepEqual(view([user, reply('a', E), on, reply('b', { time: {} })]), [['u'], 'overloaded']);
+  assert.deepEqual(view([user, reply('a', { ...E, content: [{ type: 'text', text: 'partial' }] }), on]), [['u', 'a'], 'overloaded']);
+  assert.deepEqual(view([user, reply('a'), { type: 'idle', id: 'i', outcome: 'failed', ...E }]), [['u', 'a'], 'overloaded']);
+  // Once the turn is going again nothing is held back, and an earlier turn's failure always stays.
+  const going = [user, reply('a', E), on, reply('b', { content: [{ type: 'text', text: 'on' }] })];
+  assert.deepEqual(view(going), [presentTurns(read(going)).map((item) => item.id), undefined]);
+  assert.deepEqual(view([reply('a', E), user]), [['a', 'u'], undefined]);
 });

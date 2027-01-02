@@ -26,6 +26,12 @@ export interface ToolPart {
   error?: string;
   /** How long a finished call ran, from OpenCode's record. */
   ms?: number;
+  /** It did not run: the user declined it, or a permission rule blocked it. */
+  denied?: 'declined' | 'blocked';
+  /** The exit code of a command that did not end with zero. */
+  exit?: number;
+  /** The size of what came back, such as "136 lines" or "+12 −3". Only set when OpenCode reported all of it. */
+  result?: string;
 }
 
 export type Part = TextPart | ToolPart;
@@ -90,6 +96,43 @@ function toolOutput(content: unknown): string | undefined {
   return text ? clip(text) : undefined;
 }
 
+export const DECLINED = /\buser declined\b/i;
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+const whole = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+/** How much a finished call returned or changed, from OpenCode's own counts. Nothing is said about cut output. */
+function resultSize(name: string, content: unknown, metadata: Data): string | undefined {
+  const files: Data[] = Array.isArray(metadata.files) ? metadata.files : [];
+  if (files.length) {
+    if (!files.every((file) => whole(file?.additions) && whole(file?.deletions))) return undefined;
+    const sum = (key: string) => files.reduce((total, file) => total + file[key], 0);
+    return `${files.length > 1 ? `${files.length} files · ` : ''}+${sum('additions')} −${sum('deletions')}`;
+  }
+  // Cut short, or not known to be complete.
+  if (metadata.truncated !== false) return undefined;
+  if (name === 'grep' && whole(metadata.matches)) return plural(metadata.matches, 'match', 'matches');
+  if (name === 'glob' && whole(metadata.count)) return plural(metadata.count, 'file');
+  // The first entry is what the command printed; notes about how it ended come after it.
+  const output = name === 'shell' && Array.isArray(content) && content[0]?.type === 'text' ? String(content[0].text ?? '') : '';
+  if (!output.trim() || output.startsWith('(no output')) return undefined;
+  return plural(output.replace(/\r?\n$/, '').split('\n').length, 'line');
+}
+
+/** What a call's row says beside its name, the same for a stored call and a live event. */
+function toolFacts(name: string, { content, error, metadata }: Data): Pick<ToolPart, 'denied' | 'exit' | 'result'> {
+  if (error) {
+    const denied = DECLINED.test(String(error.message ?? '')) ? 'declined' : error.type === 'permission.rejected' ? 'blocked' : undefined;
+    return denied ? { denied } : {};
+  }
+  const known: Data = typeof metadata === 'object' && metadata ? metadata : {};
+  const result = resultSize(name, content, known);
+  return {
+    ...(typeof known.exit === 'number' && known.exit !== 0 ? { exit: known.exit } : {}),
+    ...(result ? { result } : {}),
+  };
+}
+
 export function userItem(id: string, payload: Data): UserItem {
   const requested = payload.metadata?.ignition?.requested;
   return {
@@ -120,6 +163,7 @@ export function fromMessage(message: Data): Item | undefined {
             input: typeof state.input === 'object' && state.input ? state.input : {},
             output: toolOutput(state.content),
             error: shownError(state.error?.message),
+            ...toolFacts(part.name, state),
             ...took(part.time),
           };
         }
@@ -199,7 +243,7 @@ export function responseDuration(steps: readonly Item[], turnStartedAt?: number)
 export type Block =
   | { kind: 'text'; key: string; part: TextPart; final: boolean }
   /** Thinking and tool calls between two pieces of reply text, across steps. */
-  | { kind: 'activity'; key: string; parts: (TextPart | ToolPart)[]; live: boolean; failed: number }
+  | { kind: 'activity'; key: string; parts: (TextPart | ToolPart)[]; live: boolean; failed: number; denied: number }
   | { kind: 'error'; key: string; text: string };
 
 /** `running`: the chat is busy and this is its latest reply, so more may follow between steps. */
@@ -215,13 +259,14 @@ export function responseBlocks(steps: readonly AssistantItem[], running = false)
       }
       let last = blocks[blocks.length - 1];
       if (last?.kind !== 'activity') {
-        last = { kind: 'activity', key, parts: [], live: false, failed: 0 };
+        last = { kind: 'activity', key, parts: [], live: false, failed: 0, denied: 0 };
         blocks.push(last);
       }
       // Part keys restart with each step, and a group can span several.
       last.parts.push({ ...part, key });
       if (part.type === 'tool') {
-        if (part.status === 'error') last.failed++;
+        if (part.denied) last.denied++;
+        else if (part.status === 'error') last.failed++;
         if (part.status === 'running' || part.status === 'pending') last.live = true;
       }
     }
@@ -324,9 +369,9 @@ export class Transcript {
         () => ({ type: 'tool', key, name: data.name ?? 'tool', status: 'pending', input: {} }),
         (part: ToolPart) => {
           if (action === 'called') return { ...part, status: 'running', input: data.input ?? {} };
-          if (action === 'success') return { ...part, status: 'completed', output: toolOutput(data.content) };
+          if (action === 'success') return { ...part, status: 'completed', output: toolOutput(data.content), ...toolFacts(part.name, data) };
           if (action === 'failed') {
-            return { ...part, status: 'error', error: shownError(data.error?.message), output: toolOutput(data.content) };
+            return { ...part, status: 'error', error: shownError(data.error?.message), output: toolOutput(data.content), ...toolFacts(part.name, data) };
           }
           return part;
         },

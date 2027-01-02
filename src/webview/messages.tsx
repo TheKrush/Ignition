@@ -153,21 +153,28 @@ const duration = (ms: number) => {
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 };
 
-const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕' } as const;
+const STATUS = { pending: '○', running: '◌', completed: '✓', error: '✕', blocked: '⊘' } as const;
 
 function Tool({ part }: { part: ToolPart }) {
   const input = part.input;
   const file = [input.filePath, input.path, input.file].find((value) => typeof value === 'string') as string | undefined;
-  const summary = file ?? [input.command, input.pattern, input.query, input.url, input.description].find((value) => typeof value === 'string');
+  const summary = file ?? [input.description, input.command, input.pattern, input.query, input.url].find((value) => typeof value === 'string');
+  // A command that ended with an error code still ran, so OpenCode counts the call as completed.
+  const status = part.denied ? 'blocked' : part.exit !== undefined ? 'error' : part.status;
+  const verdict = part.denied === 'declined' ? 'Declined' : part.denied ? 'Blocked' : part.exit !== undefined ? `Exit code ${part.exit}` : part.status === 'error' ? 'Failed' : undefined;
   return (
-    <details class={`tool ${part.status}`}>
-      <summary>
-        <span class="status" role="img" aria-label={part.status}>
-          {STATUS[part.status]}
+    <details class={`tool ${status}`}>
+      <summary title={typeof input.command === 'string' ? input.command : undefined}>
+        <span class="status" role="img" aria-label={status}>
+          {STATUS[status]}
         </span>
         <b>{part.name}</b>
         {summary ? <span class="summary">{String(summary)}</span> : null}
-        {part.ms !== undefined && <span class="muted took">{duration(part.ms)}</span>}
+        <span class="facts">
+          {verdict && <span class={`badge ${part.denied ? 'blocked' : 'failed'}`}>{verdict}</span>}
+          {part.result && <span>{part.result}</span>}
+          {part.ms !== undefined && <span>{duration(part.ms)}</span>}
+        </span>
       </summary>
       {file && (
         <button class="link" onClick={() => post({ type: 'openFile', path: file })}>
@@ -207,6 +214,7 @@ function Activity({ block }: { block: Extract<Block, { kind: 'activity' }> }) {
           {activitySummary(block.parts, duration)}
         </span>
         {block.failed > 0 && <span class="failed">{block.failed} failed</span>}
+        {block.denied > 0 && <span class="blocked">{block.denied} blocked</span>}
       </summary>
       <div class="steps">
         {block.parts.map((part) =>

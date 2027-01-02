@@ -6,10 +6,10 @@ import type { ScheduledView } from '../core/protocol';
 test('orderPendingItems orders steering > queued > due/waiting > future scheduled > stopped/cancelled', () => {
   const now = 1_000_000;
   const queued = [
-    { id: 'q1', text: 'Queued 1', delivery: 'queue' as const, files: 0 },
-    { id: 's1', text: 'Steer 1', delivery: 'steer' as const, files: 0 },
-    { id: 'q2', text: 'Queued 2', delivery: 'queue' as const, files: 1 },
-    { id: 's2', text: 'Steer 2', delivery: 'steer' as const, files: 0 },
+    { id: 'q1', text: 'Queued 1', delivery: 'queue' as const, files: [] },
+    { id: 's1', text: 'Steer 1', delivery: 'steer' as const, files: [] },
+    { id: 'q2', text: 'Queued 2', delivery: 'queue' as const, files: [{ name: 'notes.md' }] },
+    { id: 's2', text: 'Steer 2', delivery: 'steer' as const, files: [] },
   ];
   const scheduled: ScheduledView[] = [
     { id: 'fut2', revision: '1', text: 'Future later', at: now + 60_000, status: 'pending' },
@@ -33,7 +33,7 @@ test('orderPendingItems orders steering > queued > due/waiting > future schedule
 
 test('orderPendingItems hides submitted schedules and deduplicates schedules already in native inbox', () => {
   const now = 1_000_000;
-  const queued = [{ id: 'msg_42', text: 'Already in inbox', delivery: 'queue' as const, files: 0 }];
+  const queued = [{ id: 'msg_42', text: 'Already in inbox', delivery: 'queue' as const, files: [] }];
   const scheduled: ScheduledView[] = [
     { id: 'sched_done', revision: '1', text: 'Done', at: now - 1000, status: 'submitted', submittedAt: now },
     { id: 'sched_in_flight', revision: '1', text: 'Transitioning', at: now, status: 'sending', messageID: 'msg_42' },

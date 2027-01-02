@@ -26,6 +26,7 @@ import {
   MAX_ATTACHMENT_TOTAL,
   MAX_ATTACHMENTS,
   type BlockedView,
+  type SubagentView,
   type HostMessage,
   type ItemView,
   type ViewState,
@@ -33,7 +34,7 @@ import {
   type Delivery,
 } from '../core/protocol';
 import { isCommandNotFound, isMessageNotFound, isRejection, newMessageID, newSessionID } from '../core/submission';
-import { dataParts, draftView, previewable, previewUrls, readable } from '../core/attachments';
+import { attachmentView, dataParts, draftView, previewable, previewUrls, readable } from '../core/attachments';
 import { appended, Transcript, userItem, type Item } from '../core/transcript';
 import { answerError } from '../core/form';
 import { PROMPT_TIMEOUT_MS, READ_TIMEOUT_MS, mayHaveArrived, within } from './deadline';
@@ -192,7 +193,11 @@ export class Chat {
   onChangesUpdated?: (snapshot: ChangesSnapshot, range: DiffRange) => void;
   /** Kept with the chat it was read for, so another chat never shows it. */
   private insights?: Insights & { sessionID: string };
-  private subagentCount?: { sessionID: string; count: number };
+  private subagentCount?: { sessionID: string; count: number; failed: number; done: boolean };
+  /** Failures before this are old news: when this view was made, or its list of subagents last shown. */
+  private agentsSeenAt = Date.now();
+  private lastAgentsRunning?: { sessionID: string; count: number };
+  private lastPulse = 0;
   private insightReads = 0;
   private insightTimer?: ReturnType<typeof setTimeout>;
   /** Readings still on their way, so a slow one is not joined by more of the same. */
@@ -436,7 +441,7 @@ export class Chat {
         id: queuedID,
         text: entry.text,
         delivery: entry.delivery,
-        files: entry.payload?.files?.length ?? 0,
+        files: (entry.payload?.files ?? []).map(attachmentView),
       })),
       attachments: this.attachments.map((entry) => ({ id: entry.id, ...draftView(entry) })),
       permissions: id ? this.asked(this.hub.permissions, id) : [],
@@ -446,7 +451,7 @@ export class Chat {
       ...(id ? { bookmarks: this.hub.sessionBookmarks(id) } : {}),
       agentsRunning: id ? this.hub.runningAgents(id) : 0,
       agentsWaiting: id ? this.hub.waitingAgents(id) : 0,
-      ...(id && this.subagentCount?.sessionID === id ? { agentsTotal: this.subagentCount.count } : {}),
+      ...(id && this.subagentCount?.sessionID === id ? { agentsTotal: this.subagentCount.count, agentsFailed: this.subagentCount.failed, agentsDone: this.subagentCount.done } : {}),
       slash: this.hub.slash,
       versionNote: versionNote(this.hub.version),
       ...this.scheduledState(),
@@ -594,7 +599,23 @@ export class Chat {
   }
 
   postState(): void {
-    this.post({ type: 'state', state: this.state() });
+    const state = this.state();
+    this.post({ type: 'state', state });
+    const id = this.session?.id;
+    const before = this.lastAgentsRunning;
+    this.lastAgentsRunning = id ? { sessionID: id, count: state.agentsRunning ?? 0 } : undefined;
+    // One has finished, and only OpenCode's list says how.
+    if (id && before?.sessionID === id && (state.agentsRunning ?? 0) < before.count) void this.refreshSubagentCount(id);
+  }
+
+  /** What the agents button says about those that are over. */
+  private countSubagents(sessionID: string, items: readonly SubagentView[]): NonNullable<Chat['subagentCount']> {
+    return {
+      sessionID,
+      count: items.length,
+      failed: items.filter((item) => item.status === 'failed' && (item.endedAt ?? 0) > this.agentsSeenAt).length,
+      done: items.length > 0 && items.every((item) => item.status === 'completed'),
+    };
   }
 
   private view(item: Item): ItemView {
@@ -986,8 +1007,10 @@ export class Chat {
     try {
       const items = await this.hub.subagents(sessionID);
       if (this.session?.id !== sessionID) return;
-      if (this.subagentCount?.sessionID === sessionID && this.subagentCount.count === items.length) return;
-      this.subagentCount = { sessionID, count: items.length };
+      const next = this.countSubagents(sessionID, items);
+      const now = this.subagentCount;
+      if (now?.sessionID === sessionID && now.count === next.count && now.failed === next.failed && now.done === next.done) return;
+      this.subagentCount = next;
       this.postState();
     } catch {
       // Leave existing count or omit when unavailable.
@@ -1240,6 +1263,11 @@ export class Chat {
         if (readable(mime)) await show(draft.name, data);
         return;
       }
+      const waiting = this.queued.get(itemID)?.payload?.files?.[index];
+      if (waiting) {
+        if (readable(waiting.mime) && typeof waiting.data === 'string') await show(attachmentView(waiting).name, waiting.data);
+        return;
+      }
       const sessionID = this.shownSession?.id;
       const item = this.transcript.list().find((entry) => entry.id === itemID);
       if (!sessionID || item?.kind !== 'user' || !readable(item.files[index]?.mime)) return;
@@ -1258,6 +1286,12 @@ export class Chat {
     const draft = this.attachments.find((entry) => entry.id === itemID);
     // One at a time, as each may be several megabytes.
     if (draft) return (this.previews = this.previews.then(() => this.loadDraft(draft)));
+    // OpenCode hands over a waiting message whole, files included.
+    const waiting = this.queued.get(itemID);
+    if (waiting) {
+      this.post({ type: 'attachments', itemID, images: previewUrls(waiting.payload?.files) });
+      return Promise.resolve();
+    }
     const sessionID = this.shownSession?.id;
     const item = this.transcript.list().find((entry) => entry.id === itemID);
     if (!sessionID || item?.kind !== 'user' || !item.files.some((file) => previewable(file.mime))) return Promise.resolve();
@@ -1884,6 +1918,11 @@ export class Chat {
       if (type === 'session.moved' && id) void this.open(id);
       else if (type === 'session.deleted' && this.failedID) this.reset();
       return;
+    }
+    // A few seconds apart is enough to tell working from stuck.
+    if (Date.now() - this.lastPulse > 5000) {
+      this.lastPulse = Date.now();
+      this.post({ type: 'active' });
     }
     switch (type) {
       case 'session.execution.started':
@@ -2516,7 +2555,8 @@ export class Chat {
     try {
       const items = await this.hub.subagents(sessionID);
       if (this.session?.id !== sessionID) return;
-      this.subagentCount = { sessionID, count: items.length };
+      this.agentsSeenAt = Date.now();
+      this.subagentCount = this.countSubagents(sessionID, items);
       this.post({ type: 'subagents', sessionID, items });
       this.postState();
     } catch (error) {
